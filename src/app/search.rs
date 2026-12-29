@@ -1,0 +1,246 @@
+use super::*;
+
+impl AppState {
+    pub fn invalidate_snapshot(&mut self) {
+        self.snapshot_dirty = true;
+        let mut cache = self
+            .managed_lists_cache
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
+        cache.aliases = None;
+        cache.items = None;
+    }
+
+    pub(super) fn search_options(&self) -> SearchOptions {
+        SearchOptions {
+            include_noise: self.settings.include_start_menu_noise,
+            web_fallback: self.settings.web_fallback,
+            run_command_fallback: self.settings.run_command_fallback,
+        }
+    }
+
+    pub(super) fn build_snapshot(&mut self) -> Arc<SearchSnapshot> {
+        if !self.snapshot_dirty
+            && let Some(snapshot) = &self.search_snapshot
+        {
+            return Arc::clone(snapshot);
+        }
+        let clips = self.clipboard.read().entries.clone();
+        #[cfg(test)]
+        {
+            self.snapshot_builds += 1;
+        }
+        let enabled_plugins: Vec<DiscoveredPlugin> = self.enabled_plugins();
+        let plugin_indices: HashMap<_, _> = self
+            .plugin_indices
+            .iter()
+            .filter(|(plugin_id, _)| {
+                crate::plugins::plugin_enabled(plugin_id, &self.local.disabled_plugins)
+            })
+            .map(|(plugin_id, entries)| (plugin_id.clone(), entries.clone()))
+            .collect();
+        let snapshot = Arc::new(SearchSnapshot {
+            catalog: self.catalog.clone(),
+            windows: self.windows.clone(),
+            clipboard: clips,
+            usage: self.usage.clone(),
+            paused: self.paused,
+            now: self.now,
+            max_rows: MAX_ROWS,
+            pinned: self.local.pinned.clone(),
+            hidden: self.local.hidden.clone(),
+            aliases: self.local.aliases.clone(),
+            clip_filter: self.clip_filter,
+            eval_history: self.eval_history.entries.clone(),
+            currency: self.currency.clone(),
+            eval_config: self.settings.evaluation.clone(),
+            locale: self.locale.clone(),
+            live_eval: self.live_eval.clone(),
+            options: self.search_options(),
+            files: Arc::clone(&self.files),
+            timers: self.timers.clone(),
+            brightness: self.brightness.clone(),
+            system_status: self.system_status.clone(),
+            audio: self.audio.clone(),
+            media: self.media.clone(),
+            paste_stack: self.local.paste_stack.clone(),
+            emoji_tab: self.emoji_tab,
+            emoji_category: self.emoji_category,
+            emoticon_category: self.emoticon_category,
+            emoji_skin_tone: self.local.emoji_skin_tone,
+            view_keywords: self.local.view_keywords.clone(),
+            plugin_keywords: self.local.plugin_keywords.clone(),
+            plugins: enabled_plugins,
+            plugin_indices,
+        });
+        self.search_snapshot = Some(Arc::clone(&snapshot));
+        self.snapshot_dirty = false;
+        snapshot
+    }
+
+    pub(super) fn cancel_inflight_live_eval(&mut self) {
+        self.live_eval_generation = self.live_eval_generation.wrapping_add(1);
+        if let Some(service) = &self.live_eval_service {
+            service.cancel(self.live_eval_generation);
+        }
+        if self.live_eval.is_some() || self.live_eval_intent.is_some() {
+            self.invalidate_snapshot();
+        }
+        self.live_intent_active =
+            crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation).is_some();
+        self.live_eval = None;
+        self.live_eval_intent = None;
+    }
+
+    pub(super) fn cancel_capture_operations(&mut self) {
+        self.screen_ocr_generation = self.screen_ocr_generation.wrapping_add(1);
+        self.color_pick_generation = self.color_pick_generation.wrapping_add(1);
+        self.screen_ocr = None;
+    }
+
+    pub(super) fn release_render_caches(&mut self) {
+        self.icons.clear();
+        self.icon_order.clear();
+        self.icon_pending.clear();
+        self.icon_failed.clear();
+        self.clip_thumbs.clear();
+        self.clip_preview = None;
+        self.clip_image_pending.clear();
+        self.clip_image_failed.clear();
+        self.clip_thumb_order.clear();
+        self.clip_asset_generation = self.clip_asset_generation.wrapping_add(1);
+        self.host
+            .cancel_clipboard_images(self.clip_asset_generation);
+        self.search_snapshot = None;
+        self.snapshot_dirty = true;
+    }
+
+    pub(super) fn reset_transient_state(&mut self) {
+        self.cancel_inflight_live_eval();
+        self.cancel_capture_operations();
+        self.reset_file_preview();
+        // Save Image belongs to the launcher even while Settings stays open underneath.
+        self.save_draft = TextEdit::new("");
+        self.save_error = None;
+        if self.settings_window_open {
+            // Keep Applications icons and Settings-owned drafts/modals alive while the launcher
+            // briefly appears over the open Settings window.
+            self.clip_thumbs.clear();
+            self.clip_preview = None;
+            self.clip_image_pending.clear();
+            self.clip_image_failed.clear();
+            self.clip_thumb_order.clear();
+            self.clip_asset_generation = self.clip_asset_generation.wrapping_add(1);
+            self.host
+                .cancel_clipboard_images(self.clip_asset_generation);
+            self.search_snapshot = None;
+            self.snapshot_dirty = true;
+            return;
+        }
+        self.release_render_caches();
+        self.lib_mode = LibAddMode::None;
+        self.lib_name = TextEdit::new("");
+        self.lib_target = TextEdit::new("");
+        self.lib_extra = TextEdit::new("");
+        self.backup_draft = TextEdit::new("");
+        self.backup_error = None;
+    }
+
+    /// Prepare state for a fresh summon: clear the query, reset overlays, reload runtime
+    /// snapshots, and focus the search field when shown.
+    pub fn prepare_for_open(&mut self, tx: &mut Tx) {
+        self.refresh_clock();
+        self.dismiss_preview_window();
+        self.reset_transient_state();
+        self.visible = true;
+        self.entered = false;
+        self.focused_once = false;
+        self.visible_signal.store(true, Ordering::Release);
+        self.activate_aero_backdrop(tx);
+        let preserve_form = self.plugin_form_preserved_across_hide();
+        self.query = TextEdit::new("");
+        self.live_intent_active = false;
+        self.query.focused = !preserve_form;
+        self.scope = Scope::All;
+        self.emoji_tab = crate::emoji::EmojiTab::Emoji;
+        self.emoji_category =
+            crate::emoji::EmojiCategory::from_index(usize::from(self.local.emoji_category));
+        self.emoticon_category = crate::kaomoji::EmoticonCategory::All;
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
+        self.clip_filter = ClipFilter::All;
+        self.selected = 0;
+        if !self.modal_preserved_across_hide() {
+            self.modal = Modal::None;
+            self.modal_in_settings = false;
+        }
+        self.notice = None;
+        self.panel_open = false;
+        self.panel_selected = 0;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
+        self.abort_script_view();
+        if !preserve_form {
+            self.subview = None;
+        }
+        self.calc_error = None;
+        self.live_eval = None;
+        self.live_eval_intent = None;
+        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
+        self.weather_city_query = TextEdit::new("");
+        self.weather_search_results.clear();
+        self.weather_search_selected = 0;
+        self.weather_search_pending = false;
+        self.weather_search_error = None;
+        self.weather_return_query.clear();
+        self.weather_error = None;
+        self.weather_hero_prev = None;
+        self.weather_hero_seen = None;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
+        self.create_error = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
+        self.reload_commands_if_changed();
+        self.reload_plugins();
+        if let Some(dir) = self.paths.clipboard.as_deref().and_then(|p| p.parent()) {
+            let cache = dir.join("currency.json");
+            if self.currency.is_stale(self.now) {
+                self.host.refresh_currency(cache, self.now, false);
+            }
+        }
+        self.windows = self.host.list_windows();
+        // Enforce retention on each summon; pinned entries are exempt.
+        self.clipboard.set_pinned(&self.local.pinned);
+        let before_prune = self.clipboard.len();
+        self.clipboard.prune_with_pins(self.now, &self.local.pinned);
+        if self.clipboard.len() != before_prune {
+            self.host.clipboard_command(ClipboardCommand::Persist);
+        }
+        self.ensure_clipboard_ocr();
+        self.invalidate_snapshot();
+        self.refresh_runtime_counts();
+        self.sync_timer_worker();
+        self.sync_plugin_status_ticker();
+        self.schedule_live_eval(false);
+        // Summon is latency-sensitive: compute the initial state synchronously, then switch to
+        // the background worker for typing. Bump generation so any in-flight worker result from
+        // before hide/reopen is discarded.
+        self.recompute_sync(true);
+        self.maybe_show_onboarding(tx);
+        if !matches!(self.modal, Modal::Onboarding) {
+            if preserve_form {
+                let focus_idx = self
+                    .plugin_view
+                    .as_ref()
+                    .and_then(|view| view.top())
+                    .map(|entry| entry.form_focus_index)
+                    .unwrap_or(0);
+                self.focus_plugin_form_field_when_shown(focus_idx, tx);
+            } else {
+                self.maybe_show_patch_notes(tx);
+            }
+        }
+    }
+}

@@ -1,0 +1,190 @@
+use super::*;
+
+impl AppState {
+    pub fn handle_alias_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::SetAlias { .. }) {
+            return false;
+        }
+        match ev.key {
+            Key::Escape => {
+                self.cancel_modal(tx);
+                true
+            }
+            Key::Enter => {
+                self.confirm_set_alias(tx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn focus_after_alias_close(&mut self, id: Option<&str>, tx: &mut Tx) {
+        if let Some(key) = self.alias_opener_key.take() {
+            let target = if let Some(index) = key
+                .strip_prefix("alias-edit-")
+                .and_then(|suffix| suffix.parse::<usize>().ok())
+            {
+                let len = self.managed_aliases().len();
+                if len == 0 {
+                    "settings-tab-aliases".to_owned()
+                } else {
+                    format!("alias-edit-{}", index.min(len - 1))
+                }
+            } else if self.managed_aliases().is_empty() && key.starts_with("hotkeys-alias-edit-") {
+                "hotkey-main-record".to_owned()
+            } else {
+                key
+            };
+            tx.focus_when_shown(target, true);
+            return;
+        }
+        if self.in_settings_window(tx) {
+            let still_visible = id.is_some_and(|id| {
+                self.applications_visible_indices()
+                    .iter()
+                    .any(|&index| self.catalog.apps.get(index).is_some_and(|app| app.id == id))
+            });
+            let key = if still_visible {
+                crate::model::application_control_key("alias", id.unwrap_or_default())
+            } else {
+                "applications-search".to_owned()
+            };
+            tx.focus_when_shown(key, true);
+        } else {
+            tx.focus("query", false);
+        }
+    }
+
+    pub fn confirm_set_alias(&mut self, tx: &mut Tx) {
+        let Modal::SetAlias { id, label } = self.modal.clone() else {
+            return;
+        };
+        let saved = self.local.set_alias(&id, &self.alias_draft.text);
+        self.persist_local();
+        self.modal = Modal::None;
+        self.invalidate_snapshot();
+        self.refresh_applications_visible();
+        self.recompute(false);
+        self.set_notice_for_tx(
+            Some(match saved {
+                Some(alias) => Notice::success(format!("Alias \"{alias}\" set for {label}")),
+                None => Notice::info(format!("Cleared alias for {label}")),
+            }),
+            tx,
+        );
+        self.focus_after_alias_close(Some(&id), tx);
+    }
+
+    pub fn clear_alias(&mut self, tx: &mut Tx) {
+        self.alias_draft = TextEdit::new("");
+        self.confirm_set_alias(tx);
+    }
+
+    pub fn handle_view_keyword_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !matches!(self.modal, Modal::SetViewKeyword { .. }) {
+            return false;
+        }
+        match ev.key {
+            Key::Escape => {
+                self.cancel_modal(tx);
+                true
+            }
+            Key::Enter => {
+                self.confirm_set_view_keyword(tx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn confirm_set_view_keyword(&mut self, tx: &mut Tx) {
+        let Modal::SetViewKeyword { scope } = self.modal.clone() else {
+            return;
+        };
+        let label = scope.view_title().unwrap_or(scope.label());
+        let raw = self.view_keyword_draft.text.trim();
+        if raw.is_empty() {
+            self.local.view_keywords.remove(scope.key());
+            self.view_keyword_error = None;
+            self.persist_local();
+            self.modal = Modal::None;
+            self.invalidate_snapshot();
+            self.recompute(false);
+            self.set_notice_for_tx(
+                Some(Notice::info(format!(
+                    "{label} keyword reset to {}",
+                    scope.view_keyword()
+                ))),
+                tx,
+            );
+            self.focus_after_alias_close(None, tx);
+            return;
+        }
+        let keyword = match crate::model::clean_view_keyword(raw) {
+            Ok(keyword) => keyword,
+            Err(err) => {
+                self.view_keyword_error = Some(err.to_owned());
+                tx.focus("view-keyword-input", false);
+                return;
+            }
+        };
+        if let Some(other) =
+            crate::model::view_keyword_conflict(scope, &keyword, &self.local.view_keywords)
+        {
+            self.view_keyword_error = Some(format!(
+                "\"{keyword}\" is already used by {}",
+                other.view_title().unwrap_or(other.label())
+            ));
+            tx.focus("view-keyword-input", false);
+            return;
+        }
+        if keyword == scope.view_keyword() {
+            self.local.view_keywords.remove(scope.key());
+        } else {
+            self.local
+                .view_keywords
+                .insert(scope.key().to_owned(), keyword.clone());
+        }
+        self.view_keyword_error = None;
+        self.persist_local();
+        self.modal = Modal::None;
+        self.invalidate_snapshot();
+        self.recompute(false);
+        self.set_notice_for_tx(
+            Some(Notice::success(format!(
+                "{label} keyword set to \"{keyword}\""
+            ))),
+            tx,
+        );
+        self.focus_after_alias_close(None, tx);
+    }
+
+    pub fn clear_view_keyword(&mut self, tx: &mut Tx) {
+        self.view_keyword_draft = TextEdit::new("");
+        self.confirm_set_view_keyword(tx);
+    }
+
+    pub fn confirm_kill_process(&mut self, tx: &mut Tx) {
+        let Modal::KillProcess { pid, name } = self.modal.clone() else {
+            return;
+        };
+        self.modal = Modal::None;
+        match self.host.kill_process(pid) {
+            Ok(()) => {
+                self.notice = Some(Notice::success(format!("Killed {name}")));
+                self.windows = self.host.list_windows();
+                self.invalidate_snapshot();
+                self.recompute(false);
+                tx.focus("query", false);
+            }
+            Err(err) => {
+                self.notice = Some(Notice::error(format!(
+                    "Could not kill {name}: {err} (it may be protected or elevated)"
+                )));
+                tx.focus("query", false);
+            }
+        }
+    }
+
+    // ---- Catalogue / config reloads ----------------------------------------------------------
+}

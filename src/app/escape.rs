@@ -1,0 +1,90 @@
+use super::*;
+
+impl AppState {
+    /// One layer of the Escape unwind chain, in priority order.
+    pub fn esc_layer(&self) -> EscLayer {
+        if self.modal.is_open() {
+            EscLayer::Modal
+        } else if self.panel_open {
+            EscLayer::ActionPanel
+        } else if self.subview == Some(SubView::Plugin)
+            && let Some(view) = &self.plugin_view
+        {
+            if view.pending_confirm.is_some() {
+                EscLayer::PluginConfirm
+            } else if view.action_panel_open {
+                EscLayer::PluginActionPanel
+            } else if view.top().is_some_and(|entry| entry.split_detail_focused) {
+                EscLayer::PluginSplitDetail
+            } else if view
+                .top()
+                .is_some_and(|entry| !entry.query.trim().is_empty())
+                || !self.query.text.trim().is_empty()
+            {
+                EscLayer::PluginQuery
+            } else if view.stack.len() > 1 {
+                EscLayer::PluginPop
+            } else {
+                EscLayer::PluginExit
+            }
+        } else if self.emoji_menu.is_some() {
+            EscLayer::EmojiMenu
+        } else if self.subview.is_some() {
+            EscLayer::SubView
+        } else if self.scope == Scope::Clipboard && self.clip_filter != ClipFilter::All {
+            EscLayer::ClipFilter
+        } else if self.scope != Scope::All {
+            EscLayer::Scope
+        } else if !self.query.text.is_empty() {
+            EscLayer::Query
+        } else if self.visible {
+            EscLayer::Hide
+        } else {
+            EscLayer::None
+        }
+    }
+
+    /// Unwind exactly one layer. Returns the layer that was dismissed.
+    pub fn handle_escape(&mut self, tx: &mut Tx) -> EscLayer {
+        let layer = self.esc_layer();
+        match layer {
+            EscLayer::Modal => self.cancel_modal(tx),
+            EscLayer::ActionPanel => self.close_panel(tx),
+            EscLayer::PluginConfirm => self.cancel_plugin_confirm(tx),
+            EscLayer::PluginActionPanel => self.close_plugin_action_panel(tx),
+            EscLayer::PluginSplitDetail => self.set_plugin_split_detail_focus(false, tx),
+            EscLayer::PluginQuery => self.clear_plugin_query(tx),
+            EscLayer::PluginPop => self.pop_plugin_level(tx),
+            EscLayer::PluginExit => self.exit_plugin_view(tx),
+            EscLayer::EmojiMenu => self.close_emoji_dropdown(tx),
+            EscLayer::SubView => self.close_subview(tx),
+            EscLayer::ClipFilter => self.set_clip_filter(ClipFilter::All, tx),
+            EscLayer::Scope => self.back_to_all(tx),
+            EscLayer::Query => self.clear_query(tx),
+            EscLayer::Hide => self.hide(tx),
+            EscLayer::None => {}
+        }
+        layer
+    }
+
+    pub fn clear_query(&mut self, tx: &mut Tx) {
+        self.query = TextEdit::new("");
+        self.query.focused = true;
+        self.notice = None;
+        self.panel_open = false;
+        self.panel_selected = 0;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
+        self.cancel_inflight_live_eval();
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
+        self.recompute(true);
+        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    // ---- Action Panel ------------------------------------------------------------------------
+}

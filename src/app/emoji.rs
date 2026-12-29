@@ -1,0 +1,205 @@
+use super::*;
+
+impl AppState {
+    pub fn emoji_pinned_count(&self) -> usize {
+        self.results
+            .iter()
+            .take_while(|row| row.pinned && row.kind == RowKind::Emoji)
+            .count()
+    }
+
+    pub fn emoji_grid_columns(&self) -> usize {
+        match self.emoji_tab {
+            crate::emoji::EmojiTab::Emoji => crate::emoji::GRID_COLUMNS,
+            crate::emoji::EmojiTab::Emoticons => crate::emoji::EMOTICON_GRID_COLUMNS,
+        }
+    }
+
+    pub fn emoji_menu_option_count(&self, dropdown: crate::emoji::EmojiDropdown) -> usize {
+        match (dropdown, self.emoji_tab) {
+            (crate::emoji::EmojiDropdown::Category, crate::emoji::EmojiTab::Emoticons) => {
+                crate::kaomoji::EmoticonCategory::ALL.len()
+            }
+            _ => dropdown.option_count(),
+        }
+    }
+
+    pub fn set_emoji_tab(&mut self, tab: crate::emoji::EmojiTab, tx: &mut Tx) {
+        if self.emoji_tab == tab {
+            tx.focus("query", false);
+            return;
+        }
+        // The emoji and emoticon grids share no geometry; land the switch in a single frame
+        // instead of animating between two unrelated layouts. Results are recomputed inline so
+        // the tab, geometry, and content all change in this one instant commit (an async worker
+        // commit would crossfade the wholesale result swap).
+        tx.instant();
+        self.emoji_tab = tab;
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
+        self.selected = 0;
+        self.reset_list_scroll();
+        self.invalidate_snapshot();
+        self.recompute_sync(true);
+        tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    pub fn toggle_emoji_tab(&mut self, tx: &mut Tx) {
+        let next = match self.emoji_tab {
+            crate::emoji::EmojiTab::Emoji => crate::emoji::EmojiTab::Emoticons,
+            crate::emoji::EmojiTab::Emoticons => crate::emoji::EmojiTab::Emoji,
+        };
+        self.set_emoji_tab(next, tx);
+    }
+
+    pub fn set_emoticon_category(
+        &mut self,
+        category: crate::kaomoji::EmoticonCategory,
+        tx: &mut Tx,
+    ) {
+        // Category switches remount the grid; land the change in a single frame with inline
+        // results (see set_emoji_tab) so two unrelated result sets never superimpose.
+        tx.instant();
+        self.emoticon_category = category;
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
+        self.selected = 0;
+        self.reset_list_scroll();
+        self.invalidate_snapshot();
+        self.recompute_sync(true);
+        tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    pub fn emoji_dropdown_open(&self, dropdown: crate::emoji::EmojiDropdown) -> bool {
+        self.emoji_menu == Some(dropdown)
+    }
+
+    pub(super) fn open_emoji_dropdown(
+        &mut self,
+        dropdown: crate::emoji::EmojiDropdown,
+        tx: &mut Tx,
+    ) {
+        if self.scope != Scope::Emoji || self.modal.is_open() || self.subview.is_some() {
+            return;
+        }
+        if dropdown == crate::emoji::EmojiDropdown::Tone
+            && self.emoji_tab == crate::emoji::EmojiTab::Emoticons
+        {
+            return;
+        }
+        if self.panel_open {
+            self.reset_panel_state();
+        }
+        self.emoji_menu = Some(dropdown);
+        self.emoji_menu_index = match dropdown {
+            crate::emoji::EmojiDropdown::Category => match self.emoji_tab {
+                crate::emoji::EmojiTab::Emoji => self.emoji_category.index(),
+                crate::emoji::EmojiTab::Emoticons => self.emoticon_category.index(),
+            },
+            crate::emoji::EmojiDropdown::Tone => usize::from(self.local.emoji_skin_tone.min(5)),
+        };
+        self.notice = None;
+        tx.focus("query", false);
+    }
+
+    pub fn toggle_emoji_dropdown(&mut self, dropdown: crate::emoji::EmojiDropdown, tx: &mut Tx) {
+        if self.emoji_menu == Some(dropdown) {
+            self.close_emoji_dropdown(tx);
+        } else {
+            self.open_emoji_dropdown(dropdown, tx);
+        }
+    }
+
+    pub fn close_emoji_dropdown(&mut self, tx: &mut Tx) {
+        self.emoji_menu = None;
+        tx.focus("query", false);
+    }
+
+    pub fn hover_emoji_menu(&mut self, index: usize) {
+        let Some(dropdown) = self.emoji_menu else {
+            return;
+        };
+        if index < self.emoji_menu_option_count(dropdown) && self.emoji_menu_index != index {
+            self.emoji_menu_index = index;
+        }
+    }
+
+    pub fn move_emoji_menu(&mut self, delta: isize) {
+        let Some(dropdown) = self.emoji_menu else {
+            return;
+        };
+        let len = self.emoji_menu_option_count(dropdown) as isize;
+        if len > 0 {
+            self.emoji_menu_index =
+                (self.emoji_menu_index as isize + delta).rem_euclid(len) as usize;
+        }
+    }
+
+    pub fn select_emoji_menu_option(&mut self, index: usize, tx: &mut Tx) {
+        let Some(dropdown) = self.emoji_menu else {
+            return;
+        };
+        if index >= self.emoji_menu_option_count(dropdown) {
+            return;
+        }
+        self.emoji_menu_index = index;
+        match dropdown {
+            crate::emoji::EmojiDropdown::Category => match self.emoji_tab {
+                crate::emoji::EmojiTab::Emoji => {
+                    self.set_emoji_category(crate::emoji::EmojiCategory::from_index(index), tx);
+                }
+                crate::emoji::EmojiTab::Emoticons => {
+                    self.set_emoticon_category(
+                        crate::kaomoji::EmoticonCategory::from_index(index),
+                        tx,
+                    );
+                }
+            },
+            crate::emoji::EmojiDropdown::Tone => self.set_emoji_skin_tone(index as u8, tx),
+        }
+    }
+
+    pub(super) fn confirm_emoji_menu(&mut self, tx: &mut Tx) {
+        self.select_emoji_menu_option(self.emoji_menu_index, tx);
+    }
+
+    pub fn set_emoji_category(&mut self, category: crate::emoji::EmojiCategory, tx: &mut Tx) {
+        // Category switches remount the grid; land the change in a single frame with inline
+        // results (see set_emoji_tab) so two unrelated result sets never superimpose.
+        tx.instant();
+        self.emoji_category = category;
+        self.local.emoji_category = category.index() as u8;
+        self.persist_local();
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
+        self.selected = 0;
+        self.reset_list_scroll();
+        self.invalidate_snapshot();
+        self.recompute_sync(true);
+        tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
+
+    pub fn set_emoji_skin_tone(&mut self, tone: u8, tx: &mut Tx) {
+        let tone = tone.min(5);
+        self.emoji_menu = None;
+        self.emoji_menu_index = 0;
+        if self.local.emoji_skin_tone == tone {
+            tx.focus("query", false);
+            return;
+        }
+        let previous_id = self.selected_row().map(|row| row.id.clone());
+        self.local.emoji_skin_tone = tone;
+        self.persist_local();
+        self.invalidate_snapshot();
+        self.recompute(false);
+        if self.search_service.is_none() {
+            self.select_preserving_id(previous_id);
+        } else {
+            self.pending_selection = previous_id;
+        }
+        tx.focus("query", false);
+    }
+}

@@ -1,0 +1,187 @@
+use super::*;
+
+impl AppState {
+    pub fn show(&mut self, tx: &mut Tx) {
+        if self.visible {
+            return;
+        }
+        self.prepare_for_open(tx);
+        self.host.set_visible(true, tx);
+        if !self.host.queue_entrance() {
+            self.entered = true;
+        }
+    }
+
+    pub fn hide(&mut self, tx: &mut Tx) {
+        self.dismiss_preview_window();
+        if self.timers.active_count() > 0 {
+            self.persist_timers();
+        }
+        self.host.flush_file_index_cache();
+        self.reset_transient_state();
+        self.visible = false;
+        self.entered = false;
+        self.focused_once = false;
+        self.visible_signal.store(false, Ordering::Release);
+        self.sync_timer_worker();
+        self.sync_plugin_status_ticker();
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.search_pending = false;
+        self.reset_search_status();
+        if !self.modal_preserved_across_hide() {
+            self.modal = Modal::None;
+            self.modal_in_settings = false;
+        }
+        self.notice = None;
+        if !self.settings_window_open {
+            self.recording_hotkey = None;
+        }
+        self.panel_open = false;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
+        let preserve_form = self.plugin_form_preserved_across_hide();
+        self.abort_script_view();
+        if preserve_form {
+            // Track the exact edited field so re-show restores it, not just the first field.
+            if let Some(index) = self.focused_plugin_form_field_index()
+                && let Some(entry) = self.plugin_view.as_mut().and_then(|view| view.top_mut())
+            {
+                entry.form_focus_index = index;
+            }
+            if let Some(view) = self.plugin_view.as_mut() {
+                view.action_panel_open = false;
+                view.action_panel_index = 0;
+                view.action_panel_return_focus = None;
+                view.pending_confirm = None;
+            }
+        } else {
+            self.plugin_view = None;
+            self.plugin_form_edits.clear();
+            self.subview = None;
+            self.plugin_artwork.clear();
+            self.plugin_artwork_order.clear();
+            self.plugin_artwork_pending.clear();
+            self.plugin_artwork_failed.clear();
+            self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
+            self.host
+                .cancel_plugin_artwork(self.plugin_artwork_generation);
+            self.host.plugin_request(PluginHostRequest::ReapIdle);
+        }
+        self.tab_switch_anim = false;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
+        self.create_error = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
+        self.panel_actions.clear();
+        self.windows.clear();
+        self.aero.reset();
+        self.host.set_visible(false, tx);
+    }
+
+    pub fn toggle(&mut self, tx: &mut Tx) {
+        if self.visible {
+            if matches!(self.modal, Modal::Onboarding) {
+                self.onboarding_hotkey_ok = true;
+                self.invalidate_snapshot();
+                return;
+            }
+            self.hide(tx);
+        } else {
+            self.show(tx);
+        }
+    }
+
+    /// Global shortcut dedicated to Clipboard History: open straight into Clipboard scope, or
+    /// hide if already showing Clipboard History.
+    pub fn toggle_clipboard_scope(&mut self, tx: &mut Tx) {
+        if self.visible && self.scope == Scope::Clipboard {
+            self.hide(tx);
+        } else if self.visible {
+            self.set_scope(Scope::Clipboard, tx);
+        } else {
+            self.prepare_for_open(tx);
+            self.scope = Scope::Clipboard;
+            self.recompute_sync(true);
+            self.host.set_visible(true, tx);
+            if !self.host.queue_entrance() {
+                self.entered = true;
+            }
+        }
+    }
+
+    /// Window focus callback: auto-dismiss once the panel has actually held focus and then loses
+    /// it. The `focused_once` latch avoids racing the initial show.
+    pub fn on_window_focus(&mut self, focused: bool, tx: &mut Tx) {
+        if focused {
+            if self.visible {
+                self.focused_once = true;
+                self.ensure_auto_weather(false);
+            }
+        } else if self.visible
+            && self.focused_once
+            && self.settings.close_on_focus_loss
+            && !self.plugin_oauth_in_flight
+            && !self.preview_window_open
+        {
+            self.hide(tx);
+        }
+    }
+
+    /// Called by the host when the panel has committed its first shown frame.
+    #[cfg(test)]
+    pub fn begin_entrance(&mut self) {
+        self.entered = true;
+    }
+
+    /// The OS closed our window (for example Alt+F4). The app keeps running in the tray, so
+    /// clear in-window state and let the next summon recreate the retained window.
+    pub fn handle_window_closed(&mut self) {
+        self.dismiss_preview_window();
+        if self.timers.active_count() > 0 {
+            self.persist_timers();
+        }
+        self.host.flush_file_index_cache();
+        self.reset_transient_state();
+        self.visible = false;
+        self.entered = false;
+        self.focused_once = false;
+        if !self.modal_preserved_across_hide() {
+            self.modal = Modal::None;
+            self.modal_in_settings = false;
+        }
+        self.notice = None;
+        if !self.settings_window_open {
+            self.recording_hotkey = None;
+        }
+        self.panel_open = false;
+        self.panel_filter = TextEdit::new("");
+        self.reset_panel_scroll();
+        self.abort_script_view();
+        self.plugin_view = None;
+        self.plugin_form_edits.clear();
+        self.subview = None;
+        self.plugin_artwork.clear();
+        self.plugin_artwork_order.clear();
+        self.plugin_artwork_pending.clear();
+        self.plugin_artwork_failed.clear();
+        self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
+        self.host
+            .cancel_plugin_artwork(self.plugin_artwork_generation);
+        self.tab_switch_anim = false;
+        self.multi_selected.clear();
+        self.path_back.clear();
+        self.path_forward.clear();
+        self.create_error = None;
+        self.reset_list_scroll();
+        self.reset_preview_scroll();
+        self.panel_actions.clear();
+        self.windows.clear();
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.search_pending = false;
+        self.visible_signal.store(false, Ordering::Release);
+        self.aero.reset();
+        self.sync_timer_worker();
+    }
+}

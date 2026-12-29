@@ -1,0 +1,911 @@
+use super::*;
+
+impl AppState {
+    pub(super) fn run_panel_action(&mut self, action: PanelAction, tx: &mut Tx) {
+        let Some(row) = self.selected_row().cloned() else {
+            return;
+        };
+        let id = row.id.clone();
+        // Close/filter-reset/focus restoration happens once for every action path.
+        self.reset_panel_for_action(tx);
+        match action {
+            PanelAction::Primary => {
+                self.panel_open = false;
+                if self.handle_incomplete_invocation_submit(tx) {
+                    return;
+                }
+                self.run_action(row.id, row.action, tx);
+            }
+            PanelAction::PreviewFile => {
+                self.open_preview_window();
+            }
+            PanelAction::TogglePin => {
+                let pinned = self.local.toggle_pin(&id);
+                if pinned {
+                    self.local.hidden.retain(|h| h != &id);
+                }
+                self.clipboard.set_pinned(&self.local.pinned);
+                self.persist_local();
+                self.panel_open = false;
+                self.invalidate_snapshot();
+                self.reset_list_scroll();
+                self.recompute(false);
+                if self.search_service.is_none() {
+                    self.select_preserving_id(Some(id));
+                } else {
+                    self.pending_selection = Some(id);
+                }
+                tx.focus("query", false);
+                self.notice = Some(Notice::info(if pinned {
+                    "Pinned to the top"
+                } else {
+                    "Unpinned"
+                }));
+            }
+            PanelAction::SetAlias => {
+                self.open_alias_modal(id, row.title, tx);
+            }
+            PanelAction::ToggleHidden => {
+                let hidden = self.local.toggle_hidden(&id);
+                if hidden {
+                    self.local.pinned.retain(|p| p != &id);
+                }
+                self.clipboard.set_pinned(&self.local.pinned);
+                self.persist_local();
+                self.panel_open = false;
+                self.reset_list_scroll();
+                self.invalidate_snapshot();
+                if hidden {
+                    self.recompute(true);
+                    tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+                    self.notice = Some(Notice::info(
+                        "Hidden from results - manage in Settings & Diagnostics",
+                    ));
+                } else {
+                    self.recompute(false);
+                    if self.search_service.is_none() {
+                        self.select_preserving_id(Some(id));
+                    } else {
+                        self.pending_selection = Some(id);
+                    }
+                    self.notice = Some(Notice::info("Visible in results again"));
+                }
+                tx.focus("query", false);
+            }
+            PanelAction::DeleteClipboard => {
+                if let Action::PasteClipboard { id: clip_id, .. } = &row.action
+                    && self.clipboard.remove(clip_id)
+                {
+                    self.evict_clip_icon(clip_id);
+                    self.reset_list_scroll();
+                    self.host.clipboard_command(ClipboardCommand::Persist);
+                    self.panel_open = false;
+                    self.notice = Some(Notice::success("Removed clipboard entry"));
+                    self.invalidate_snapshot();
+                    self.recompute(false);
+                    tx.focus("query", false);
+                }
+            }
+            PanelAction::KillProcess => {
+                let Action::FocusWindow { pid, title, .. } = &row.action else {
+                    return;
+                };
+                let name = row.app.clone().unwrap_or_else(|| title.clone());
+                self.panel_open = false;
+                self.modal = Modal::KillProcess { pid: *pid, name };
+                self.notice = None;
+                tx.focus_when_shown("modal-kill", true);
+            }
+            PanelAction::Uninstall => {
+                let Action::Launch { target, .. } = &row.action else {
+                    return;
+                };
+                if row.kind != RowKind::App
+                    || !is_uninstallable_app_target(target)
+                    || !self.app_row_is_uninstallable(&id)
+                {
+                    return;
+                }
+                self.modal = Modal::ConfirmUninstall {
+                    name: row.title.clone(),
+                    target: target.clone(),
+                };
+                self.notice = None;
+                tx.focus_when_shown("modal-uninstall", true);
+            }
+            PanelAction::CopyOnly => {
+                self.panel_open = false;
+                match &row.action {
+                    Action::PasteClipboard { id, text } => {
+                        let id = id.clone();
+                        let text = text.clone();
+                        self.copy_clipboard_item(&id, &text, "Copied", tx);
+                    }
+                    Action::PasteSnippet { id, text, .. } => {
+                        if let Some(args) = self.snippet_args_complete(id) {
+                            let (expanded, _) = self.expand_snippet(text, &args);
+                            self.copy_with_hud(&expanded, "Copied snippet", tx);
+                        } else {
+                            self.handle_incomplete_invocation_submit(tx);
+                        }
+                    }
+                    Action::PasteEmoji { ch, .. } => {
+                        let ch = ch.clone();
+                        self.copy_with_hud(&ch, "Copied emoji", tx);
+                    }
+                    Action::CopyCalculator {
+                        expression, value, ..
+                    } => {
+                        let expression = expression.clone();
+                        let value = value.clone();
+                        self.record_eval_row(&row);
+                        self.copy_with_hud(&value, "Copied result", tx);
+                        let _ = expression;
+                    }
+                    _ => {}
+                }
+            }
+            PanelAction::PasteResult => {
+                self.panel_open = false;
+                if let Action::CopyCalculator { value, .. } = &row.action {
+                    let value = value.clone();
+                    self.record_eval_row(&row);
+                    let restore_previous = self.visible;
+                    self.hide(tx);
+                    match self.host.paste_text(&value, 0, restore_previous) {
+                        Ok(()) => self.host.show_hud("Pasted", &value),
+                        Err(err) => {
+                            let _ = self.host.copy_text(&value);
+                            self.host.show_hud("Copied - couldn't paste here", &err);
+                        }
+                    }
+                }
+            }
+            PanelAction::PutInSearchBar => {
+                self.panel_open = false;
+                if let Action::CopyCalculator { value, .. } = &row.action {
+                    let value = value.clone();
+                    self.apply_query_prefix(&value, tx);
+                }
+            }
+            PanelAction::SwapUnits => {
+                self.panel_open = false;
+                if let Some(swapped) = row
+                    .eval
+                    .as_ref()
+                    .and_then(|e| e.swapped_query())
+                    .map(str::to_owned)
+                {
+                    self.apply_query_prefix(&swapped, tx);
+                }
+            }
+            PanelAction::RefreshCurrencies => {
+                self.panel_open = false;
+                self.force_refresh_currencies(tx);
+            }
+            PanelAction::RefreshPublicIp => {
+                self.panel_open = false;
+                self.refresh_public_ip(tx);
+            }
+            PanelAction::OpenExternal => {
+                self.panel_open = false;
+                if let Some((url, _)) = row.eval.as_ref().and_then(|e| e.external_url()) {
+                    let url = url.to_owned();
+                    let restore_previous = self.visible;
+                    self.hide(tx);
+                    if let Err(err) = self.host.launch(&LaunchTarget::Url(url), restore_previous) {
+                        self.reopen_with_error(format!("Could not open link: {err}"), tx);
+                    }
+                }
+            }
+            PanelAction::ShowEvalHistory => {
+                self.panel_open = false;
+                self.open_subview(SubView::EvalHistory, tx);
+            }
+            PanelAction::Regenerate => {
+                self.panel_open = false;
+                self.invalidate_snapshot();
+                self.recompute(true);
+                tx.focus("query", false);
+            }
+            PanelAction::PasteEmoji => {
+                self.panel_open = false;
+                if let Action::PasteEmoji { ch, name } = &row.action {
+                    let ch = ch.clone();
+                    let name = name.clone();
+                    self.record_usage(&row.id);
+                    match self.host.copy_text(&ch) {
+                        Ok(()) => {
+                            let restore_previous = self.visible;
+                            self.hide(tx);
+                            match self.host.paste_text(&ch, 0, restore_previous) {
+                                Ok(()) => self.host.show_hud("Pasted", &format!("{ch} {name}")),
+                                Err(err) => {
+                                    self.host.show_hud("Copied - couldn't paste here", &err)
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
+                                self.notice =
+                                    Some(Notice::error(format!("Could not copy emoji: {err}")));
+                            }
+                        }
+                    }
+                }
+            }
+            PanelAction::TimerReset => {
+                self.panel_open = false;
+                if let Action::Timer(action) = &row.action
+                    && let Some(id) = action.timer_id()
+                {
+                    let id = id.to_owned();
+                    self.run_timer_action(crate::timers::TimerAction::Reset { id }, tx);
+                }
+            }
+            PanelAction::TimerCancel => {
+                self.panel_open = false;
+                if let Action::Timer(action) = &row.action
+                    && let Some(id) = action.timer_id()
+                {
+                    let id = id.to_owned();
+                    self.run_timer_action(crate::timers::TimerAction::Cancel { id }, tx);
+                }
+            }
+            PanelAction::TimerCopyLabel => {
+                self.panel_open = false;
+                let label = match &row.action {
+                    Action::Timer(action) if action.timer_id() == Some("stopwatch") => {
+                        "Stopwatch".to_owned()
+                    }
+                    Action::Timer(action) => action
+                        .timer_id()
+                        .and_then(|id| self.timers.find(id))
+                        .map(|timer| timer.label.clone())
+                        .or_else(|| Some("Timer".to_owned()))
+                        .unwrap_or_else(|| "Timer".to_owned()),
+                    _ => "Timer".to_owned(),
+                };
+                self.copy_with_hud(&label, "Copied timer label", tx);
+            }
+            PanelAction::BrightnessUp => {
+                self.panel_open = false;
+                self.run_brightness_action(
+                    crate::brightness::BrightnessAction::Adjust { delta: 10 },
+                    tx,
+                );
+            }
+            PanelAction::BrightnessDown => {
+                self.panel_open = false;
+                self.run_brightness_action(
+                    crate::brightness::BrightnessAction::Adjust { delta: -10 },
+                    tx,
+                );
+            }
+            PanelAction::BrightnessMax => {
+                self.panel_open = false;
+                self.run_brightness_action(
+                    crate::brightness::BrightnessAction::Set { percent: 100 },
+                    tx,
+                );
+            }
+            PanelAction::BrightnessHalf => {
+                self.panel_open = false;
+                self.run_brightness_action(
+                    crate::brightness::BrightnessAction::Set { percent: 50 },
+                    tx,
+                );
+            }
+            PanelAction::VolumeUp => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::AdjustVolume { delta: 10 }, tx);
+            }
+            PanelAction::VolumeDown => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::AdjustVolume { delta: -10 }, tx);
+            }
+            PanelAction::VolumeMute => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::ToggleMute, tx);
+            }
+            PanelAction::VolumeMax => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::SetVolume { percent: 100 }, tx);
+            }
+            PanelAction::VolumeHalf => {
+                self.panel_open = false;
+                self.run_audio_action(crate::audio::AudioAction::SetVolume { percent: 50 }, tx);
+            }
+            PanelAction::AudioOutputs => {
+                self.panel_open = false;
+                self.apply_query_prefix("output devices", tx);
+            }
+            PanelAction::AudioInputs => {
+                self.panel_open = false;
+                self.apply_query_prefix("input devices", tx);
+            }
+            PanelAction::MediaToggle => {
+                self.panel_open = false;
+                self.run_media_action(crate::media::MediaAction::TogglePlayPause, tx);
+            }
+            PanelAction::MediaNext => {
+                self.panel_open = false;
+                self.run_media_action(crate::media::MediaAction::Next, tx);
+            }
+            PanelAction::MediaPrevious => {
+                self.panel_open = false;
+                self.run_media_action(crate::media::MediaAction::Previous, tx);
+            }
+            PanelAction::MediaCopyInfo => {
+                self.panel_open = false;
+                if let crate::media::MediaState::Ready(info) = &self.media {
+                    let text = info.copy_text();
+                    self.copy_with_hud(&text, "Copied track info", tx);
+                }
+            }
+            PanelAction::SaveAsSnippet => {
+                if let Action::PasteClipboard { text, .. } = &row.action {
+                    let was_on_commands =
+                        self.settings_window_open && self.settings_tab == SettingsTab::Commands;
+                    let preview = preview_line(text, 28);
+                    self.panel_open = false;
+                    if was_on_commands {
+                        // Queue the Settings focus request before focusing the existing window so
+                        // its next poll drains a ready request.
+                        self.settings_focus_request = Some("lib-extra".to_owned());
+                    }
+                    self.open_settings_window(Some(SettingsTab::Commands), tx);
+                    self.lib_name = TextEdit::new(preview);
+                    self.lib_target = TextEdit::new(text.clone());
+                    self.lib_extra = TextEdit::new("");
+                    self.lib_mode = LibAddMode::Snippet;
+                    if !was_on_commands {
+                        self.settings_pending_focus = Some("lib-extra".to_owned());
+                        self.settings_focus_request = None;
+                    }
+                    tx.focus_window(crate::settings_window::KEY);
+                }
+            }
+            PanelAction::PasteStackToggle => {
+                self.panel_open = false;
+                if let Action::PasteClipboard { text, .. } = &row.action {
+                    let text = text.clone();
+                    if crate::paste_stack::contains(&self.local.paste_stack, &text) {
+                        crate::paste_stack::remove(&mut self.local.paste_stack, &text);
+                        self.persist_local();
+                        self.notice = Some(Notice::info("Removed from paste stack"));
+                    } else {
+                        match crate::paste_stack::add(&mut self.local.paste_stack, &text) {
+                            Ok(count) => {
+                                self.persist_local();
+                                self.notice = Some(Notice::success(format!(
+                                    "Added to paste stack ({count})"
+                                )));
+                            }
+                            Err(err) => self.notice = Some(Notice::error(err)),
+                        }
+                    }
+                    self.invalidate_snapshot();
+                    self.recompute(false);
+                    tx.focus("query", false);
+                }
+            }
+            PanelAction::Transform(tr) => {
+                self.panel_open = false;
+                if let Action::PasteClipboard { text, .. } = &row.action {
+                    match tr.apply(text) {
+                        Ok(out) => self.copy_with_hud(&out, tr.hud_label(), tx),
+                        Err(err) => self.notice = Some(Notice::error(err)),
+                    }
+                }
+            }
+            PanelAction::PastePlainText => {
+                self.panel_open = false;
+                match &row.action {
+                    Action::PasteClipboard { id, text } => {
+                        let id = id.clone();
+                        let text = text.clone();
+                        self.paste_clipboard_item(&id, &text, 0, tx);
+                    }
+                    Action::PasteSnippet { text, .. } => {
+                        let text = text.clone();
+                        self.run_action(
+                            row.id,
+                            Action::PasteSnippet {
+                                id,
+                                name: String::new(),
+                                text,
+                            },
+                            tx,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            PanelAction::RunAsAdmin => {
+                let Action::Launch { target, .. } = &row.action else {
+                    return;
+                };
+                let target = target.clone();
+                self.panel_open = false;
+                self.record_usage(&id);
+                self.hide(tx);
+                if let Err(err) = self.host.launch_admin(&target)
+                    && !self.open_dependency_for_error("Run as Administrator", &err, tx)
+                {
+                    self.reopen_with_error(format!("Could not run as administrator: {err}"), tx);
+                }
+            }
+            PanelAction::OpenFileLocation => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No file location for this item"));
+                    return;
+                };
+                self.panel_open = false;
+                match self.host.reveal_path(&path) {
+                    Ok(()) => self.hide(tx),
+                    Err(err) => {
+                        self.notice =
+                            Some(Notice::error(format!("Could not open location: {err}")));
+                    }
+                }
+            }
+            PanelAction::ExcludeFolderFromSearch => {
+                let Some(parent) = self
+                    .context_path(&row)
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+                else {
+                    self.notice = Some(Notice::error("No parent folder for this item"));
+                    return;
+                };
+                let display_path = parent.to_string_lossy().into_owned();
+                let already_excluded = self
+                    .settings
+                    .file_search_excludes
+                    .iter()
+                    .any(|root| crate::file_index::same_root(Path::new(root), &parent));
+                if !already_excluded {
+                    self.settings
+                        .file_search_excludes
+                        .push(display_path.clone());
+                }
+                if let Some(err) = self.persist_settings() {
+                    if !already_excluded
+                        && self
+                            .settings
+                            .file_search_excludes
+                            .last()
+                            .map(String::as_str)
+                            == Some(display_path.as_str())
+                    {
+                        self.settings.file_search_excludes.pop();
+                    }
+                    self.notice = Some(Notice::error(err));
+                    return;
+                }
+                self.panel_open = false;
+                crate::file_index::remove_files_under_roots(
+                    Arc::make_mut(&mut self.files),
+                    std::slice::from_ref(&parent),
+                );
+                self.start_file_index();
+                self.invalidate_snapshot();
+                if self.visible {
+                    self.recompute(false);
+                }
+                self.notice = Some(Notice::success(format!(
+                    "Excluded folder from file search: {display_path}"
+                )));
+            }
+            PanelAction::OpenFolder => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No folder for this item"));
+                    return;
+                };
+                let folder = if matches!(row.action, Action::BrowseFolder { .. }) {
+                    path
+                } else {
+                    path.parent()
+                        .map(PathBuf::from)
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .unwrap_or(path)
+                };
+                self.panel_open = false;
+                match self.host.open_folder(&folder) {
+                    Ok(()) => self.hide(tx),
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!("Could not open folder: {err}")));
+                    }
+                }
+            }
+            PanelAction::OpenInTerminal => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No folder for this item"));
+                    return;
+                };
+                let folder = if self.host.path_is_dir(&path) {
+                    path
+                } else {
+                    path.parent().map(PathBuf::from).unwrap_or(path)
+                };
+                self.panel_open = false;
+                match self.host.open_terminal(&folder) {
+                    Ok(()) => self.hide(tx),
+                    Err(err) => {
+                        self.notice =
+                            Some(Notice::error(format!("Could not open terminal: {err}")));
+                    }
+                }
+            }
+            PanelAction::CopyPath => {
+                self.panel_open = false;
+                let (text, hud) = match &row.action {
+                    Action::Launch {
+                        target: LaunchTarget::Url(url),
+                        ..
+                    } => (url.clone(), "Copied URL"),
+                    Action::FocusWindow { title, .. } => (title.clone(), "Copied window title"),
+                    _ => match self.context_path(&row) {
+                        Some(path) => (path.display().to_string(), "Copied path"),
+                        None => {
+                            self.notice = Some(Notice::error("No path for this item"));
+                            return;
+                        }
+                    },
+                };
+                self.copy_with_hud(&text, hud, tx);
+            }
+            PanelAction::InspectUrl => {
+                if let Action::Launch {
+                    target: LaunchTarget::Url(url),
+                    ..
+                } = &row.action
+                {
+                    let url = url.clone();
+                    self.apply_query_prefix(&format!("inspect {url}"), tx);
+                }
+            }
+            PanelAction::CopyFile => {
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
+                    self.notice = Some(Notice::error("No file or folder for this item"));
+                    return;
+                }
+                self.panel_open = false;
+                match self.host.copy_files(&paths) {
+                    Ok(()) => {
+                        let count = paths.len();
+                        self.file_clipboard = Some(FileClipboard { paths, cut: false });
+                        self.multi_selected.clear();
+                        self.hide(tx);
+                        if count == 1 {
+                            let is_dir = matches!(row.action, Action::BrowseFolder { .. });
+                            self.host.show_hud(
+                                if is_dir {
+                                    "Copied folder"
+                                } else {
+                                    "Copied file"
+                                },
+                                &row.title,
+                            );
+                        } else {
+                            self.host.show_hud(&format!("Copied {count} items"), "");
+                        }
+                    }
+                    Err(err) => {
+                        if !self.open_dependency_for_error("Copy files", &err, tx) {
+                            self.notice =
+                                Some(Notice::error(format!("Could not copy file: {err}")));
+                        }
+                    }
+                }
+            }
+            PanelAction::CutFile => {
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
+                    self.notice = Some(Notice::error("No file or folder to cut"));
+                    return;
+                }
+                self.panel_open = false;
+                let count = paths.len();
+                self.file_clipboard = Some(FileClipboard { paths, cut: true });
+                self.multi_selected.clear();
+                self.refresh_panel_actions();
+                self.notice = Some(Notice::info(if count == 1 {
+                    format!(
+                        "Cut \"{}\" - open a folder and choose Paste Files",
+                        row.title
+                    )
+                } else {
+                    format!("Cut {count} items - open a folder and choose Paste Files")
+                }));
+                tx.focus("query", false);
+            }
+            PanelAction::PasteFiles => {
+                self.panel_open = false;
+                self.paste_file_clipboard(tx);
+            }
+            PanelAction::NewFolder => {
+                self.start_create_entry(NewEntryKind::Folder, tx);
+            }
+            PanelAction::NewFile => {
+                self.start_create_entry(NewEntryKind::File, tx);
+            }
+            PanelAction::PathBack => {
+                self.panel_open = false;
+                if !self.navigate_path_history(false, tx) {
+                    tx.focus("query", false);
+                }
+            }
+            PanelAction::PathForward => {
+                self.panel_open = false;
+                if !self.navigate_path_history(true, tx) {
+                    tx.focus("query", false);
+                }
+            }
+            PanelAction::RenameFile => {
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No file or folder to rename"));
+                    return;
+                };
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| row.title.clone());
+                self.rename_draft = TextEdit::new(name.clone());
+                self.rename_draft.anchor = 0;
+                self.rename_draft.focus = self.rename_draft.text.len();
+                self.rename_draft.focused = true;
+                self.rename_error = None;
+                self.panel_open = false;
+                self.notice = None;
+                self.modal = Modal::RenameFile {
+                    path,
+                    name: name.clone(),
+                };
+                tx.focus_when_shown("rename-input", false);
+            }
+            PanelAction::MoveFile => {
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
+                    self.notice = Some(Notice::error("No file or folder to move"));
+                    return;
+                }
+                let name = if paths.len() == 1 {
+                    paths[0]
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| row.title.clone())
+                } else {
+                    format!("{} items", paths.len())
+                };
+                self.move_draft = TextEdit::new("");
+                self.move_draft.focused = true;
+                self.move_error = None;
+                self.panel_open = false;
+                self.notice = None;
+                self.modal = Modal::MoveFile { paths, name };
+                tx.focus_when_shown("move-input", false);
+            }
+            PanelAction::DuplicateFile => {
+                self.panel_open = false;
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
+                    self.notice = Some(Notice::error("No file or folder to duplicate"));
+                    return;
+                }
+                let mut planned: Vec<PathBuf> = Vec::new();
+                let mut changes = Vec::new();
+                let mut last_name = String::new();
+                for path in &paths {
+                    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+                        self.notice = Some(Notice::error("Cannot duplicate this item"));
+                        return;
+                    };
+                    let Some(file_name) = path.file_name() else {
+                        self.notice = Some(Notice::error("Cannot duplicate this item"));
+                        return;
+                    };
+                    let is_dir = self.host.path_is_dir(path);
+                    let target =
+                        unique_copy_target(self.host.as_ref(), parent, file_name, is_dir, &planned);
+                    match self.host.copy_path(path, &target) {
+                        Ok(()) => {
+                            last_name = target
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            planned.push(target.clone());
+                            changes.push((path.clone(), Some(target)));
+                        }
+                        Err(err) => {
+                            if changes.is_empty() {
+                                self.notice =
+                                    Some(Notice::error(format!("Could not duplicate: {err}")));
+                            } else {
+                                self.notice = Some(Notice::error(format!(
+                                    "Duplicated {} of {} items; could not duplicate {}: {err}",
+                                    changes.len(),
+                                    paths.len(),
+                                    path.display()
+                                )));
+                                self.refresh_after_path_changes(&changes, tx);
+                            }
+                            return;
+                        }
+                    }
+                }
+                let count = changes.len();
+                self.notice = Some(Notice::success(if count == 1 {
+                    format!("Duplicated as \"{last_name}\"")
+                } else {
+                    format!("Duplicated {count} items")
+                }));
+                self.refresh_after_path_changes(&changes, tx);
+            }
+            PanelAction::CopyFileContents => {
+                self.panel_open = false;
+                let Some(path) = self.context_path(&row) else {
+                    self.notice = Some(Notice::error("No file for this item"));
+                    return;
+                };
+                if self.host.path_is_dir(&path) {
+                    self.notice = Some(Notice::error("Folders do not have text contents"));
+                    return;
+                }
+                match self
+                    .host
+                    .read_text_file(&path, crate::platform::MAX_COPY_FILE_BYTES)
+                {
+                    Ok(text) => self.copy_with_hud(&text, "Copied file contents", tx),
+                    Err(err) => self.notice = Some(Notice::error(err)),
+                }
+            }
+            PanelAction::CompressZip => {
+                self.panel_open = false;
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
+                    self.notice = Some(Notice::error("No file or folder to compress"));
+                    return;
+                }
+                let Some(parent) = paths[0].parent().filter(|p| !p.as_os_str().is_empty()) else {
+                    self.notice = Some(Notice::error("Cannot compress this location"));
+                    return;
+                };
+                if paths.iter().skip(1).any(|path| {
+                    !path
+                        .parent()
+                        .is_some_and(|other| crate::path_browse::same_path(other, parent))
+                }) {
+                    self.notice = Some(Notice::error(
+                        "Select items from the same folder to compress",
+                    ));
+                    return;
+                }
+                let stem = if paths.len() == 1 {
+                    paths[0]
+                        .file_stem()
+                        .or_else(|| paths[0].file_name())
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .filter(|stem| !stem.is_empty())
+                        .unwrap_or_else(|| "archive".to_owned())
+                } else {
+                    parent
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| "archive".to_owned())
+                };
+                let target = unique_zip_target(self.host.as_ref(), parent, &stem);
+                match self.host.compress_paths(&paths, &target) {
+                    Ok(()) => {
+                        let name = target
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "archive.zip".to_owned());
+                        self.notice = Some(Notice::success(format!("Created \"{name}\"")));
+                        self.refresh_after_path_changes(&[(target.clone(), Some(target))], tx);
+                    }
+                    Err(err) => {
+                        self.notice = Some(Notice::error(format!("Could not compress: {err}")));
+                    }
+                }
+            }
+            PanelAction::RecycleFile => {
+                let paths = self.context_paths(&row);
+                if paths.is_empty() {
+                    self.notice = Some(Notice::error("No file or folder to remove"));
+                    return;
+                }
+                let name = if paths.len() == 1 {
+                    paths[0]
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| row.title.clone())
+                } else {
+                    format!("{} items", paths.len())
+                };
+                self.panel_open = false;
+                self.notice = None;
+                self.modal = Modal::ConfirmRecycle { paths, name };
+                tx.focus_when_shown("modal-recycle", true);
+            }
+            PanelAction::ParentFolder => {
+                self.panel_open = false;
+                self.browse_parent_folder(tx);
+            }
+            PanelAction::CopyImage => {
+                self.panel_open = false;
+                let Some(clip) = self.find_clip_by_text_or_id(&id) else {
+                    return;
+                };
+                let Some(file) = clip.image_file.as_deref() else {
+                    return;
+                };
+                if !crate::clipboard::is_safe_image_filename(file) {
+                    self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+                    return;
+                }
+                let Some(dir) = self.paths.clipboard_images.clone() else {
+                    self.notice = Some(Notice::error("Clipboard image folder is unavailable"));
+                    return;
+                };
+                match self.host.copy_image(&dir.join(file)) {
+                    Ok(()) => {
+                        self.clipboard.promote(&id, self.now);
+                        self.host.clipboard_command(ClipboardCommand::Persist);
+                        self.invalidate_snapshot();
+                        self.hide(tx);
+                        self.host.show_hud("Copied image", "");
+                    }
+                    Err(err) => {
+                        if !self.open_dependency_for_error("Copy image", &err, tx) {
+                            self.notice =
+                                Some(Notice::error(format!("Could not copy image: {err}")));
+                        }
+                    }
+                }
+            }
+            PanelAction::SaveImage => {
+                self.panel_open = false;
+                let Some(clip) = self.find_clip_by_text_or_id(&id) else {
+                    return;
+                };
+                let Some(file) = clip.image_file.as_deref() else {
+                    return;
+                };
+                if !crate::clipboard::is_safe_image_filename(file) {
+                    self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+                    return;
+                }
+                let Some(dir) = self.paths.clipboard_images.clone() else {
+                    self.notice = Some(Notice::error("Clipboard image folder is unavailable"));
+                    return;
+                };
+                let default_path = self.default_image_save_path();
+                self.save_draft = TextEdit::new(default_path);
+                self.save_draft.anchor = 0;
+                self.save_draft.focus = self.save_draft.text.len();
+                self.save_draft.focused = true;
+                self.save_error = None;
+                self.notice = None;
+                self.modal = Modal::SaveImage {
+                    source: dir.join(file),
+                };
+                tx.focus_when_shown("save-input", false);
+            }
+            PanelAction::CopyOcrText => {
+                self.panel_open = false;
+                let text = self
+                    .find_clip_by_text_or_id(&id)
+                    .and_then(|clip| clip.ocr_text)
+                    .filter(|text| !text.trim().is_empty());
+                let Some(text) = text else {
+                    self.notice = Some(Notice::info("No image text to copy"));
+                    return;
+                };
+                self.copy_with_hud(&text, "Copied image text", tx);
+            }
+        }
+    }
+}
