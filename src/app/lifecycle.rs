@@ -29,15 +29,15 @@ impl AppState {
         self.search.pending = false;
         self.reset_search_status();
         if !self.modal_preserved_across_hide() {
-            self.modal = Modal::None;
+            self.overlays.modal = Modal::None;
             self.settings_ui.modal_in_settings = false;
         }
-        self.notice = None;
+        self.overlays.notice = None;
         if !self.settings_ui.window_open {
             self.hotkeys.recording = None;
         }
-        self.panel_open = false;
-        self.panel_filter = TextEdit::new("");
+        self.overlays.panel_open = false;
+        self.overlays.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         let preserve_form = self.plugin_form_preserved_across_hide();
         self.abort_script_view();
@@ -56,7 +56,7 @@ impl AppState {
             }
         } else {
             self.plugins.view = None;
-            self.subview = None;
+            self.overlays.subview = None;
             self.plugins.artwork.clear();
             self.plugins.artwork_order.clear();
             self.plugins.artwork_pending.clear();
@@ -70,10 +70,10 @@ impl AppState {
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
-        self.create_error = None;
+        self.overlays.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
-        self.panel_actions.clear();
+        self.overlays.panel_actions.clear();
         self.catalog.windows.clear();
         self.appearance.aero.reset();
         self.host.set_visible(false, tx);
@@ -81,7 +81,7 @@ impl AppState {
 
     pub fn toggle(&mut self, tx: &mut Tx) {
         if self.visible {
-            if matches!(self.modal, Modal::Onboarding) {
+            if matches!(self.overlays.modal, Modal::Onboarding) {
                 self.onboarding.hotkey_ok = true;
                 self.invalidate_snapshot();
                 return;
@@ -147,19 +147,19 @@ impl AppState {
         self.entered = false;
         self.focused_once = false;
         if !self.modal_preserved_across_hide() {
-            self.modal = Modal::None;
+            self.overlays.modal = Modal::None;
             self.settings_ui.modal_in_settings = false;
         }
-        self.notice = None;
+        self.overlays.notice = None;
         if !self.settings_ui.window_open {
             self.hotkeys.recording = None;
         }
-        self.panel_open = false;
-        self.panel_filter = TextEdit::new("");
+        self.overlays.panel_open = false;
+        self.overlays.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.abort_script_view();
         self.plugins.view = None;
-        self.subview = None;
+        self.overlays.subview = None;
         self.plugins.artwork.clear();
         self.plugins.artwork_order.clear();
         self.plugins.artwork_pending.clear();
@@ -171,10 +171,10 @@ impl AppState {
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
-        self.create_error = None;
+        self.overlays.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
-        self.panel_actions.clear();
+        self.overlays.panel_actions.clear();
         self.catalog.windows.clear();
         self.search.generation = self.search.generation.wrapping_add(1);
         self.search.pending = false;

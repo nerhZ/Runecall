@@ -20,7 +20,7 @@ impl AppState {
         if !was_visible {
             self.activate_aero_backdrop(tx);
         }
-        self.notice = Some(notice);
+        self.overlays.notice = Some(notice);
         self.host.set_visible(true, tx);
         self.restore_windows_after_reopen();
         self.refresh_panel_actions();

@@ -21,10 +21,10 @@ impl AppState {
         let focused = self.search.query.focused;
         self.search.query = TextEdit::new(text);
         self.search.query.focused = focused;
-        self.notice = None;
-        self.panel_open = false;
+        self.overlays.notice = None;
+        self.overlays.panel_open = false;
         self.abort_script_view();
-        self.subview = None;
+        self.overlays.subview = None;
         self.search.tab_switch_anim = false;
         self.hotkeys.recording = None;
         self.files.browser.multi_selected.clear();
@@ -49,19 +49,19 @@ impl AppState {
         if self.hotkeys.recording.is_some() {
             return self.handle_hotkey_record_key(ev, tx);
         }
-        if self.modal.is_open() {
+        if self.overlays.modal.is_open() {
             return false;
         }
-        if self.panel_open {
+        if self.overlays.panel_open {
             return self.handle_panel_filter_key(ev, tx);
         }
         if self.search.scope == Scope::Emoji
-            && self.subview.is_none()
+            && self.overlays.subview.is_none()
             && self.handle_emoji_picker_key(ev, tx)
         {
             return true;
         }
-        if self.subview == Some(SubView::ScreenOcr)
+        if self.overlays.subview == Some(SubView::ScreenOcr)
             && (ev.mods.ctrl || ev.mods.cmd)
             && !ev.mods.shift
             && ev.key == Key::Enter
@@ -69,10 +69,10 @@ impl AppState {
             self.copy_screen_ocr_text(tx);
             return true;
         }
-        if self.subview == Some(SubView::Plugin) && self.handle_plugin_key(ev, tx) {
+        if self.overlays.subview == Some(SubView::Plugin) && self.handle_plugin_key(ev, tx) {
             return true;
         }
-        if self.subview == Some(SubView::Weather) {
+        if self.overlays.subview == Some(SubView::Weather) {
             if ev.key == Key::Tab && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift
             {
                 let unit = if self.weather_display_imperial() {
@@ -99,7 +99,7 @@ impl AppState {
                 return true;
             }
         }
-        if self.subview.is_some() {
+        if self.overlays.subview.is_some() {
             if ev.key == Key::Escape {
                 self.handle_escape(tx);
                 return true;
@@ -135,15 +135,15 @@ impl AppState {
             && !ev.mods.cmd
             && !ev.mods.shift
             && (ev.key == Key::Left || ev.key == Key::Right)
-            && self.subview.is_none()
+            && self.overlays.subview.is_none()
             && self.navigate_path_history(ev.key == Key::Right, tx)
         {
             return true;
         }
         if ev.mods.alt
             && ev.key == Key::Up
-            && self.subview.is_none()
-            && self.modal == Modal::None
+            && self.overlays.subview.is_none()
+            && self.overlays.modal == Modal::None
             && self.browse_parent_folder(tx)
         {
             return true;
@@ -152,7 +152,7 @@ impl AppState {
             && !ev.mods.ctrl
             && !ev.mods.cmd
             && !ev.mods.shift
-            && self.subview.is_none()
+            && self.overlays.subview.is_none()
             && (ev.key == Key::Up || ev.key == Key::Down)
         {
             self.move_section_selection(if ev.key == Key::Up { -1 } else { 1 }, tx);
@@ -220,7 +220,7 @@ impl AppState {
         // plain Ctrl actions.
         if (ev.mods.ctrl || ev.mods.cmd)
             && ev.mods.shift
-            && let Some(action) = panel_shortcut_action(ev, &self.panel_actions)
+            && let Some(action) = panel_shortcut_action(ev, &self.overlays.panel_actions)
         {
             self.run_panel_action(action, tx);
             return true;
@@ -288,7 +288,7 @@ impl AppState {
 
     /// Key handler for the Action Panel filter input. Unhandled keys edit the filter text.
     pub fn handle_panel_filter_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !self.panel_open {
+        if !self.overlays.panel_open {
             return false;
         }
         if ev.key == Key::Escape {
@@ -315,7 +315,10 @@ impl AppState {
         }
         if ev.mods.alt
             && ev.key == Key::Up
-            && self.panel_actions.contains(&PanelAction::ParentFolder)
+            && self
+                .overlays
+                .panel_actions
+                .contains(&PanelAction::ParentFolder)
         {
             self.run_panel_action(PanelAction::ParentFolder, tx);
             return true;
@@ -325,7 +328,7 @@ impl AppState {
             && !ev.mods.cmd
             && !ev.mods.shift
             && ev.key == Key::Left
-            && self.panel_actions.contains(&PanelAction::PathBack)
+            && self.overlays.panel_actions.contains(&PanelAction::PathBack)
         {
             self.run_panel_action(PanelAction::PathBack, tx);
             return true;
@@ -335,7 +338,10 @@ impl AppState {
             && !ev.mods.cmd
             && !ev.mods.shift
             && ev.key == Key::Right
-            && self.panel_actions.contains(&PanelAction::PathForward)
+            && self
+                .overlays
+                .panel_actions
+                .contains(&PanelAction::PathForward)
         {
             self.run_panel_action(PanelAction::PathForward, tx);
             return true;
@@ -358,7 +364,7 @@ impl AppState {
                     self.move_panel(5, tx);
                     return true;
                 }
-                Key::Left if !ev.mods.shift && self.panel_filter.text.is_empty() => {
+                Key::Left if !ev.mods.shift && self.overlays.panel_filter.text.is_empty() => {
                     self.close_panel(tx);
                     return true;
                 }
@@ -391,7 +397,7 @@ impl AppState {
                 _ => {}
             }
         }
-        if let Some(action) = panel_shortcut_action(ev, &self.panel_actions) {
+        if let Some(action) = panel_shortcut_action(ev, &self.overlays.panel_actions) {
             self.run_panel_action(action, tx);
             return true;
         }

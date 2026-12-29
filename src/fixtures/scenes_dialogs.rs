@@ -49,7 +49,7 @@ pub fn scene_paused(state: &mut AppState) {
     state.paused_signal.store(true, Ordering::SeqCst);
     state.search.scope = Scope::Clipboard;
     state.set_query_text("");
-    state.notice = Some(crate::model::Notice::success("Clipboard history paused"));
+    state.overlays.notice = Some(crate::model::Notice::success("Clipboard history paused"));
 }
 
 pub fn scene_empty(state: &mut AppState) {
@@ -79,7 +79,7 @@ pub fn scene_confirm(state: &mut AppState) {
     apply_demo(state);
     state.search.scope = Scope::Clipboard;
     state.set_query_text("");
-    state.modal = Modal::ClearClipboard;
+    state.overlays.modal = Modal::ClearClipboard;
 }
 
 pub fn scene_kill_confirm(state: &mut AppState) {
@@ -88,7 +88,7 @@ pub fn scene_kill_confirm(state: &mut AppState) {
     state.set_query_text("");
     state.search.selected = 2;
     state.refresh_overlays();
-    state.modal = Modal::KillProcess {
+    state.overlays.modal = Modal::KillProcess {
         pid: 4424,
         name: "Windows Terminal".into(),
     };
@@ -97,7 +97,7 @@ pub fn scene_kill_confirm(state: &mut AppState) {
 pub fn scene_error_notice(state: &mut AppState) {
     apply_demo(state);
     state.set_query_text("deploy");
-    state.notice = Some(crate::model::Notice::error(
+    state.overlays.notice = Some(crate::model::Notice::error(
         "Could not launch: The system cannot find the file specified. (os error 2)",
     ));
 }

@@ -248,7 +248,7 @@ fn path_browsing_creates_new_folders_and_files() {
         ),
     );
     assert!(matches!(
-        rt.state.modal,
+        rt.state.overlays.modal,
         Modal::CreateEntry {
             kind: NewEntryKind::Folder,
             ..
@@ -259,14 +259,15 @@ fn path_browsing_creates_new_folders_and_files() {
 
     // Invalid names stay inline; the host is not called.
     rt.update(|s, _| {
-        let focused = s.create_draft.focused;
-        s.create_draft = rune::TextEdit::new("bad/name");
-        s.create_draft.focused = focused;
+        let focused = s.overlays.create_draft.focused;
+        s.overlays.create_draft = rune::TextEdit::new("bad/name");
+        s.overlays.create_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::CreateEntry { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::CreateEntry { .. }));
     assert!(
         rt.state
+            .overlays
             .create_error
             .as_deref()
             .unwrap_or_default()
@@ -276,15 +277,19 @@ fn path_browsing_creates_new_folders_and_files() {
 
     // A valid folder calls the host and closes the modal.
     rt.update(|s, _| {
-        let focused = s.create_draft.focused;
-        s.create_draft = rune::TextEdit::new("Project");
-        s.create_draft.focused = focused;
+        let focused = s.overlays.create_draft.focused;
+        s.overlays.create_draft = rune::TextEdit::new("Project");
+        s.overlays.create_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(host.created_folders(), vec![dir.path().join("Project")]);
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Created folder \"Project\"")
     );
 
@@ -300,22 +305,26 @@ fn path_browsing_creates_new_folders_and_files() {
         ),
     );
     assert!(matches!(
-        rt.state.modal,
+        rt.state.overlays.modal,
         Modal::CreateEntry {
             kind: NewEntryKind::File,
             ..
         }
     ));
     rt.update(|s, _| {
-        let focused = s.create_draft.focused;
-        s.create_draft = rune::TextEdit::new("notes.txt");
-        s.create_draft.focused = focused;
+        let focused = s.overlays.create_draft.focused;
+        s.overlays.create_draft = rune::TextEdit::new("notes.txt");
+        s.overlays.create_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(host.created_files(), vec![dir.path().join("notes.txt")]);
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Created file \"notes.txt\"")
     );
 
@@ -332,14 +341,15 @@ fn path_browsing_creates_new_folders_and_files() {
         ),
     );
     rt.update(|s, _| {
-        let focused = s.create_draft.focused;
-        s.create_draft = rune::TextEdit::new("Existing");
-        s.create_draft.focused = focused;
+        let focused = s.overlays.create_draft.focused;
+        s.overlays.create_draft = rune::TextEdit::new("Existing");
+        s.overlays.create_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::CreateEntry { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::CreateEntry { .. }));
     assert!(
         rt.state
+            .overlays
             .create_error
             .as_deref()
             .unwrap_or_default()
@@ -347,7 +357,7 @@ fn path_browsing_creates_new_folders_and_files() {
     );
     assert_eq!(host.created_folders().len(), 1);
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
 }
 
 #[test]
@@ -368,7 +378,10 @@ fn path_browsing_copy_cut_and_paste_files() {
     assert_eq!(rt.state.search.results[0].title, "report.txt");
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "copy file");
-    assert_eq!(rt.state.panel_actions.first(), Some(&PanelAction::CopyFile));
+    assert_eq!(
+        rt.state.overlays.panel_actions.first(),
+        Some(&PanelAction::CopyFile)
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_files(), vec![vec![file.clone()]]);
     assert!(
@@ -385,10 +398,18 @@ fn path_browsing_copy_cut_and_paste_files() {
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     paste(&mut rt, &crate::path_browse::dir_query(&dst));
-    assert!(rt.state.panel_actions.contains(&PanelAction::PasteFiles));
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::PasteFiles)
+    );
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "paste files");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::PasteFiles]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::PasteFiles]
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_paths().len(), 1);
     assert!(crate::path_browse::same_path(
@@ -401,7 +422,11 @@ fn path_browsing_copy_cut_and_paste_files() {
         host.copied_paths()[0].1
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Pasted \"report.txt\"")
     );
     assert!(rt.state.files.browser.clipboard.is_some());
@@ -425,7 +450,7 @@ fn path_browsing_copy_cut_and_paste_files() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "cut file");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::CutFile]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::CutFile]);
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
     assert!(
@@ -438,6 +463,7 @@ fn path_browsing_copy_cut_and_paste_files() {
     );
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text.starts_with("Cut \"report.txt\""))
@@ -461,7 +487,11 @@ fn path_browsing_copy_cut_and_paste_files() {
     );
     assert!(rt.state.files.browser.clipboard.is_none());
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Moved \"report.txt\" here")
     );
 }
@@ -571,11 +601,19 @@ fn path_browsing_multi_select_batches_copy_move_and_recycle() {
         rt.state.panel_label(PanelAction::RecycleFile),
         format!("Move 2 Items to {bin}")
     );
-    assert!(!rt.state.panel_actions.contains(&PanelAction::RenameFile));
+    assert!(
+        !rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::RenameFile)
+    );
 
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "copy 2 items");
-    assert_eq!(rt.state.panel_actions.first(), Some(&PanelAction::CopyFile));
+    assert_eq!(
+        rt.state.overlays.panel_actions.first(),
+        Some(&PanelAction::CopyFile)
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_files().len(), 1);
     assert_eq!(host.copied_files()[0].len(), 2);
@@ -591,19 +629,20 @@ fn path_browsing_multi_select_batches_copy_move_and_recycle() {
     std::fs::create_dir(&dest).unwrap();
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "relocate");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::MoveFile]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::MoveFile]);
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::MoveFile { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::MoveFile { .. }));
     rt.update(|s, _| {
-        let focused = s.move_draft.focused;
-        s.move_draft = rune::TextEdit::new(dest.display().to_string());
-        s.move_draft.focused = focused;
+        let focused = s.overlays.move_draft.focused;
+        s.overlays.move_draft = rune::TextEdit::new(dest.display().to_string());
+        s.overlays.move_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(host.moved_paths().len(), 2);
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text.starts_with("Moved 2 items"))
@@ -617,14 +656,24 @@ fn path_browsing_multi_select_batches_copy_move_and_recycle() {
     send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "recycle");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::RecycleFile]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::RecycleFile]
+    );
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::ConfirmRecycle { .. }));
+    assert!(matches!(
+        rt.state.overlays.modal,
+        Modal::ConfirmRecycle { .. }
+    ));
     tap_key(&mut rt, "modal-recycle");
     assert_eq!(host.recycled_paths().len(), 2);
     let expected_notice = format!("Moved 2 items to the {bin}");
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some(expected_notice.as_str())
     );
 }
@@ -646,8 +695,18 @@ fn path_browsing_history_supports_back_forward_and_panel_actions() {
         rt.state.search.query.text,
         crate::path_browse::dir_query(&a)
     );
-    assert!(rt.state.panel_actions.contains(&PanelAction::PathBack));
-    assert!(!rt.state.panel_actions.contains(&PanelAction::PathForward));
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::PathBack)
+    );
+    assert!(
+        !rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::PathForward)
+    );
 
     send(&mut rt, key(Key::Enter));
     assert_eq!(
@@ -662,7 +721,12 @@ fn path_browsing_history_supports_back_forward_and_panel_actions() {
         rt.state.search.query.text,
         crate::path_browse::dir_query(&a)
     );
-    assert!(rt.state.panel_actions.contains(&PanelAction::PathForward));
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::PathForward)
+    );
     send(&mut rt, with_mods(Key::Right, Mods::ALT));
     assert_eq!(
         rt.state.search.query.text,
@@ -684,13 +748,18 @@ fn path_browsing_history_supports_back_forward_and_panel_actions() {
     // Panel Back/Forward actions mirror the keyboard shortcuts.
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "back");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::PathBack]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::PathBack]);
     send(&mut rt, key(Key::Enter));
     assert_eq!(
         rt.state.search.query.text,
         crate::path_browse::dir_query(&a)
     );
-    assert!(rt.state.panel_actions.contains(&PanelAction::PathForward));
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::PathForward)
+    );
 }
 
 #[test]

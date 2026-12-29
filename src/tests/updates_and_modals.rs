@@ -13,7 +13,7 @@ fn patch_notes_modal_appears_after_update_and_dismiss_persists() {
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
     assert!(rt.find("patch-notes-dialog").is_some());
     assert!(rt.find("patch-notes-scroll").is_some());
     assert!(rt.find("patch-notes-footer").is_some());
@@ -52,7 +52,7 @@ fn patch_notes_modal_appears_after_update_and_dismiss_persists() {
     );
 
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         rt.state.local.patch_notes_seen_version,
         crate::model::APP_VERSION
@@ -68,7 +68,7 @@ fn patch_notes_modal_appears_after_update_and_dismiss_persists() {
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn patch_notes_reduced_motion_scrolls_instantly() {
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
     send(&mut rt, key(Key::Down));
     assert!(
         (rt.state.patch_notes_scroll_offset - 72.0).abs() < 2.0,
@@ -102,17 +102,17 @@ fn patch_notes_modal_survives_hide_and_settings_button_reopens_it() {
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
 
     // Hiding without dismissing leaves the notes pending for the next summon.
     rt.update(|s, tx| s.hide(tx));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.state.local.patch_notes_seen_version, "0.0.1");
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         rt.state.local.patch_notes_seen_version,
         crate::model::APP_VERSION
@@ -124,16 +124,16 @@ fn patch_notes_modal_survives_hide_and_settings_button_reopens_it() {
         s.show(tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
 
     // Settings -> Patch notes reopens the notes and closing returns to Settings.
     rt.update(|s, tx| s.open_settings_window(None, tx));
     rt.frame(1.0 / 60.0);
     tap_key(&mut rt, "settings-patch-notes");
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
     assert!(rt.find("patch-notes-dialog").is_some());
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(rt.state.settings_ui.window_open);
 }
 
@@ -157,7 +157,10 @@ fn dependency_modal_supports_keyboard_copy_navigation_and_close() {
         s.open_dependency_modal(sample_dependency_prompt(Some(command)), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert!(matches!(rt.state.modal, Modal::MissingDependencies(_)));
+    assert!(matches!(
+        rt.state.overlays.modal,
+        Modal::MissingDependencies(_)
+    ));
     assert!(rt.find("dependency-dialog").is_some());
     assert!(rt.find("dependency-command-box").is_some());
     assert!(rt.find("dependency-footer").is_some());
@@ -182,7 +185,7 @@ fn dependency_modal_supports_keyboard_copy_navigation_and_close() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied(), vec![command.to_owned()]);
     assert!(matches!(
-        &rt.state.modal,
+        &rt.state.overlays.modal,
         Modal::MissingDependencies(prompt) if prompt.copied && prompt.copy_error.is_none()
     ));
 
@@ -191,7 +194,7 @@ fn dependency_modal_supports_keyboard_copy_navigation_and_close() {
     send(&mut rt, with_mods(Key::Command('c'), ctrl()));
     assert_eq!(host.copied().len(), 1);
     assert!(matches!(
-        &rt.state.modal,
+        &rt.state.overlays.modal,
         Modal::MissingDependencies(prompt)
             if !prompt.copied && prompt.copy_error.as_deref() == Some("clipboard unavailable")
     ));
@@ -199,7 +202,7 @@ fn dependency_modal_supports_keyboard_copy_navigation_and_close() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied().len(), 2);
     assert!(matches!(
-        &rt.state.modal,
+        &rt.state.overlays.modal,
         Modal::MissingDependencies(prompt) if prompt.copied && prompt.copy_error.is_none()
     ));
 
@@ -215,7 +218,7 @@ fn dependency_modal_supports_keyboard_copy_navigation_and_close() {
     send(&mut rt, key(Key::Right));
     assert_eq!(rt.presented_focus_key(), Some("dependency-close"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 
     // Escape closes the modal from the copy button.
@@ -224,7 +227,7 @@ fn dependency_modal_supports_keyboard_copy_navigation_and_close() {
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 
@@ -240,7 +243,7 @@ fn dependency_modal_without_install_command_focuses_close() {
     assert!(rt.find("dependency-footer").is_some());
     assert_eq!(rt.presented_focus_key(), Some("dependency-close"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 
@@ -253,9 +256,9 @@ fn clipboard_image_ocr_failure_stays_silent() {
         s.finish_clipboard_ocr("clip-ocr", None);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(rt.state.clipboard.ocr_failed.contains("clip-ocr"));
-    assert!(rt.state.notice.is_none());
+    assert!(rt.state.overlays.notice.is_none());
 }
 
 #[test]
@@ -272,7 +275,7 @@ fn missing_dependency_preflight_blocks_screen_ocr_and_color_pick() {
         "the preflight dialog should keep the overlay visible"
     );
     assert!(host.screen_ocr_requests().is_empty());
-    match &rt.state.modal {
+    match &rt.state.overlays.modal {
         Modal::MissingDependencies(prompt) => {
             assert_eq!(prompt.feature, "Text from Screen");
             assert_eq!(prompt.tools, vec!["grim", "slurp", "tesseract"]);
@@ -286,7 +289,7 @@ fn missing_dependency_preflight_blocks_screen_ocr_and_color_pick() {
     assert!(rt.find("dependency-dialog").is_some());
     assert_eq!(rt.presented_focus_key(), Some("dependency-copy"));
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
 
     host.set_missing_screen_ocr_tools(&[]);
     rt.update(|s, tx| s.start_screen_ocr(tx));
@@ -301,7 +304,7 @@ fn missing_dependency_preflight_blocks_screen_ocr_and_color_pick() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
     assert!(host.color_pick_requests().is_empty());
-    match &rt.state.modal {
+    match &rt.state.overlays.modal {
         Modal::MissingDependencies(prompt) => {
             assert_eq!(prompt.feature, "Pick Colour");
             assert_eq!(prompt.tools, vec!["xcolor", "grabc"]);
@@ -313,7 +316,7 @@ fn missing_dependency_preflight_blocks_screen_ocr_and_color_pick() {
         other => panic!("expected dependency modal, got {other:?}"),
     }
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
 
     host.set_missing_color_picker_tools(&[]);
     rt.update(|s, tx| s.start_color_pick(tx));
@@ -333,8 +336,8 @@ fn missing_helper_error_opens_dependency_modal_with_install_command() {
     rt.update(|s, tx| s.copy_with_hud("hello", "Copied", tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert!(rt.state.notice.is_none());
-    match &rt.state.modal {
+    assert!(rt.state.overlays.notice.is_none());
+    match &rt.state.overlays.modal {
         Modal::MissingDependencies(prompt) => {
             assert_eq!(prompt.feature, "Copy to clipboard");
             assert_eq!(prompt.tools, vec!["wl-copy"]);
@@ -351,8 +354,8 @@ fn missing_helper_error_opens_dependency_modal_with_install_command() {
     host.set_dependency_install_command(None);
     rt.update(|s, tx| s.copy_with_hud("hello", "Copied", tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::None);
-    assert!(rt.state.notice.as_ref().is_some_and(|notice| {
+    assert_eq!(rt.state.overlays.modal, Modal::None);
+    assert!(rt.state.overlays.notice.as_ref().is_some_and(|notice| {
         notice.tone == crate::model::NoticeTone::Error
             && notice.text.contains("No clipboard tool found")
     }));
@@ -783,32 +786,32 @@ fn action_panel_filter_never_auto_closes_and_actions_reset_panel_state() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "code");
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
 
     paste(&mut rt, "zzzz-no-action");
     assert!(
-        rt.state.panel_open,
+        rt.state.overlays.panel_open,
         "empty filter match must keep panel open"
     );
-    assert!(rt.state.panel_actions.is_empty());
+    assert!(rt.state.overlays.panel_actions.is_empty());
     rt.update(|s, _| s.recompute(false));
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.panel_open,
+        rt.state.overlays.panel_open,
         "background recompute must not dismiss panel"
     );
 
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.panel_open);
-    assert!(rt.state.panel_filter.text.is_empty());
+    assert!(!rt.state.overlays.panel_open);
+    assert!(rt.state.overlays.panel_filter.text.is_empty());
     assert_eq!(rt.presented_focus_key(), Some("query"));
 
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "pin");
-    assert!(!rt.state.panel_actions.is_empty());
+    assert!(!rt.state.overlays.panel_actions.is_empty());
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.panel_open);
-    assert!(rt.state.panel_filter.text.is_empty());
+    assert!(!rt.state.overlays.panel_open);
+    assert!(rt.state.overlays.panel_filter.text.is_empty());
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 

@@ -157,7 +157,7 @@ fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
     rt.update(|s, _tx| s.set_query_text(""));
     rt.frame(1.0 / 60.0);
     paste(&mut rt, "sp daft punk");
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert!(rt.state.plugins.view.is_none());
     assert_eq!(rt.state.search.query.text, "sp daft punk");
     assert!(!host.hotkey_updates().iter().any(|(target, chord)| {
@@ -230,7 +230,7 @@ fn plugin_and_tool_hotkeys_sync_conflict_and_toggle_views() {
     rt.update(|s, tx| s.run_entry_hotkey("plugin:demo-ui:search", tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Plugin));
     let view = rt
         .state
         .plugins
@@ -315,7 +315,7 @@ fn plugin_view_swallows_conflicting_app_hotkey_and_routes_to_status_bar() {
             ..Default::default()
         });
         s.plugins.view = Some(view);
-        s.subview = Some(SubView::Plugin);
+        s.overlays.subview = Some(SubView::Plugin);
     });
     let launches_before = host.launches().len();
 

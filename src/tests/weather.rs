@@ -51,7 +51,7 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
 
     paste(&mut rt, "w");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::Weather));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Weather));
     assert_eq!(
         rt.state.search.query.text, "w",
         "root query stays intact behind the view"
@@ -64,7 +64,7 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
     assert_eq!(rt.state.weather.hero_seen, Some(9));
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.state.search.query.text, "w");
     assert_eq!(
         rt.state.search.results[0]
@@ -76,7 +76,7 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
 
     send(&mut rt, key(Key::Text(" ".into())));
     assert_eq!(
-        rt.state.subview,
+        rt.state.overlays.subview,
         Some(SubView::Weather),
         "Space opens the selected local weather card instead of typing a space"
     );
@@ -89,7 +89,7 @@ fn exact_weather_query_keeps_space_for_city_arguments() {
     rt.update(|s, _| fixtures::install_demo_weather(s));
     paste(&mut rt, "weather");
     send(&mut rt, key(Key::Text(" ".into())));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.state.search.query.text, "weather ");
 }
 
@@ -104,7 +104,7 @@ fn weather_city_selection_rolls_temperature_and_unit_toggle_converts_instantly()
     });
     paste(&mut rt, "weather");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::Weather));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Weather));
 
     rt.update(|s, tx| {
         let place = s
@@ -164,12 +164,12 @@ fn weather_city_selection_rolls_temperature_and_unit_toggle_converts_instantly()
         s.weather.search_selected = 0;
     });
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, Some(SubView::Weather));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Weather));
     assert!(rt.state.weather.city_query.text.is_empty());
     assert!(rt.state.weather.search_results.is_empty());
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.state.search.query.text, "weather");
     assert!(
         rt.state
@@ -199,7 +199,7 @@ fn weather_tab_toggles_units_even_during_city_search() {
     );
     assert!(rt.state.weather_display_imperial());
     assert!(
-        rt.state.notice.is_none(),
+        rt.state.overlays.notice.is_none(),
         "Weather unit switches must not show a success banner"
     );
     assert!(rt.state.weather_search_active());
@@ -220,7 +220,7 @@ fn weather_tab_toggles_units_even_during_city_search() {
     );
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, Some(SubView::Weather));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Weather));
     assert!(!rt.state.weather_search_active());
     send(&mut rt, key(Key::Tab));
     assert_eq!(
@@ -229,7 +229,7 @@ fn weather_tab_toggles_units_even_during_city_search() {
     );
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     let query = rt.state.search.query.text.clone();
     send(&mut rt, key(Key::Tab));
     assert_eq!(
@@ -237,7 +237,7 @@ fn weather_tab_toggles_units_even_during_city_search() {
         WeatherUnit::Fahrenheit,
         "plain Tab outside Weather must not change the unit"
     );
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.state.search.query.text, query);
 }
 
@@ -531,7 +531,7 @@ fn weather_unit_toggle_rolls_retained_temperature_while_city_loads() {
     assert_eq!(rt.state.weather.hero_prev, Some(11));
     assert_eq!(rt.state.weather.hero_seen, Some(52));
     assert_eq!(rt.state.weather.hero_token, 1);
-    assert!(rt.state.notice.is_none());
+    assert!(rt.state.overlays.notice.is_none());
     assert!(rt.find("weather-hero").is_some());
     assert!(rt.find("weather-placeholder").is_none());
 }
@@ -552,12 +552,14 @@ fn weather_unit_persistence_failure_rolls_back_and_reports_error() {
     assert_eq!(rt.state.settings.evaluation.weather_unit, before);
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.tone == NoticeTone::Error)
     );
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text.starts_with("Could not save Weather unit:"))
@@ -790,7 +792,7 @@ fn stale_compact_city_weather_results_are_discarded() {
             "Location not found".to_owned(),
             tx,
         );
-        assert!(s.notice.is_none());
+        assert!(s.overlays.notice.is_none());
         assert!(s.eval.live.as_ref().is_some_and(|eval| eval.is_loading()));
 
         let snapshot =
@@ -1067,10 +1069,10 @@ fn ctrl_enter_opens_detached_preview_next_to_open_in_footer() {
 
     // Ctrl+Enter also opens preview while the Action Panel is focused.
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     send(&mut rt, with_mods(Key::Enter, ctrl()));
     assert!(rt.state.files.preview_window.open);
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     rt.update(|s, tx| {
         s.close_preview_window(tx);
         s.files.preview_window.handle = None;

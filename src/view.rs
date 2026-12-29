@@ -162,7 +162,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         0.0
     };
-    let stationary_weather = s.subview == Some(SubView::Weather) && s.weather.stationary;
+    let stationary_weather = s.overlays.subview == Some(SubView::Weather) && s.weather.stationary;
     let card_motion = if stationary_weather {
         Spring::NONE
     } else {
@@ -200,7 +200,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .children(issue_banners(s))
         .children(plugin_permission_update_banner(s))
         .child(body(s, gpu_spinner))
-        .children(notice_strip(s.notice.as_ref()))
+        .children(notice_strip(s.overlays.notice.as_ref()))
         .child(el().h(1.0).w_full().fill(theme::border_faint()))
         .child(footer(s, glow_env));
 

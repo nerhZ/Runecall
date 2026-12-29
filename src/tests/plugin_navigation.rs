@@ -24,7 +24,7 @@ fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
 
     let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
     paste(&mut rt, "sp ");
-    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Plugin));
     finish_plugin_frame_for(
         &mut rt,
         "kw",
@@ -62,7 +62,7 @@ fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
     assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 2);
     send(&mut rt, key(Key::Backspace));
     assert_eq!(
-        rt.state.subview,
+        rt.state.overlays.subview,
         Some(SubView::Plugin),
         "deeper plugin stacks do not exit on Backspace"
     );
@@ -70,7 +70,7 @@ fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
     assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 1);
     assert_eq!(rt.state.search.query.text, "");
     send(&mut rt, key(Key::Backspace));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert!(rt.state.plugins.view.is_none());
     assert_eq!(rt.state.search.query.text, "");
     assert!(rt.find("query-slot").is_some());
@@ -129,7 +129,7 @@ fn plugin_breadcrumb_shows_title_and_keyword_and_pops_or_exits() {
     tap_key(&mut rt, "plugin-breadcrumb");
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.subview,
+        rt.state.overlays.subview,
         Some(SubView::Plugin),
         "breadcrumb click pops one level when stack depth > 1"
     );
@@ -138,7 +138,7 @@ fn plugin_breadcrumb_shows_title_and_keyword_and_pops_or_exits() {
     tap_key(&mut rt, "plugin-breadcrumb");
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.subview, None,
+        rt.state.overlays.subview, None,
         "breadcrumb click exits to All at stack depth 1"
     );
     assert!(rt.state.plugins.view.is_none());

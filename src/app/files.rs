@@ -103,9 +103,9 @@ impl AppState {
 
     /// Toggle the highlighted file/folder row in the multi-selection set (`Ctrl+Space`).
     pub fn toggle_multi_select(&mut self, tx: &mut Tx) -> bool {
-        if self.modal.is_open()
-            || self.subview.is_some()
-            || self.panel_open
+        if self.overlays.modal.is_open()
+            || self.overlays.subview.is_some()
+            || self.overlays.panel_open
             || !self.is_path_browsing()
         {
             return false;
@@ -184,27 +184,27 @@ impl AppState {
 
     /// Open the New Folder / New File modal for the current path-browser directory.
     pub fn start_create_entry(&mut self, kind: NewEntryKind, tx: &mut Tx) -> bool {
-        if self.modal.is_open() || self.subview.is_some() {
+        if self.overlays.modal.is_open() || self.overlays.subview.is_some() {
             return false;
         }
         let Some(parent) = self.path_browse_dir() else {
             return false;
         };
         let name = kind.default_name().to_owned();
-        self.create_draft = TextEdit::new(name.clone());
-        self.create_draft.anchor = 0;
-        self.create_draft.focus = name.len();
-        self.create_draft.focused = true;
-        self.create_error = None;
-        self.panel_open = false;
-        self.notice = None;
-        self.modal = Modal::CreateEntry { parent, kind };
+        self.overlays.create_draft = TextEdit::new(name.clone());
+        self.overlays.create_draft.anchor = 0;
+        self.overlays.create_draft.focus = name.len();
+        self.overlays.create_draft.focused = true;
+        self.overlays.create_error = None;
+        self.overlays.panel_open = false;
+        self.overlays.notice = None;
+        self.overlays.modal = Modal::CreateEntry { parent, kind };
         tx.focus_when_shown("create-input", false);
         true
     }
 
     pub fn handle_create_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !matches!(self.modal, Modal::CreateEntry { .. }) {
+        if !matches!(self.overlays.modal, Modal::CreateEntry { .. }) {
             return false;
         }
         match ev.key {
@@ -221,19 +221,20 @@ impl AppState {
     }
 
     pub fn confirm_create_entry(&mut self, tx: &mut Tx) {
-        let Modal::CreateEntry { parent, kind } = self.modal.clone() else {
+        let Modal::CreateEntry { parent, kind } = self.overlays.modal.clone() else {
             return;
         };
-        let name = match crate::path_browse::validate_entry_name(&self.create_draft.text) {
+        let name = match crate::path_browse::validate_entry_name(&self.overlays.create_draft.text) {
             Ok(name) => name,
             Err(err) => {
-                self.create_error = Some(err);
+                self.overlays.create_error = Some(err);
                 return;
             }
         };
         let target = parent.join(&name);
         if self.host.path_exists(&target) {
-            self.create_error = Some(format!("A file or folder named \"{name}\" already exists"));
+            self.overlays.create_error =
+                Some(format!("A file or folder named \"{name}\" already exists"));
             return;
         }
         let result = match kind {
@@ -242,9 +243,9 @@ impl AppState {
         };
         match result {
             Ok(()) => {
-                self.modal = Modal::None;
-                self.create_error = None;
-                self.notice = Some(Notice::success(format!(
+                self.overlays.modal = Modal::None;
+                self.overlays.create_error = None;
+                self.overlays.notice = Some(Notice::success(format!(
                     "Created {} \"{name}\"",
                     kind.noun()
                 )));
@@ -252,7 +253,8 @@ impl AppState {
                 self.refresh_after_path_changes(&changes, tx);
             }
             Err(err) => {
-                self.create_error = Some(format!("Could not create {}: {err}", kind.noun()));
+                self.overlays.create_error =
+                    Some(format!("Could not create {}: {err}", kind.noun()));
             }
         }
     }
@@ -262,7 +264,7 @@ impl AppState {
             return;
         };
         let Some(dest) = self.path_browse_dir() else {
-            self.notice = Some(Notice::error("Open a folder path before pasting files"));
+            self.overlays.notice = Some(Notice::error("Open a folder path before pasting files"));
             tx.focus("query", false);
             return;
         };
@@ -270,7 +272,7 @@ impl AppState {
         let mut planned: Vec<PathBuf> = Vec::new();
         for path in &clip.paths {
             if !self.host.path_exists(path) {
-                self.notice = Some(Notice::error(format!(
+                self.overlays.notice = Some(Notice::error(format!(
                     "{} no longer exists",
                     path.display()
                 )));
@@ -278,12 +280,13 @@ impl AppState {
                 return;
             }
             let Some(file_name) = path.file_name() else {
-                self.notice = Some(Notice::error(format!("Cannot paste {}", path.display())));
+                self.overlays.notice =
+                    Some(Notice::error(format!("Cannot paste {}", path.display())));
                 tx.focus("query", false);
                 return;
             };
             if self.host.path_is_dir(path) && path_contains(path, &dest) {
-                self.notice = Some(Notice::error(format!(
+                self.overlays.notice = Some(Notice::error(format!(
                     "Cannot {} \"{}\" into itself",
                     if clip.cut { "move" } else { "copy" },
                     file_name.to_string_lossy()
@@ -296,7 +299,7 @@ impl AppState {
                     .parent()
                     .is_some_and(|parent| crate::path_browse::same_canonical_path(parent, &dest))
                 {
-                    self.notice = Some(Notice::error(format!(
+                    self.overlays.notice = Some(Notice::error(format!(
                         "\"{}\" is already in that folder",
                         file_name.to_string_lossy()
                     )));
@@ -309,7 +312,7 @@ impl AppState {
                         .iter()
                         .any(|planned| crate::path_browse::same_path(planned, &target))
                 {
-                    self.notice = Some(Notice::error(format!(
+                    self.overlays.notice = Some(Notice::error(format!(
                         "A file or folder named \"{}\" already exists in {}",
                         file_name.to_string_lossy(),
                         dest.display()
@@ -350,7 +353,7 @@ impl AppState {
             }
         }
         if let Some(err) = error {
-            self.notice = Some(Notice::error(format!("Could not paste: {err}")));
+            self.overlays.notice = Some(Notice::error(format!("Could not paste: {err}")));
             if clip.cut && !changes.is_empty() {
                 let moved: Vec<PathBuf> = changes.iter().map(|(old, _)| old.clone()).collect();
                 if let Some(clipboard) = self.files.browser.clipboard.as_mut() {
@@ -387,7 +390,7 @@ impl AppState {
             self.files.browser.clipboard = None;
         }
         self.files.browser.multi_selected.clear();
-        self.notice = Some(Notice::success(if clip.cut {
+        self.overlays.notice = Some(Notice::success(if clip.cut {
             if count == 1 {
                 format!("Moved \"{first_name}\" here")
             } else {
@@ -480,7 +483,7 @@ impl AppState {
     }
 
     pub fn handle_rename_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !matches!(self.modal, Modal::RenameFile { .. }) {
+        if !matches!(self.overlays.modal, Modal::RenameFile { .. }) {
             return false;
         }
         match ev.key {
@@ -497,20 +500,21 @@ impl AppState {
     }
 
     pub fn confirm_rename_file(&mut self, tx: &mut Tx) {
-        let Modal::RenameFile { path, name } = self.modal.clone() else {
+        let Modal::RenameFile { path, name } = self.overlays.modal.clone() else {
             return;
         };
-        let new_name = match crate::path_browse::validate_entry_name(&self.rename_draft.text) {
-            Ok(name) => name,
-            Err(err) => {
-                self.rename_error = Some(err);
-                return;
-            }
-        };
+        let new_name =
+            match crate::path_browse::validate_entry_name(&self.overlays.rename_draft.text) {
+                Ok(name) => name,
+                Err(err) => {
+                    self.overlays.rename_error = Some(err);
+                    return;
+                }
+            };
         if new_name == name {
-            self.modal = Modal::None;
-            self.rename_error = None;
-            self.notice = Some(Notice::info("Name unchanged"));
+            self.overlays.modal = Modal::None;
+            self.overlays.rename_error = None;
+            self.overlays.notice = Some(Notice::info("Name unchanged"));
             tx.focus("query", false);
             return;
         }
@@ -518,32 +522,32 @@ impl AppState {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         else {
-            self.rename_error = Some("Cannot rename this item".to_owned());
+            self.overlays.rename_error = Some("Cannot rename this item".to_owned());
             return;
         };
         let new_path = parent.join(&new_name);
         let case_only = name != new_name && name.eq_ignore_ascii_case(&new_name);
         if self.host.path_exists(&new_path) && !case_only {
-            self.rename_error = Some(format!(
+            self.overlays.rename_error = Some(format!(
                 "A file or folder named \"{new_name}\" already exists"
             ));
             return;
         }
         match self.host.rename_path(&path, &new_path) {
             Ok(()) => {
-                self.modal = Modal::None;
-                self.rename_error = None;
-                self.notice = Some(Notice::success(format!("Renamed to \"{new_name}\"")));
+                self.overlays.modal = Modal::None;
+                self.overlays.rename_error = None;
+                self.overlays.notice = Some(Notice::success(format!("Renamed to \"{new_name}\"")));
                 self.refresh_after_path_change(&path, Some(&new_path), tx);
             }
             Err(err) => {
-                self.rename_error = Some(format!("Could not rename: {err}"));
+                self.overlays.rename_error = Some(format!("Could not rename: {err}"));
             }
         }
     }
 
     pub fn handle_move_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !matches!(self.modal, Modal::MoveFile { .. }) {
+        if !matches!(self.overlays.modal, Modal::MoveFile { .. }) {
             return false;
         }
         match ev.key {
@@ -560,46 +564,46 @@ impl AppState {
     }
 
     pub fn confirm_move_path(&mut self, tx: &mut Tx) {
-        let Modal::MoveFile { paths, name } = self.modal.clone() else {
+        let Modal::MoveFile { paths, name } = self.overlays.modal.clone() else {
             return;
         };
-        let raw = self.move_draft.text.trim().to_owned();
+        let raw = self.overlays.move_draft.text.trim().to_owned();
         if raw.is_empty() {
-            self.move_error = Some("Enter a destination folder path".to_owned());
+            self.overlays.move_error = Some("Enter a destination folder path".to_owned());
             return;
         }
         let Some(parsed) = crate::path_browse::parse_path_query(&raw) else {
-            self.move_error =
+            self.overlays.move_error =
                 Some("Enter an absolute folder path (for example C:\\ or ~\\Documents)".to_owned());
             return;
         };
         let dest = parsed.path;
         if !self.host.path_exists(&dest) {
-            self.move_error = Some(format!("Destination folder does not exist: {raw}"));
+            self.overlays.move_error = Some(format!("Destination folder does not exist: {raw}"));
             return;
         }
         if !self.host.path_is_dir(&dest) {
-            self.move_error = Some(format!("Destination is not a folder: {raw}"));
+            self.overlays.move_error = Some(format!("Destination is not a folder: {raw}"));
             return;
         }
         let mut targets: Vec<(PathBuf, PathBuf)> = Vec::new();
         for path in &paths {
             if self.host.path_is_dir(path) && path_contains(path, &dest) {
-                self.move_error = Some(format!(
+                self.overlays.move_error = Some(format!(
                     "Cannot move a folder into itself: {}",
                     path.display()
                 ));
                 return;
             }
             let Some(file_name) = path.file_name() else {
-                self.move_error = Some("Cannot move this item".to_owned());
+                self.overlays.move_error = Some("Cannot move this item".to_owned());
                 return;
             };
             if path
                 .parent()
                 .is_some_and(|parent| crate::path_browse::same_canonical_path(parent, &dest))
             {
-                self.move_error = Some(format!(
+                self.overlays.move_error = Some(format!(
                     "\"{}\" is already in that folder",
                     file_name.to_string_lossy()
                 ));
@@ -607,7 +611,7 @@ impl AppState {
             }
             let target = dest.join(file_name);
             if self.host.path_exists(&target) {
-                self.move_error = Some(format!(
+                self.overlays.move_error = Some(format!(
                     "A file or folder named \"{}\" already exists in {}",
                     file_name.to_string_lossy(),
                     dest.display()
@@ -622,11 +626,11 @@ impl AppState {
                 Ok(()) => changes.push((path.clone(), Some(target.clone()))),
                 Err(err) => {
                     if changes.is_empty() {
-                        self.move_error = Some(format!("Could not move: {err}"));
+                        self.overlays.move_error = Some(format!("Could not move: {err}"));
                     } else {
-                        self.modal = Modal::None;
-                        self.move_error = None;
-                        self.notice = Some(Notice::error(format!(
+                        self.overlays.modal = Modal::None;
+                        self.overlays.move_error = None;
+                        self.overlays.notice = Some(Notice::error(format!(
                             "Moved {} of {} items; could not move {}: {err}",
                             changes.len(),
                             targets.len(),
@@ -638,10 +642,10 @@ impl AppState {
                 }
             }
         }
-        self.modal = Modal::None;
-        self.move_error = None;
+        self.overlays.modal = Modal::None;
+        self.overlays.move_error = None;
         let count = changes.len();
-        self.notice = Some(Notice::success(if count == 1 {
+        self.overlays.notice = Some(Notice::success(if count == 1 {
             format!("Moved \"{name}\" to {}", dest.display())
         } else {
             format!("Moved {count} items to {}", dest.display())
@@ -650,10 +654,10 @@ impl AppState {
     }
 
     pub fn confirm_recycle_path(&mut self, tx: &mut Tx) {
-        let Modal::ConfirmRecycle { paths, name } = self.modal.clone() else {
+        let Modal::ConfirmRecycle { paths, name } = self.overlays.modal.clone() else {
             return;
         };
-        self.modal = Modal::None;
+        self.overlays.modal = Modal::None;
         let mut changes = Vec::new();
         let mut failures = Vec::new();
         for path in &paths {
@@ -669,7 +673,7 @@ impl AppState {
             } else {
                 "Recycle Bin"
             };
-            self.notice = Some(Notice::success(if count == 1 {
+            self.overlays.notice = Some(Notice::success(if count == 1 {
                 format!("Moved \"{name}\" to the {bin}")
             } else {
                 format!("Moved {count} items to the {bin}")
@@ -681,7 +685,7 @@ impl AppState {
             } else {
                 "Recycle Bin"
             };
-            self.notice = Some(Notice::error(format!(
+            self.overlays.notice = Some(Notice::error(format!(
                 "Could not move \"{name}\" to the {bin}: {}",
                 failures.join("; ")
             )));

@@ -482,7 +482,7 @@ fn toast_script_runs_in_background_and_shows_hud_result() {
         !rt.state.visible,
         "toast scripts hide the overlay while running"
     );
-    assert!(rt.state.script_view.is_none());
+    assert!(rt.state.overlays.script_view.is_none());
 
     let run_id = runs[0].run_id;
     rt.update(|s, tx| {
@@ -556,7 +556,7 @@ fn panel_script_shows_output_actions_cancel_and_rerun() {
     paste(&mut rt, "world");
     assert_eq!(rt.state.invocation_context().unwrap().active, Some(0));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::ScriptOutput));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScriptOutput));
     assert!(rt.state.visible);
     let runs = host.script_runs();
     assert_eq!(runs.len(), 1);
@@ -566,7 +566,7 @@ fn panel_script_shows_output_actions_cancel_and_rerun() {
     assert!(rt.find("script-cancel").is_some());
     assert!(rt.find("script-rerun").is_none());
     assert_eq!(
-        rt.state.script_view.as_ref().unwrap().status,
+        rt.state.overlays.script_view.as_ref().unwrap().status,
         ScriptRunStatus::Running
     );
 
@@ -584,7 +584,7 @@ fn panel_script_shows_output_actions_cancel_and_rerun() {
     rt.frame(1.0 / 60.0);
     settle(&mut rt);
     assert_eq!(
-        rt.state.script_view.as_ref().unwrap().status,
+        rt.state.overlays.script_view.as_ref().unwrap().status,
         ScriptRunStatus::Finished {
             success: true,
             exit_code: Some(0),
@@ -601,7 +601,11 @@ fn panel_script_shows_output_actions_cancel_and_rerun() {
         "copying script output keeps the detail view open"
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Copied script output")
     );
     settle(&mut rt);
@@ -614,13 +618,21 @@ fn panel_script_shows_output_actions_cancel_and_rerun() {
     let runs = host.script_runs();
     assert_eq!(runs.len(), 2);
     assert_ne!(runs[1].run_id, first_id);
-    assert!(rt.state.script_view.as_ref().unwrap().status.is_running());
-    assert_eq!(rt.state.script_view.as_ref().unwrap().stdout, "");
+    assert!(
+        rt.state
+            .overlays
+            .script_view
+            .as_ref()
+            .unwrap()
+            .status
+            .is_running()
+    );
+    assert_eq!(rt.state.overlays.script_view.as_ref().unwrap().stdout, "");
     assert!(rt.find("script-cancel").is_some());
 
     tap_key(&mut rt, "script-cancel");
     assert_eq!(host.cancelled_scripts(), vec![runs[1].run_id]);
-    assert!(rt.state.script_view.as_ref().unwrap().cancelling);
+    assert!(rt.state.overlays.script_view.as_ref().unwrap().cancelling);
     let second_id = runs[1].run_id;
     rt.update(|s, tx| {
         s.finish_script_run(
@@ -635,14 +647,14 @@ fn panel_script_shows_output_actions_cancel_and_rerun() {
     rt.frame(1.0 / 60.0);
     settle(&mut rt);
     assert_eq!(
-        rt.state.script_view.as_ref().unwrap().status,
+        rt.state.overlays.script_view.as_ref().unwrap().status,
         ScriptRunStatus::Cancelled
     );
     assert!(rt.find("script-rerun").is_some());
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
-    assert!(rt.state.script_view.is_none());
+    assert_eq!(rt.state.overlays.subview, None);
+    assert!(rt.state.overlays.script_view.is_none());
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 
@@ -660,8 +672,8 @@ fn panel_script_escape_cancels_and_host_start_errors_stay_in_overlay() {
     send(&mut rt, key(Key::Enter));
     let run_id = host.script_runs()[0].run_id;
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
-    assert!(rt.state.script_view.is_none());
+    assert_eq!(rt.state.overlays.subview, None);
+    assert!(rt.state.overlays.script_view.is_none());
     assert_eq!(host.cancelled_scripts(), vec![run_id]);
 
     // Host run_script startup error keeps the overlay open with an error notice.
@@ -676,11 +688,11 @@ fn panel_script_escape_cancels_and_host_start_errors_stay_in_overlay() {
     );
     paste(&mut rt, "broken thing");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert!(rt.state.visible);
-    assert!(rt.state.script_view.is_none());
+    assert!(rt.state.overlays.script_view.is_none());
     assert!(host.script_runs().is_empty());
-    let notice = rt.state.notice.as_ref().expect("error notice");
+    let notice = rt.state.overlays.notice.as_ref().expect("error notice");
     assert_eq!(notice.tone, NoticeTone::Error);
     assert!(
         notice.text.contains("cannot start worker"),
@@ -803,7 +815,7 @@ fn escape_unwinds_one_layer_at_a_time() {
         assert_eq!(layer, EscLayer::Modal);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(rt.state.visible);
 
     // Action Panel layer.
@@ -815,7 +827,7 @@ fn escape_unwinds_one_layer_at_a_time() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.esc_layer(), EscLayer::ActionPanel);
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     assert_eq!(
         rt.state.search.scope,
         Scope::Clipboard,
@@ -829,7 +841,7 @@ fn escape_unwinds_one_layer_at_a_time() {
     assert!(!rt.state.visible);
     send(&mut rt, key(Key::Escape));
     assert!(!rt.state.settings_ui.window_open);
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert!(rt.state.visible, "closing Settings summons Runecall");
     assert_eq!(rt.state.search.scope, Scope::All);
     rt.update(|s, tx| {

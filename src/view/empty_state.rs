@@ -69,7 +69,8 @@ pub(super) fn empty_state(s: &AppState) -> El {
     };
     let (glyph, title, subtitle) = if let Some(error) = &s.eval.calc_error {
         ("=", "Keep typing an expression".to_owned(), error.clone())
-    } else if s.subview.is_none() && crate::path_browse::parse_path_query(query).is_some() {
+    } else if s.overlays.subview.is_none() && crate::path_browse::parse_path_query(query).is_some()
+    {
         (
             "▤",
             "No visible path entries".to_owned(),
@@ -82,7 +83,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
                 }
             ),
         )
-    } else if s.subview.is_none()
+    } else if s.overlays.subview.is_none()
         && s.search.scope == Scope::All
         && let Some((title, subtitle)) = file_mode_title(s)
     {

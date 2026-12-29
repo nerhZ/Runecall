@@ -18,12 +18,20 @@ fn generator_results_regenerate_from_action_panel() {
     );
 
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.panel_open);
-    assert!(rt.state.panel_actions.contains(&PanelAction::Regenerate));
+    assert!(rt.state.overlays.panel_open);
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::Regenerate)
+    );
     paste(&mut rt, "regen");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::Regenerate]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::Regenerate]
+    );
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     let second = rt.state.search.results[0].title.clone();
     assert_ne!(first, second);
     assert_eq!(second.len(), 36);
@@ -79,15 +87,29 @@ fn timer_query_runs_live_rows_controls_and_notifications() {
 
     // Panel controls reset and cancel.
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.panel_actions.contains(&PanelAction::TimerReset));
-    assert!(rt.state.panel_actions.contains(&PanelAction::TimerCancel));
     assert!(
         rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::TimerReset)
+    );
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::TimerCancel)
+    );
+    assert!(
+        rt.state
+            .overlays
             .panel_actions
             .contains(&PanelAction::TimerCopyLabel)
     );
     paste(&mut rt, "reset");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::TimerReset]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::TimerReset]
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.timers.data.timers[0].remaining_secs, 900);
     assert!(!rt.state.timers.data.timers[0].running);
@@ -118,7 +140,7 @@ fn system_extras_confirm_and_execute_through_fake_host() {
     assert_eq!(rt.state.search.results[0].title, "Hibernate");
     send(&mut rt, key(Key::Enter));
     assert!(matches!(
-        rt.state.modal,
+        rt.state.overlays.modal,
         Modal::ConfirmSystem(crate::model::SystemAction::Hibernate)
     ));
     assert_eq!(rt.presented_focus_key(), Some("modal-system-confirm"));
@@ -134,7 +156,7 @@ fn system_extras_confirm_and_execute_through_fake_host() {
     assert_eq!(rt.state.search.results[0].title, "Sign Out");
     send(&mut rt, key(Key::Enter));
     assert!(matches!(
-        rt.state.modal,
+        rt.state.overlays.modal,
         Modal::ConfirmSystem(crate::model::SystemAction::SignOut)
     ));
     send(&mut rt, key(Key::Escape));
@@ -319,7 +341,7 @@ fn url_action_panel_inspects_typed_urls_and_date_extras_evaluate() {
     paste(&mut rt, "https://example.com/path?q=hello+world");
     assert_eq!(rt.state.search.results[0].kind, RowKind::Url);
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    let actions = rt.state.panel_actions.clone();
+    let actions = rt.state.overlays.panel_actions.clone();
     assert!(actions.contains(&PanelAction::InspectUrl));
     let index = actions
         .iter()
@@ -329,7 +351,7 @@ fn url_action_panel_inspects_typed_urls_and_date_extras_evaluate() {
         send(&mut rt, key(Key::Down));
     }
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     assert_eq!(
         rt.state.search.query.text,
         "inspect https://example.com/path?q=hello+world"

@@ -12,7 +12,7 @@ fn plugin_view_renders_list_grid_detail_and_form_with_stable_query_slot() {
     let (mut rt, _host) = runtime();
     assert!(rt.find("query-slot").is_some());
     open_demo_plugin(&mut rt);
-    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Plugin));
     assert!(rt.state.plugins.view.as_ref().unwrap().loading);
     assert!(rt.find("query-slot").is_some());
 
@@ -128,7 +128,7 @@ fn plugin_view_renders_list_grid_detail_and_form_with_stable_query_slot() {
     assert!(rt.find("query-slot").is_some());
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert!(rt.state.plugins.view.is_none());
     assert!(rt.find("query-slot").is_some());
     assert!(rt.find("plugin-view").is_none());
@@ -374,7 +374,7 @@ fn plugin_escape_unwinds_confirm_panel_query_pop_exit_in_order() {
             }
             EscLayer::PluginExit => {
                 assert!(plugin.is_none());
-                assert_eq!(rt.state.subview, None);
+                assert_eq!(rt.state.overlays.subview, None);
             }
             _ => unreachable!(),
         }
@@ -451,7 +451,7 @@ fn plugin_no_view_command_dispatches_and_shows_toast_hud() {
         );
     });
     rt.frame(1.0 / 60.0);
-    let notice = rt.state.notice.as_ref().expect("notice shown");
+    let notice = rt.state.overlays.notice.as_ref().expect("notice shown");
     assert_eq!(notice.text, "Library refreshed");
     assert_eq!(notice.tone, NoticeTone::Success);
     assert!(
@@ -537,7 +537,11 @@ fn plugin_fixture_scenes_render_their_native_views() {
             .expect("fixture scene exists");
         rt.update(|s, _tx| scene(s));
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.subview, Some(SubView::Plugin), "{scene_name}");
+        assert_eq!(
+            rt.state.overlays.subview,
+            Some(SubView::Plugin),
+            "{scene_name}"
+        );
         assert!(rt.find("plugin-view").is_some(), "{scene_name}");
         assert!(
             rt.find(expected_key).is_some(),

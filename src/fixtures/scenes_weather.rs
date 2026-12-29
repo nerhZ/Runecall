@@ -104,7 +104,7 @@ pub fn scene_weather_view(state: &mut AppState) {
     state.weather.cache.auto_location_at = state.now;
     state.weather.cache.upsert(snapshot);
     state.set_query_text("weather");
-    state.subview = Some(SubView::Weather);
+    state.overlays.subview = Some(SubView::Weather);
     state.weather.return_query = "weather".to_owned();
     state.weather.hero_prev = None;
     state.weather.hero_seen = Some(9);
@@ -169,13 +169,13 @@ pub fn scene_weather_city_search(state: &mut AppState) {
 
 pub fn scene_patch_notes(state: &mut AppState) {
     apply_demo(state);
-    state.modal = Modal::PatchNotes;
+    state.overlays.modal = Modal::PatchNotes;
     state.refresh_overlays();
 }
 
 pub fn scene_dependencies(state: &mut AppState) {
     apply_demo(state);
-    state.modal = Modal::MissingDependencies(crate::model::DependencyPrompt {
+    state.overlays.modal = Modal::MissingDependencies(crate::model::DependencyPrompt {
         feature: "Text from Screen".into(),
         tools: vec!["grim".into(), "slurp".into(), "tesseract".into()],
         command: Some("sudo pacman -S --needed grim slurp tesseract tesseract-data-eng".into()),

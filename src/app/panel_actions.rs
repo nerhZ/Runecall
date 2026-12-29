@@ -465,25 +465,30 @@ impl AppState {
     }
 
     pub fn move_panel(&mut self, delta: isize, tx: &mut Tx) {
-        let len = self.panel_actions.len();
+        let len = self.overlays.panel_actions.len();
         if len == 0 {
             return;
         }
-        self.panel_selected =
-            (self.panel_selected as isize + delta).rem_euclid(len as isize) as usize;
-        tx.scroll_into_view(format!("panel-{}", self.panel_selected));
+        self.overlays.panel_selected =
+            (self.overlays.panel_selected as isize + delta).rem_euclid(len as isize) as usize;
+        tx.scroll_into_view(format!("panel-{}", self.overlays.panel_selected));
     }
 
     pub fn activate_panel_index(&mut self, index: usize, tx: &mut Tx) {
-        if index >= self.panel_actions.len() {
+        if index >= self.overlays.panel_actions.len() {
             return;
         }
-        self.panel_selected = index;
+        self.overlays.panel_selected = index;
         self.activate_panel(tx);
     }
 
     pub fn activate_panel(&mut self, tx: &mut Tx) {
-        let Some(action) = self.panel_actions.get(self.panel_selected).copied() else {
+        let Some(action) = self
+            .overlays
+            .panel_actions
+            .get(self.overlays.panel_selected)
+            .copied()
+        else {
             return;
         };
         self.run_panel_action(action, tx);

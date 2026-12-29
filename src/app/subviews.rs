@@ -63,17 +63,17 @@ impl AppState {
     }
 
     pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {
-        let previous = self.subview;
-        if self.subview == Some(SubView::ScriptOutput) && view != SubView::ScriptOutput {
+        let previous = self.overlays.subview;
+        if self.overlays.subview == Some(SubView::ScriptOutput) && view != SubView::ScriptOutput {
             self.abort_script_view();
         }
         self.reset_panel_state();
-        self.subview = Some(view);
-        self.notice = None;
+        self.overlays.subview = Some(view);
+        self.overlays.notice = None;
         self.reset_settings_scroll();
         self.reset_eval_hist_scroll();
         self.reset_palette_scroll();
-        self.palette_selected = 0;
+        self.overlays.palette_selected = 0;
         if view == SubView::ScreenOcr || previous == Some(SubView::ScreenOcr) {
             self.reset_screen_ocr_scroll();
         }
@@ -103,23 +103,23 @@ impl AppState {
     }
 
     pub fn close_subview(&mut self, tx: &mut Tx) {
-        if self.subview == Some(SubView::Weather) {
+        if self.overlays.subview == Some(SubView::Weather) {
             self.close_weather_view(tx);
             return;
         }
-        if self.subview == Some(SubView::Plugin) {
+        if self.overlays.subview == Some(SubView::Plugin) {
             self.plugins.view = None;
         }
-        if self.subview == Some(SubView::ScriptOutput) {
+        if self.overlays.subview == Some(SubView::ScriptOutput) {
             self.abort_script_view();
         }
-        if self.subview.take().is_some() {
+        if self.overlays.subview.take().is_some() {
             self.reset_list_scroll();
             self.reset_preview_scroll();
             self.reset_settings_scroll();
             self.reset_eval_hist_scroll();
             self.reset_palette_scroll();
-            self.palette_selected = 0;
+            self.overlays.palette_selected = 0;
             self.reset_script_scroll();
             self.reset_screen_ocr_scroll();
             self.rebuild_entries();
@@ -136,7 +136,7 @@ impl AppState {
     }
 
     pub(super) fn subview_submit(&mut self, tx: &mut Tx) {
-        if self.subview == Some(SubView::Weather) {
+        if self.overlays.subview == Some(SubView::Weather) {
             if self.weather_search_active() {
                 self.select_weather_search_result(tx);
             } else {
@@ -144,13 +144,13 @@ impl AppState {
             }
             return;
         }
-        if self.subview == Some(SubView::ColorPalette) {
-            self.copy_palette_color(self.palette_selected, tx);
+        if self.overlays.subview == Some(SubView::ColorPalette) {
+            self.copy_palette_color(self.overlays.palette_selected, tx);
             return;
         }
-        if self.subview == Some(SubView::ScreenOcr)
+        if self.overlays.subview == Some(SubView::ScreenOcr)
             && matches!(
-                self.screen_ocr,
+                self.overlays.screen_ocr,
                 Some(crate::screen_ocr::ScreenOcrOutcome::Text(_))
             )
         {

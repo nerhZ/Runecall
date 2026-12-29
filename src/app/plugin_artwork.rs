@@ -387,7 +387,7 @@ impl AppState {
             view.toast = Some(toast);
             self.schedule_active_plugin_toast_dismiss();
         } else {
-            self.notice = Some(Notice::error(toast.title));
+            self.overlays.notice = Some(Notice::error(toast.title));
         }
         self.animate_if_enabled(tx);
     }
@@ -407,7 +407,7 @@ impl AppState {
             view.toast = Some(toast);
             self.schedule_active_plugin_toast_dismiss();
         } else {
-            self.notice = Some(Notice::success(toast.title));
+            self.overlays.notice = Some(Notice::success(toast.title));
         }
         self.animate_if_enabled(tx);
     }
@@ -474,17 +474,17 @@ impl AppState {
         self.sync_plugin_status_ticker();
         self.search.query = TextEdit::new(&query);
         self.search.query.focused = true;
-        let previous = self.subview;
+        let previous = self.overlays.subview;
         if previous == Some(SubView::ScriptOutput) {
             self.abort_script_view();
         }
         self.reset_panel_state();
-        self.subview = Some(SubView::Plugin);
-        self.notice = None;
+        self.overlays.subview = Some(SubView::Plugin);
+        self.overlays.notice = None;
         self.reset_settings_scroll();
         self.reset_eval_hist_scroll();
         self.reset_palette_scroll();
-        self.palette_selected = 0;
+        self.overlays.palette_selected = 0;
         if previous == Some(SubView::ScreenOcr) {
             self.reset_screen_ocr_scroll();
         }
@@ -601,7 +601,7 @@ impl AppState {
             }
             PluginActionKind::CopyText { text, conceal } => {
                 if !self.check_plugin_clipboard_allowed(&plugin_id) {
-                    self.notice = Some(Notice::error(
+                    self.overlays.notice = Some(Notice::error(
                         "Plugin is not permitted to access the clipboard",
                     ));
                     return;
@@ -615,7 +615,7 @@ impl AppState {
             }
             PluginActionKind::PasteText { text } => {
                 if !self.check_plugin_clipboard_allowed(&plugin_id) {
-                    self.notice = Some(Notice::error(
+                    self.overlays.notice = Some(Notice::error(
                         "Plugin is not permitted to access the clipboard",
                     ));
                     return;

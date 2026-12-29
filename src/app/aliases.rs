@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn handle_alias_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !matches!(self.modal, Modal::SetAlias { .. }) {
+        if !matches!(self.overlays.modal, Modal::SetAlias { .. }) {
             return false;
         }
         match ev.key {
@@ -19,7 +19,7 @@ impl AppState {
     }
 
     pub(super) fn focus_after_alias_close(&mut self, id: Option<&str>, tx: &mut Tx) {
-        if let Some(key) = self.alias_opener_key.take() {
+        if let Some(key) = self.overlays.alias_opener_key.take() {
             let target = if let Some(index) = key
                 .strip_prefix("alias-edit-")
                 .and_then(|suffix| suffix.parse::<usize>().ok())
@@ -60,12 +60,12 @@ impl AppState {
     }
 
     pub fn confirm_set_alias(&mut self, tx: &mut Tx) {
-        let Modal::SetAlias { id, label } = self.modal.clone() else {
+        let Modal::SetAlias { id, label } = self.overlays.modal.clone() else {
             return;
         };
-        let saved = self.local.set_alias(&id, &self.alias_draft.text);
+        let saved = self.local.set_alias(&id, &self.overlays.alias_draft.text);
         self.persist_local();
-        self.modal = Modal::None;
+        self.overlays.modal = Modal::None;
         self.invalidate_snapshot();
         self.refresh_applications_visible();
         self.recompute(false);
@@ -80,12 +80,12 @@ impl AppState {
     }
 
     pub fn clear_alias(&mut self, tx: &mut Tx) {
-        self.alias_draft = TextEdit::new("");
+        self.overlays.alias_draft = TextEdit::new("");
         self.confirm_set_alias(tx);
     }
 
     pub fn handle_view_keyword_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !matches!(self.modal, Modal::SetViewKeyword { .. }) {
+        if !matches!(self.overlays.modal, Modal::SetViewKeyword { .. }) {
             return false;
         }
         match ev.key {
@@ -102,16 +102,16 @@ impl AppState {
     }
 
     pub fn confirm_set_view_keyword(&mut self, tx: &mut Tx) {
-        let Modal::SetViewKeyword { scope } = self.modal.clone() else {
+        let Modal::SetViewKeyword { scope } = self.overlays.modal.clone() else {
             return;
         };
         let label = scope.view_title().unwrap_or(scope.label());
-        let raw = self.view_keyword_draft.text.trim();
+        let raw = self.overlays.view_keyword_draft.text.trim();
         if raw.is_empty() {
             self.local.view_keywords.remove(scope.key());
-            self.view_keyword_error = None;
+            self.overlays.view_keyword_error = None;
             self.persist_local();
-            self.modal = Modal::None;
+            self.overlays.modal = Modal::None;
             self.invalidate_snapshot();
             self.recompute(false);
             self.set_notice_for_tx(
@@ -127,7 +127,7 @@ impl AppState {
         let keyword = match crate::model::clean_view_keyword(raw) {
             Ok(keyword) => keyword,
             Err(err) => {
-                self.view_keyword_error = Some(err.to_owned());
+                self.overlays.view_keyword_error = Some(err.to_owned());
                 tx.focus("view-keyword-input", false);
                 return;
             }
@@ -135,7 +135,7 @@ impl AppState {
         if let Some(other) =
             crate::model::view_keyword_conflict(scope, &keyword, &self.local.view_keywords)
         {
-            self.view_keyword_error = Some(format!(
+            self.overlays.view_keyword_error = Some(format!(
                 "\"{keyword}\" is already used by {}",
                 other.view_title().unwrap_or(other.label())
             ));
@@ -149,9 +149,9 @@ impl AppState {
                 .view_keywords
                 .insert(scope.key().to_owned(), keyword.clone());
         }
-        self.view_keyword_error = None;
+        self.overlays.view_keyword_error = None;
         self.persist_local();
-        self.modal = Modal::None;
+        self.overlays.modal = Modal::None;
         self.invalidate_snapshot();
         self.recompute(false);
         self.set_notice_for_tx(
@@ -164,25 +164,25 @@ impl AppState {
     }
 
     pub fn clear_view_keyword(&mut self, tx: &mut Tx) {
-        self.view_keyword_draft = TextEdit::new("");
+        self.overlays.view_keyword_draft = TextEdit::new("");
         self.confirm_set_view_keyword(tx);
     }
 
     pub fn confirm_kill_process(&mut self, tx: &mut Tx) {
-        let Modal::KillProcess { pid, name } = self.modal.clone() else {
+        let Modal::KillProcess { pid, name } = self.overlays.modal.clone() else {
             return;
         };
-        self.modal = Modal::None;
+        self.overlays.modal = Modal::None;
         match self.host.kill_process(pid) {
             Ok(()) => {
-                self.notice = Some(Notice::success(format!("Killed {name}")));
+                self.overlays.notice = Some(Notice::success(format!("Killed {name}")));
                 self.catalog.windows = self.host.list_windows();
                 self.invalidate_snapshot();
                 self.recompute(false);
                 tx.focus("query", false);
             }
             Err(err) => {
-                self.notice = Some(Notice::error(format!(
+                self.overlays.notice = Some(Notice::error(format!(
                     "Could not kill {name}: {err} (it may be protected or elevated)"
                 )));
                 tx.focus("query", false);

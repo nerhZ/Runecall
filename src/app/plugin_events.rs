@@ -69,7 +69,7 @@ impl AppState {
                 }
                 if effect.close_overlay {
                     self.plugins.view = None;
-                    self.subview = None;
+                    self.overlays.subview = None;
                     self.hide(tx);
                     return;
                 }
@@ -200,13 +200,13 @@ impl AppState {
                 if let Some(toast) = &outcome.toast
                     && !shown_in_view
                 {
-                    self.notice = Some(plugin_notice_from_toast(toast));
+                    self.overlays.notice = Some(plugin_notice_from_toast(toast));
                     self.host
                         .show_hud(&toast.title, toast.message.as_deref().unwrap_or(""));
                 }
                 self.animate_if_enabled(tx);
                 if outcome.close_overlay {
-                    if self.subview == Some(SubView::Plugin) {
+                    if self.overlays.subview == Some(SubView::Plugin) {
                         self.exit_plugin_view(tx);
                     }
                     if self.visible {
@@ -217,7 +217,7 @@ impl AppState {
             PluginHostEvent::IndexReplaced { plugin_id, entries } => {
                 self.plugins.indices.insert(plugin_id, entries);
                 self.invalidate_snapshot();
-                if self.visible && self.subview.is_none() {
+                if self.visible && self.overlays.subview.is_none() {
                     self.recompute(false);
                 }
             }
@@ -244,7 +244,7 @@ impl AppState {
                         self.animate_if_enabled(tx);
                     }
                 } else if self.visible {
-                    self.notice = Some(Notice::error(message));
+                    self.overlays.notice = Some(Notice::error(message));
                     self.animate_if_enabled(tx);
                 } else {
                     self.host.show_hud("Plugin error", &message);
@@ -504,7 +504,7 @@ impl AppState {
     /// Active plugin forms (such as API key or OAuth setup flows) survive hide/reopen so the
     /// user can switch to a browser to copy a token or open a dashboard link without losing progress.
     pub(super) fn plugin_form_preserved_across_hide(&self) -> bool {
-        self.subview == Some(SubView::Plugin) && self.plugin_view_is_form()
+        self.overlays.subview == Some(SubView::Plugin) && self.plugin_view_is_form()
     }
 
     pub fn invoke_plugin_form_action(
@@ -1152,7 +1152,7 @@ impl AppState {
 
     pub(super) fn sync_plugin_status_ticker(&self) {
         let active = self.visible
-            && self.subview == Some(SubView::Plugin)
+            && self.overlays.subview == Some(SubView::Plugin)
             && self
                 .plugins
                 .view
@@ -1162,7 +1162,7 @@ impl AppState {
     }
 
     pub fn tick_plugin_status_viz(&mut self, tx: &mut Tx) {
-        if !self.visible || self.subview != Some(SubView::Plugin) {
+        if !self.visible || self.overlays.subview != Some(SubView::Plugin) {
             self.host.set_plugin_status_ticker(false);
             return;
         }

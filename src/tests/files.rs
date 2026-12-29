@@ -26,7 +26,7 @@ fn file_search_prefix_opens_files_and_offers_file_actions() {
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    let actions = rt.state.panel_actions.clone();
+    let actions = rt.state.overlays.panel_actions.clone();
     assert!(actions.contains(&PanelAction::OpenFileLocation));
     assert!(actions.contains(&PanelAction::OpenFolder));
     assert!(actions.contains(&PanelAction::OpenInTerminal));
@@ -212,9 +212,9 @@ fn path_browsing_file_actions_copy_rename_and_recycle() {
         PanelAction::ParentFolder,
     ] {
         assert!(
-            rt.state.panel_actions.contains(&action),
+            rt.state.overlays.panel_actions.contains(&action),
             "missing {action:?} in {:?}",
-            rt.state.panel_actions
+            rt.state.overlays.panel_actions
         );
     }
 
@@ -225,7 +225,10 @@ fn path_browsing_file_actions_copy_rename_and_recycle() {
     rt.frame(1.0 / 60.0);
     paste(&mut rt, "copy file");
     assert!(rt.find("panel-filter").is_some());
-    assert_eq!(rt.state.panel_actions.first(), Some(&PanelAction::CopyFile));
+    assert_eq!(
+        rt.state.overlays.panel_actions.first(),
+        Some(&PanelAction::CopyFile)
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_files(), vec![vec![file.clone()]]);
     assert_eq!(host.huds().last().unwrap().0, "Copied file");
@@ -241,7 +244,10 @@ fn path_browsing_file_actions_copy_rename_and_recycle() {
     });
     rt.frame(1.0 / 60.0);
     paste(&mut rt, "copy folder");
-    assert_eq!(rt.state.panel_actions.first(), Some(&PanelAction::CopyFile));
+    assert_eq!(
+        rt.state.overlays.panel_actions.first(),
+        Some(&PanelAction::CopyFile)
+    );
     assert_eq!(rt.state.panel_label(PanelAction::CopyFile), "Copy Folder");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_files(), vec![vec![folder]]);
@@ -256,40 +262,52 @@ fn rename_modal_validates_names_and_calls_host() {
     let (mut rt, host) = runtime();
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     paste(&mut rt, "rename");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::RenameFile]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::RenameFile]
+    );
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::RenameFile { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::RenameFile { .. }));
     assert_eq!(rt.presented_focus_key(), Some("rename-input"));
     assert!(rt.find("rename-dialog").is_some());
 
     // Invalid name stays in the modal with an inline error.
     rt.update(|s, _| {
-        let focused = s.rename_draft.focused;
-        s.rename_draft = rune::TextEdit::new("bad/name.txt");
-        s.rename_draft.focused = focused;
+        let focused = s.overlays.rename_draft.focused;
+        s.overlays.rename_draft = rune::TextEdit::new("bad/name.txt");
+        s.overlays.rename_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::RenameFile { .. }));
-    let error = rt.state.rename_error.as_deref().unwrap_or_default();
+    assert!(matches!(rt.state.overlays.modal, Modal::RenameFile { .. }));
+    let error = rt
+        .state
+        .overlays
+        .rename_error
+        .as_deref()
+        .unwrap_or_default();
     assert!(error.contains("cannot contain"), "{error}");
     assert!(host.renamed_paths().is_empty());
 
     // Valid name calls the host and closes the modal with a success notice.
     rt.update(|s, _| {
-        let focused = s.rename_draft.focused;
-        s.rename_draft = rune::TextEdit::new("renamed.txt");
-        s.rename_draft.focused = focused;
+        let focused = s.overlays.rename_draft.focused;
+        s.overlays.rename_draft = rune::TextEdit::new("renamed.txt");
+        s.overlays.rename_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         host.renamed_paths(),
         vec![(file.clone(), dir.path().join("renamed.txt"))]
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Renamed to \"renamed.txt\"")
     );
     assert_eq!(rt.presented_focus_key(), Some("query"));
@@ -301,16 +319,17 @@ fn rename_modal_validates_names_and_calls_host() {
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "rename");
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::RenameFile { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::RenameFile { .. }));
     rt.update(|s, _| {
-        let focused = s.rename_draft.focused;
-        s.rename_draft = rune::TextEdit::new("other.txt");
-        s.rename_draft.focused = focused;
+        let focused = s.overlays.rename_draft.focused;
+        s.overlays.rename_draft = rune::TextEdit::new("other.txt");
+        s.overlays.rename_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::RenameFile { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::RenameFile { .. }));
     assert!(
         rt.state
+            .overlays
             .rename_error
             .as_deref()
             .unwrap_or_default()
@@ -327,27 +346,36 @@ fn recycle_modal_confirms_then_calls_host() {
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "recycle");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::RecycleFile]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::RecycleFile]
+    );
     assert!(PanelAction::RecycleFile.destructive());
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::ConfirmRecycle { .. }));
+    assert!(matches!(
+        rt.state.overlays.modal,
+        Modal::ConfirmRecycle { .. }
+    ));
     assert!(rt.find("recycle-dialog").is_some());
     assert_eq!(rt.presented_focus_key(), Some("modal-recycle"));
     assert!(host.recycled_paths().is_empty());
 
     // Cancel leaves the file alone.
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(host.recycled_paths().is_empty());
 
     // Reopen and confirm with Enter.
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "recycle");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::RecycleFile]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::RecycleFile]
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.presented_focus_key(), Some("modal-recycle"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(host.recycled_paths(), vec![file]);
     let bin = if cfg!(target_os = "linux") {
         "Bin"
@@ -356,7 +384,11 @@ fn recycle_modal_confirms_then_calls_host() {
     };
     let expected_notice = format!("Moved \"trash.txt\" to the {bin}");
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some(expected_notice.as_str())
     );
     assert_eq!(rt.presented_focus_key(), Some("query"));
@@ -736,6 +768,7 @@ fn action_panel_excludes_file_parent_folder_immediately() {
     });
     let idx = rt
         .state
+        .overlays
         .panel_actions
         .iter()
         .position(|action| *action == crate::model::PanelAction::ExcludeFolderFromSearch)

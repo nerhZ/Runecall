@@ -130,7 +130,7 @@ impl AppState {
             Err(err) => {
                 self.eval.live = None;
                 self.eval.live_intent = None;
-                self.notice = Some(Notice::error(err));
+                self.overlays.notice = Some(Notice::error(err));
             }
         }
         self.invalidate_snapshot();

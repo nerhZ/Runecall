@@ -159,8 +159,8 @@ pub fn scene_action_panel(state: &mut AppState) {
         state.search.selected = index;
     }
     state.refresh_overlays();
-    state.panel_open = true;
-    state.panel_selected = 0;
+    state.overlays.panel_open = true;
+    state.overlays.panel_selected = 0;
     state.refresh_overlays();
 }
 
@@ -336,7 +336,7 @@ pub fn scene_theme_paper_confirm(state: &mut AppState) {
     scene_theme(state, "paper");
     state.search.scope = Scope::Clipboard;
     state.set_query_text("");
-    state.modal = Modal::ClearClipboard;
+    state.overlays.modal = Modal::ClearClipboard;
 }
 
 pub fn scene_emoji(state: &mut AppState) {
@@ -352,7 +352,7 @@ pub fn scene_emoji(state: &mut AppState) {
     state.search.emoji_category = crate::emoji::EmojiCategory::All;
     state.search.emoji_menu = None;
     state.search.emoji_menu_index = 0;
-    state.panel_open = false;
+    state.overlays.panel_open = false;
     state.search.scope = Scope::Emoji;
     state.search.selected = 0;
     state.invalidate_snapshot();
@@ -380,7 +380,7 @@ pub fn scene_emoji_18(state: &mut AppState) {
     state.search.emoji_category = crate::emoji::EmojiCategory::All;
     state.search.emoji_menu = None;
     state.search.emoji_menu_index = 0;
-    state.panel_open = false;
+    state.overlays.panel_open = false;
     state.local.emoji_skin_tone = 3;
     state.search.scope = Scope::Emoji;
     state.search.selected = 0;
@@ -395,7 +395,7 @@ pub fn scene_emoticons(state: &mut AppState) {
     state.search.emoticon_category = crate::kaomoji::EmoticonCategory::All;
     state.search.emoji_menu = None;
     state.search.emoji_menu_index = 0;
-    state.panel_open = false;
+    state.overlays.panel_open = false;
     state.search.scope = Scope::Emoji;
     state.search.selected = 0;
     state.invalidate_snapshot();
@@ -414,7 +414,7 @@ pub fn scene_emoticons_category_menu(state: &mut AppState) {
 pub(super) fn scene_onboarding_slide(state: &mut AppState, slide: usize) {
     apply_demo(state);
     state.local.onboarding_complete = Some(false);
-    state.modal = Modal::Onboarding;
+    state.overlays.modal = Modal::Onboarding;
     state.onboarding.slide = slide.min(crate::onboarding::SLIDE_COUNT - 1);
     state.onboarding.direction = 0;
     state.onboarding.motion_started = None;
@@ -465,7 +465,7 @@ pub fn scene_hidden_pinned(state: &mut AppState) {
     ];
     state.local.hidden = vec!["app:spotify".into(), "win:50f2".into()];
     state.refresh_overlays();
-    state.subview = Some(SubView::HiddenPinned);
+    state.overlays.subview = Some(SubView::HiddenPinned);
     state.refresh_overlays();
 }
 

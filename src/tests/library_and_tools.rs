@@ -127,29 +127,31 @@ fn clipboard_image_save_modal_validates_and_records_destination() {
     rt.frame(1.0 / 60.0);
     let save = rt
         .state
+        .overlays
         .panel_actions
         .iter()
         .position(|action| *action == PanelAction::SaveImage)
         .expect("Save Image action");
     rt.update(|s, tx| s.activate_panel_index(save, tx));
     rt.frame(1.0 / 60.0);
-    assert!(matches!(rt.state.modal, Modal::SaveImage { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::SaveImage { .. }));
     assert!(rt.find("save-input").is_some());
-    assert!(rt.state.save_draft.text.ends_with(".png"));
+    assert!(rt.state.overlays.save_draft.text.ends_with(".png"));
 
     // Existing destinations, missing parents, and empty paths are rejected inline.
-    rt.update(|s, _| s.save_draft = rune::TextEdit::new(existing.display().to_string()));
+    rt.update(|s, _| s.overlays.save_draft = rune::TextEdit::new(existing.display().to_string()));
     rt.update(|s, tx| s.confirm_save_image(tx));
     assert!(
         rt.state
+            .overlays
             .save_error
             .as_deref()
             .unwrap()
             .contains("already exists")
     );
-    assert!(matches!(rt.state.modal, Modal::SaveImage { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::SaveImage { .. }));
     rt.update(|s, _| {
-        s.save_draft = rune::TextEdit::new(
+        s.overlays.save_draft = rune::TextEdit::new(
             dir.path()
                 .join("missing")
                 .join("shot.png")
@@ -160,15 +162,17 @@ fn clipboard_image_save_modal_validates_and_records_destination() {
     rt.update(|s, tx| s.confirm_save_image(tx));
     assert!(
         rt.state
+            .overlays
             .save_error
             .as_deref()
             .unwrap()
             .contains("does not exist")
     );
-    rt.update(|s, _| s.save_draft = rune::TextEdit::new("   "));
+    rt.update(|s, _| s.overlays.save_draft = rune::TextEdit::new("   "));
     rt.update(|s, tx| s.confirm_save_image(tx));
     assert!(
         rt.state
+            .overlays
             .save_error
             .as_deref()
             .unwrap()
@@ -176,16 +180,17 @@ fn clipboard_image_save_modal_validates_and_records_destination() {
     );
 
     let dest = dir.path().join("shot.png");
-    rt.update(|s, _| s.save_draft = rune::TextEdit::new(dest.display().to_string()));
+    rt.update(|s, _| s.overlays.save_draft = rune::TextEdit::new(dest.display().to_string()));
     rt.update(|s, tx| s.confirm_save_image(tx));
-    assert_eq!(rt.state.modal, Modal::None);
-    assert!(rt.state.save_error.is_none());
+    assert_eq!(rt.state.overlays.modal, Modal::None);
+    assert!(rt.state.overlays.save_error.is_none());
     assert_eq!(
         host.saved_clipboard_images(),
         vec![(images.join("img-test.png"), dest)]
     );
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .unwrap()
@@ -213,6 +218,7 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
         rt.frame(1.0 / 60.0);
         let index = rt
             .state
+            .overlays
             .panel_actions
             .iter()
             .position(|action| *action == PanelAction::PasteStackToggle)
@@ -226,6 +232,7 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
     assert_eq!(rt.state.local.paste_stack, vec!["first clip"]);
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .unwrap()
@@ -251,6 +258,7 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
     assert!(rt.state.local.paste_stack.is_empty());
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .unwrap()
@@ -327,6 +335,7 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
     assert!(rt.state.visible);
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .unwrap()
@@ -367,18 +376,34 @@ fn file_actions_duplicate_copy_contents_and_compress_zip() {
     let activate = |rt: &mut Runtime<AppState>, action: PanelAction| {
         let index = rt
             .state
+            .overlays
             .panel_actions
             .iter()
             .position(|candidate| *candidate == action)
-            .unwrap_or_else(|| panic!("missing {action:?} in {:?}", rt.state.panel_actions));
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {action:?} in {:?}",
+                    rt.state.overlays.panel_actions
+                )
+            });
         rt.update(|s, tx| s.activate_panel_index(index, tx));
         rt.frame(1.0 / 60.0);
     };
 
     // Copy File Contents copies UTF-8 text and rejects binary files.
     open_panel_on(&mut rt, "a.txt");
-    assert!(rt.state.panel_actions.contains(&PanelAction::DuplicateFile));
-    assert!(rt.state.panel_actions.contains(&PanelAction::CompressZip));
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::DuplicateFile)
+    );
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::CompressZip)
+    );
     activate(&mut rt, PanelAction::CopyFileContents);
     assert_eq!(host.copied(), vec!["hello file".to_owned()]);
     assert_eq!(host.huds().last().unwrap().0, "Copied file contents");
@@ -389,6 +414,7 @@ fn file_actions_duplicate_copy_contents_and_compress_zip() {
     assert!(rt.state.visible);
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .unwrap()
@@ -405,6 +431,7 @@ fn file_actions_duplicate_copy_contents_and_compress_zip() {
     );
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .unwrap()
@@ -423,6 +450,7 @@ fn file_actions_duplicate_copy_contents_and_compress_zip() {
     assert!(first_zip.is_file());
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .unwrap()

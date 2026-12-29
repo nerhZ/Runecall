@@ -17,7 +17,10 @@ pub(super) fn subview_body(s: &AppState, subview: SubView, gpu_spinner: bool) ->
 fn color_palette_view(s: &AppState) -> El {
     let colors = crate::eval::color::named_colors();
     let columns = crate::color_palette::COLUMNS;
-    let selected = s.palette_selected.min(colors.len().saturating_sub(1));
+    let selected = s
+        .overlays
+        .palette_selected
+        .min(colors.len().saturating_sub(1));
     let mut grid = col().w_full().pb(SCROLL_END_PAD).gap(5.0);
     let mut index = 0usize;
     for chunk in colors.chunks(columns) {
@@ -155,7 +158,11 @@ fn color_palette_view(s: &AppState) -> El {
 fn screen_ocr_view(s: &AppState) -> El {
     use crate::screen_ocr::ScreenOcrOutcome;
 
-    let outcome = s.screen_ocr.clone().unwrap_or(ScreenOcrOutcome::Empty);
+    let outcome = s
+        .overlays
+        .screen_ocr
+        .clone()
+        .unwrap_or(ScreenOcrOutcome::Empty);
     let (status_label, status_color) = match &outcome {
         ScreenOcrOutcome::Running => ("Capturing...".to_owned(), theme::amber()),
         ScreenOcrOutcome::Text(text) => (
@@ -440,7 +447,7 @@ fn eval_history_view(s: &AppState) -> El {
 fn script_output_view(s: &AppState) -> El {
     use crate::app::{ScriptRunStatus, combined_script_output};
 
-    let Some(run) = &s.script_view else {
+    let Some(run) = &s.overlays.script_view else {
         return col()
             .key("script-output-view")
             .w_full()

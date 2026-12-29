@@ -28,19 +28,22 @@ impl AppState {
     // ---- Activation / actions ----------------------------------------------------------------
 
     pub fn activate_index(&mut self, index: usize, tx: &mut Tx) {
-        if self.modal.is_open() || self.subview.is_some() || index >= self.search.results.len() {
+        if self.overlays.modal.is_open()
+            || self.overlays.subview.is_some()
+            || index >= self.search.results.len()
+        {
             return;
         }
         self.search.selected = index;
-        self.panel_open = false;
+        self.overlays.panel_open = false;
         self.activate_selected(tx);
     }
 
     pub fn activate_selected(&mut self, tx: &mut Tx) {
-        if self.modal.is_open() || self.subview.is_some() {
+        if self.overlays.modal.is_open() || self.overlays.subview.is_some() {
             return;
         }
-        if self.panel_open {
+        if self.overlays.panel_open {
             self.activate_panel(tx);
             return;
         }
@@ -55,14 +58,14 @@ impl AppState {
 
     /// Called by the query field's submit handler (Enter).
     pub fn submit(&mut self, tx: &mut Tx) {
-        if self.modal.is_open() {
+        if self.overlays.modal.is_open() {
             return;
         }
-        if self.subview.is_some() {
+        if self.overlays.subview.is_some() {
             self.subview_submit(tx);
             return;
         }
-        if self.panel_open {
+        if self.overlays.panel_open {
             self.activate_panel(tx);
         } else if self.selected_weather_card() {
             self.open_weather_view(tx);
@@ -74,7 +77,10 @@ impl AppState {
     /// `Ctrl+Enter`: copy-only for clipboard items (never paste), or open the detached
     /// file preview for files and folders.
     pub fn ctrl_enter_selected(&mut self, tx: &mut Tx) -> bool {
-        if self.panel_open || self.subview.is_some() || self.modal.is_open() {
+        if self.overlays.panel_open
+            || self.overlays.subview.is_some()
+            || self.overlays.modal.is_open()
+        {
             return false;
         }
         let Some(row) = self.selected_row().cloned() else {
@@ -273,7 +279,7 @@ impl AppState {
                     }
                     Err(err) => {
                         if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
-                            self.notice =
+                            self.overlays.notice =
                                 Some(Notice::error(format!("Could not copy emoji: {err}")));
                         }
                     }
@@ -304,7 +310,8 @@ impl AppState {
                     }
                     Err(err) => {
                         if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
-                            self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                            self.overlays.notice =
+                                Some(Notice::error(format!("Could not copy: {err}")));
                         }
                     }
                 }

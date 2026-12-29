@@ -64,19 +64,19 @@ pub fn scene_media_none(state: &mut AppState) {
 
 pub fn scene_screen_ocr(state: &mut AppState) {
     apply_demo(state);
-    state.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Text(
+    state.overlays.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Text(
         "Quarterly roadmap\n\nCopy text from screenshots\nDesign review notes\nSelect text on screen with Runecall"
             .to_owned(),
     ));
-    state.subview = Some(SubView::ScreenOcr);
+    state.overlays.subview = Some(SubView::ScreenOcr);
     state.reset_screen_ocr_scroll();
     state.refresh_overlays();
 }
 
 pub fn scene_screen_ocr_empty(state: &mut AppState) {
     apply_demo(state);
-    state.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Empty);
-    state.subview = Some(SubView::ScreenOcr);
+    state.overlays.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Empty);
+    state.overlays.subview = Some(SubView::ScreenOcr);
     state.reset_screen_ocr_scroll();
     state.refresh_overlays();
 }
@@ -89,14 +89,14 @@ pub fn scene_color_picker(state: &mut AppState) {
 pub fn scene_picked_color(state: &mut AppState) {
     apply_demo(state);
     state.set_query_text("#3a86ff");
-    state.notice = Some(crate::model::Notice::success("Picked #3a86ff"));
+    state.overlays.notice = Some(crate::model::Notice::success("Picked #3a86ff"));
 }
 
 pub fn scene_color_palette(state: &mut AppState) {
     apply_demo(state);
     state.set_query_text("all colours");
-    state.subview = Some(SubView::ColorPalette);
+    state.overlays.subview = Some(SubView::ColorPalette);
     state.reset_palette_scroll();
-    state.palette_selected = 0;
+    state.overlays.palette_selected = 0;
     state.refresh_overlays();
 }

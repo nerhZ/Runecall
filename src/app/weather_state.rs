@@ -264,7 +264,7 @@ impl AppState {
 
     /// Update the rolling hero temperature bookkeeping after a place, unit, or data change.
     pub(super) fn sync_weather_hero(&mut self) {
-        if self.subview != Some(SubView::Weather) {
+        if self.overlays.subview != Some(SubView::Weather) {
             return;
         }
         let Some(snapshot) = self.displayed_weather_snapshot() else {
@@ -384,8 +384,8 @@ impl AppState {
             self.eval.live = None;
             self.eval.live_intent = None;
         }
-        if current_weather_query && self.subview != Some(SubView::Weather) {
-            self.notice = Some(Notice::error(err));
+        if current_weather_query && self.overlays.subview != Some(SubView::Weather) {
+            self.overlays.notice = Some(Notice::error(err));
         }
         self.weather.stationary = true;
         self.invalidate_snapshot();
@@ -402,7 +402,9 @@ impl AppState {
         result: Result<Vec<weather::WeatherPlace>, String>,
         tx: &mut Tx,
     ) {
-        if generation != self.weather.search_generation || self.subview != Some(SubView::Weather) {
+        if generation != self.weather.search_generation
+            || self.overlays.subview != Some(SubView::Weather)
+        {
             return;
         }
         self.weather.search_pending = false;
@@ -559,7 +561,8 @@ impl AppState {
         self.settings.evaluation.weather_unit = unit;
         if let Some(err) = self.persist_settings() {
             self.settings.evaluation.weather_unit = previous;
-            self.notice = Some(Notice::error(format!("Could not save Weather unit: {err}")));
+            self.overlays.notice =
+                Some(Notice::error(format!("Could not save Weather unit: {err}")));
         } else {
             self.weather.stationary = true;
             self.refresh_live_eval_from_weather();
@@ -574,8 +577,8 @@ impl AppState {
 
     pub fn open_weather_view(&mut self, tx: &mut Tx) {
         if !self.settings.evaluation.enable_weather
-            || self.subview.is_some()
-            || self.modal.is_open()
+            || self.overlays.subview.is_some()
+            || self.overlays.modal.is_open()
         {
             return;
         }
@@ -620,10 +623,10 @@ impl AppState {
     }
 
     pub fn close_weather_view(&mut self, tx: &mut Tx) {
-        if self.subview != Some(SubView::Weather) {
+        if self.overlays.subview != Some(SubView::Weather) {
             return;
         }
-        self.subview = None;
+        self.overlays.subview = None;
         self.weather.stationary = false;
         self.search.query = TextEdit::new(self.weather.return_query.clone());
         self.search.query.focused = true;
@@ -650,7 +653,8 @@ impl AppState {
     }
 
     pub fn weather_search_active(&self) -> bool {
-        self.subview == Some(SubView::Weather) && !self.weather.city_query.text.trim().is_empty()
+        self.overlays.subview == Some(SubView::Weather)
+            && !self.weather.city_query.text.trim().is_empty()
     }
 
     pub(crate) fn selected_weather_card(&self) -> bool {

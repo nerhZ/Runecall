@@ -453,18 +453,18 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
     if s.handle_patch_notes_key(ev, tx) {
         return true;
     }
-    if s.subview == Some(SubView::Plugin) && s.handle_plugin_key(ev, tx) {
+    if s.overlays.subview == Some(SubView::Plugin) && s.handle_plugin_key(ev, tx) {
         return true;
     }
     if ev.key == Key::Escape {
         s.handle_escape(tx);
         return true;
     }
-    if s.panel_open {
+    if s.overlays.panel_open {
         return s.handle_panel_filter_key(ev, tx);
     }
-    if s.modal == Modal::None
-        && s.subview == Some(SubView::ScreenOcr)
+    if s.overlays.modal == Modal::None
+        && s.overlays.subview == Some(SubView::ScreenOcr)
         && (ev.mods.ctrl || ev.mods.cmd)
         && !ev.mods.shift
         && ev.key == Key::Enter
@@ -472,9 +472,9 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
         s.copy_screen_ocr_text(tx);
         return true;
     }
-    if s.modal == Modal::None
-        && !s.panel_open
-        && s.subview == Some(SubView::Plugin)
+    if s.overlays.modal == Modal::None
+        && !s.overlays.panel_open
+        && s.overlays.subview == Some(SubView::Plugin)
         && !s.plugin_view_is_form()
     {
         if let Some(text) = plain_text_key(ev) {
@@ -492,7 +492,7 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
             return true;
         }
     }
-    if s.modal == Modal::None && !s.panel_open && s.subview.is_some() {
+    if s.overlays.modal == Modal::None && !s.overlays.panel_open && s.overlays.subview.is_some() {
         if let Some(text) = plain_text_key(ev) {
             return s.type_to_search_from_subview(&text, tx);
         }
@@ -500,7 +500,7 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
             return s.edit_query_from_subview(ev, tx);
         }
     }
-    if s.modal == Modal::None && ctrl_char(ev) == Some(',') {
+    if s.overlays.modal == Modal::None && ctrl_char(ev) == Some(',') {
         s.toggle_settings(tx);
         return true;
     }

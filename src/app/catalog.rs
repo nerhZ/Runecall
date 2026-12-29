@@ -22,13 +22,13 @@ impl AppState {
         self.invalidate_snapshot();
         self.host.refresh_apps();
         self.start_file_index();
-        self.notice = Some(Notice::success(if keep_last_good {
+        self.overlays.notice = Some(Notice::success(if keep_last_good {
             "commands.toml has syntax errors - kept last-good commands"
         } else {
             "Reloaded commands; rescanning apps…"
         }));
         self.recompute(false);
-        if self.subview.is_none() {
+        if self.overlays.subview.is_none() {
             tx.focus("query", false);
         }
     }
@@ -182,7 +182,7 @@ impl AppState {
 
     /// Request icons only for rows in the current results list, with a bounded pixel cache.
     pub fn sync_visible_icons(&mut self) {
-        if !self.visible || self.subview.is_some() {
+        if !self.visible || self.overlays.subview.is_some() {
             return;
         }
         let candidates: Vec<IconRequest> = self
@@ -208,7 +208,7 @@ impl AppState {
     }
 
     pub(super) fn selected_clipboard_image_id(&self) -> Option<String> {
-        if self.subview.is_some() || self.search.scope != Scope::Clipboard {
+        if self.overlays.subview.is_some() || self.search.scope != Scope::Clipboard {
             return None;
         }
         let row = self.search.results.get(self.search.selected)?;
@@ -226,7 +226,7 @@ impl AppState {
     }
 
     pub(super) fn sync_clip_assets(&mut self) {
-        if !self.visible || self.subview.is_some() {
+        if !self.visible || self.overlays.subview.is_some() {
             self.clipboard.preview = None;
             let stale_previews: Vec<String> = self
                 .clipboard

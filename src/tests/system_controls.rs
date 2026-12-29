@@ -9,30 +9,49 @@ fn brightness_queries_set_adjust_refresh_and_use_panel_controls() {
     assert_eq!(rt.state.search.results[0].kind, RowKind::Brightness);
     assert_eq!(rt.state.search.results[0].title, "Brightness 60%");
     assert_eq!(host.brightness_reads(), 1);
-    assert!(rt.state.panel_actions.contains(&PanelAction::BrightnessUp));
     assert!(
         rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::BrightnessUp)
+    );
+    assert!(
+        rt.state
+            .overlays
             .panel_actions
             .contains(&PanelAction::BrightnessDown)
     );
-    assert!(rt.state.panel_actions.contains(&PanelAction::BrightnessMax));
     assert!(
         rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::BrightnessMax)
+    );
+    assert!(
+        rt.state
+            .overlays
             .panel_actions
             .contains(&PanelAction::BrightnessHalf)
     );
 
     // Action Panel: increase by 10%.
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     paste(&mut rt, "up");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::BrightnessUp]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::BrightnessUp]
+    );
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     assert_eq!(host.brightness_sets(), vec![70]);
     assert_eq!(rt.state.search.results[0].title, "Brightness 70%");
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Brightness set to 70%")
     );
 
@@ -73,7 +92,10 @@ fn brightness_queries_set_adjust_refresh_and_use_panel_controls() {
     assert_eq!(rt.state.search.results[0].subtitle, "Current 32% -> 42%");
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "100");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::BrightnessMax]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::BrightnessMax]
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.brightness_sets().last().copied(), Some(100));
     assert_eq!(rt.state.search.results[0].subtitle, "Current 100% -> 100%");
@@ -152,10 +174,13 @@ fn brightness_unsupported_display_shows_message_and_opens_display_settings() {
     );
     assert_eq!(rt.state.search.results[0].enter_hint(), "Open");
     assert!(
-        !rt.state.panel_actions.contains(&PanelAction::BrightnessUp),
+        !rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::BrightnessUp),
         "brightness controls should not be offered on unsupported displays"
     );
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::Primary]);
     assert!(host.brightness_sets().is_empty());
 
     send(&mut rt, key(Key::Enter));
@@ -191,22 +216,26 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
         PanelAction::AudioInputs,
     ] {
         assert!(
-            rt.state.panel_actions.contains(&action),
+            rt.state.overlays.panel_actions.contains(&action),
             "missing panel action {action:?}"
         );
     }
 
     // Action Panel: increase volume by 10%.
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     paste(&mut rt, "up");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::VolumeUp]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::VolumeUp]);
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     assert_eq!(host.audio_volume_sets(), vec![70]);
     assert_eq!(rt.state.search.results[0].title, "Volume 70%");
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Volume set to 70%")
     );
 
@@ -238,12 +267,19 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     assert_eq!(rt.state.search.results[0].title, "Volume 25%");
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "mute");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::VolumeMute]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::VolumeMute]
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.audio_mute_sets(), vec![true]);
     assert_eq!(rt.state.search.results[0].title, "Volume 25% - Muted");
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Volume muted")
     );
     assert_eq!(rt.state.panel_label(PanelAction::VolumeMute), "Unmute");
@@ -261,7 +297,11 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     assert_eq!(host.audio_mute_sets(), vec![true, false]);
     assert_eq!(rt.state.search.results[0].subtitle, "Already on at 25%");
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Volume unmuted")
     );
 
@@ -300,7 +340,11 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
         vec![(AudioFlow::Output, "out:headphones".to_owned())]
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Output set to Headphones")
     );
     let state = match &rt.state.system.audio {
@@ -352,7 +396,11 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
         ]
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Input set to Line In")
     );
 
@@ -361,7 +409,10 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "output");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::AudioOutputs]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::AudioOutputs]
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.search.query.text, "output devices");
     assert_eq!(rt.state.search.results.len(), 2);
@@ -470,7 +521,7 @@ fn audio_unavailable_shows_message_and_opens_sound_settings() {
     assert_eq!(rt.state.search.results[0].kind, RowKind::Audio);
     assert_eq!(rt.state.search.results[0].title, "Volume unavailable");
     assert_eq!(rt.state.search.results[0].enter_hint(), "Open");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::Primary]);
     assert!(host.audio_volume_sets().is_empty());
     assert!(host.audio_mute_sets().is_empty());
 
@@ -526,20 +577,20 @@ fn media_now_playing_and_transport_controls_update_live() {
         PanelAction::MediaCopyInfo,
     ] {
         assert!(
-            rt.state.panel_actions.contains(&action),
+            rt.state.overlays.panel_actions.contains(&action),
             "missing panel action {action:?}"
         );
     }
-    assert_eq!(rt.state.panel_actions[0], PanelAction::Primary);
+    assert_eq!(rt.state.overlays.panel_actions[0], PanelAction::Primary);
     assert_eq!(rt.state.panel_label(PanelAction::Primary), "Play/Pause");
     assert_eq!(rt.state.panel_label(PanelAction::MediaToggle), "Pause");
 
     // Action Panel Play/Pause (the primary media action) updates state and row live.
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "pause");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::Primary]);
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     assert_eq!(host.media_commands(), vec![MediaAction::TogglePlayPause]);
     assert!(
         rt.state.search.results[0]
@@ -547,7 +598,11 @@ fn media_now_playing_and_transport_controls_update_live() {
             .starts_with("Paused - M83")
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Paused")
     );
     assert_eq!(rt.state.panel_label(PanelAction::MediaToggle), "Play");
@@ -555,14 +610,21 @@ fn media_now_playing_and_transport_controls_update_live() {
     // Next Track from the Action Panel records the command and notice.
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "next");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::MediaNext]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::MediaNext]
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(
         host.media_commands(),
         vec![MediaAction::TogglePlayPause, MediaAction::Next]
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Next track")
     );
 
@@ -582,7 +644,11 @@ fn media_now_playing_and_transport_controls_update_live() {
     );
     assert!(rt.state.search.results[0].subtitle.ends_with("(Playing)"));
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Playing")
     );
 
@@ -595,7 +661,11 @@ fn media_now_playing_and_transport_controls_update_live() {
         Some(MediaAction::Pause)
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Paused")
     );
 
@@ -607,7 +677,11 @@ fn media_now_playing_and_transport_controls_update_live() {
         Some(MediaAction::Previous)
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Previous track")
     );
 
@@ -631,7 +705,11 @@ fn media_now_playing_and_transport_controls_update_live() {
     rt.update(|s, tx| s.finish_media_command(MediaAction::Next, Ok(()), next.clone(), tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Next track")
     );
     rt.update(|s, tx| {
@@ -644,14 +722,21 @@ fn media_now_playing_and_transport_controls_update_live() {
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Next track is not supported by the active media app")
     );
 
     // Copy Track Info copies "Title - Artist" and shows the HUD toast.
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "copy");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::MediaCopyInfo]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::MediaCopyInfo]
+    );
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
     assert_eq!(
@@ -766,7 +851,11 @@ fn media_partial_queries_discover_commands_above_clipboard() {
         Some(MediaAction::TogglePlayPause)
     );
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Paused")
     );
 }
@@ -786,10 +875,10 @@ fn media_no_session_and_unavailable_states() {
             .contains("Start playback")
     );
     assert_eq!(rt.state.search.results[0].enter_hint(), "Refresh");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::Primary]);
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
-    assert!(rt.state.notice.is_none());
+    assert!(rt.state.overlays.notice.is_none());
 
     // SMTC unavailable.
     let (mut rt, host) = runtime();
@@ -812,13 +901,14 @@ fn media_no_session_and_unavailable_states() {
             .contains("Enter retries")
     );
     assert_eq!(rt.state.search.results[0].enter_hint(), "Refresh");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::Primary]);
     let reads_before = host.media_reads();
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
     assert_eq!(host.media_reads(), reads_before + 1);
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text.contains("access denied"))
@@ -842,7 +932,10 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
 
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.screen_ocr, Some(ScreenOcrOutcome::Running));
+    assert_eq!(
+        rt.state.overlays.screen_ocr,
+        Some(ScreenOcrOutcome::Running)
+    );
     let generation = *host
         .screen_ocr_requests()
         .last()
@@ -854,9 +947,9 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
     assert_eq!(
-        rt.state.screen_ocr,
+        rt.state.overlays.screen_ocr,
         Some(ScreenOcrOutcome::Text(text.to_owned()))
     );
     assert!(rt.find("screen-ocr-view").is_some());
@@ -869,19 +962,23 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
     send(&mut rt, with_mods(Key::Enter, ctrl()));
     assert_eq!(host.copied().last().map(String::as_str), Some(text));
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Copied screen text")
     );
     tap_key(&mut rt, "screen-ocr-copy");
     assert_eq!(host.copied().len(), 2);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
 
     // Esc returns to the original query.
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert!(rt.state.visible);
     assert_eq!(rt.state.search.query.text, "ocr");
 
@@ -896,10 +993,10 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
         s.finish_screen_ocr(second_generation, Ok(Some(text.to_owned())), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(host.copied().len(), 3);
     assert_eq!(host.copied().last().map(String::as_str), Some(text));
     assert!(
@@ -1027,8 +1124,8 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
-    assert_eq!(rt.state.screen_ocr, Some(ScreenOcrOutcome::Empty));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.screen_ocr, Some(ScreenOcrOutcome::Empty));
     assert!(rt.find("screen-ocr-empty").is_some());
     assert!(rt.find("screen-ocr-copy").is_none());
     assert!(rt.find("screen-ocr-retry").is_some());
@@ -1036,7 +1133,10 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
     // Retry hides the overlay and starts a fresh generation; stale results are ignored.
     tap_key(&mut rt, "screen-ocr-retry");
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.screen_ocr, Some(ScreenOcrOutcome::Running));
+    assert_eq!(
+        rt.state.overlays.screen_ocr,
+        Some(ScreenOcrOutcome::Running)
+    );
     assert_eq!(host.screen_ocr_requests().len(), 2);
     let second_generation = host.screen_ocr_requests()[1];
     assert!(second_generation > first_generation);
@@ -1044,7 +1144,10 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
         s.finish_screen_ocr(first_generation, Ok(Some("Stale text".into())), tx);
     });
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.screen_ocr, Some(ScreenOcrOutcome::Running));
+    assert_eq!(
+        rt.state.overlays.screen_ocr,
+        Some(ScreenOcrOutcome::Running)
+    );
 
     // Errors reopen in the sub-view with the reason and a Retry button.
     rt.update(|s, tx| {
@@ -1056,9 +1159,9 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
     assert!(matches!(
-        &rt.state.screen_ocr,
+        &rt.state.overlays.screen_ocr,
         Some(ScreenOcrOutcome::Error(message)) if message.contains("no language pack")
     ));
     assert!(rt.find("screen-ocr-error").is_some());
@@ -1072,9 +1175,9 @@ fn screen_ocr_handles_empty_error_retry_and_stale_generations() {
     tap_key(&mut rt, "screen-ocr-retry");
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
     assert!(matches!(
-        &rt.state.screen_ocr,
+        &rt.state.overlays.screen_ocr,
         Some(ScreenOcrOutcome::Error(message)) if message.contains("worker is unavailable")
     ));
 }
@@ -1115,15 +1218,15 @@ fn screen_ocr_cancel_reopens_the_query_without_a_result_view() {
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
     assert_eq!(
-        rt.state.screen_ocr,
+        rt.state.overlays.screen_ocr,
         Some(crate::screen_ocr::ScreenOcrOutcome::Running)
     );
     let generation = host.screen_ocr_requests()[0];
     rt.update(|s, tx| s.finish_screen_ocr(generation, Ok(None), tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.screen_ocr, None);
+    assert_eq!(rt.state.overlays.subview, None);
+    assert_eq!(rt.state.overlays.screen_ocr, None);
     assert_eq!(rt.state.search.query.text, "screen o");
     assert_eq!(rt.presented_focus_key(), Some("query"));
     assert!(
@@ -1143,14 +1246,14 @@ fn screen_ocr_cancel_reopens_the_query_without_a_result_view() {
         s.finish_screen_ocr(retry_generation, Ok(Some("Captured text".into())), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
     tap_key(&mut rt, "screen-ocr-retry");
     assert!(!rt.state.visible);
     let cancel_generation = host.screen_ocr_requests()[2];
     rt.update(|s, tx| s.finish_screen_ocr(cancel_generation, Ok(None), tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.state.search.query.text, "screen o");
     assert!(
         rt.state
@@ -1226,7 +1329,11 @@ fn colour_picker_queries_pick_hex_and_open_colour_card() {
     ));
     assert!(rt.presented("list-0").is_some());
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Picked #3a86ff")
     );
 
@@ -1332,15 +1439,17 @@ fn failed_live_card_reopen_reschedules_live_eval() {
     rt.frame(1.0 / 60.0);
     let index = rt
         .state
+        .overlays
         .panel_actions
         .iter()
         .position(|action| *action == PanelAction::OpenExternal)
         .expect("OpenExternal action");
-    rt.update(|s, _| s.panel_selected = index);
+    rt.update(|s, _| s.overlays.panel_selected = index);
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.tone == NoticeTone::Error)
@@ -1379,7 +1488,7 @@ fn colour_picker_cancel_error_and_stale_generations() {
     assert!(rt.state.visible);
     assert_eq!(rt.state.search.query.text, "eyedropper");
     assert_eq!(rt.state.search.results[0].title, "Pick Colour");
-    assert!(rt.state.notice.is_none());
+    assert!(rt.state.overlays.notice.is_none());
 
     // A stale completion from an earlier pick is ignored.
     send(&mut rt, key(Key::Enter));
@@ -1403,6 +1512,7 @@ fn colour_picker_cancel_error_and_stale_generations() {
     assert_eq!(rt.state.search.query.text, "eyedropper");
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text.contains("Could not capture the desktop"))
@@ -1416,6 +1526,7 @@ fn colour_picker_cancel_error_and_stale_generations() {
     assert_eq!(rt.state.search.query.text, "eyedropper");
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| { notice.text.contains("Colour picker worker is unavailable") })
@@ -1433,7 +1544,7 @@ fn colour_palette_command_opens_grid_and_copies_hex() {
         crate::model::Action::Builtin(crate::model::BuiltinAction::ColorPalette)
     );
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::ColorPalette));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ColorPalette));
     assert_eq!(rt.state.esc_layer(), EscLayer::SubView);
     for key in [
         "color-palette-view",
@@ -1451,35 +1562,35 @@ fn colour_palette_command_opens_grid_and_copies_hex() {
     );
 
     // Keyboard navigation: grid steps, paging, clamping, and scroll-to-selection.
-    assert_eq!(rt.state.palette_selected, 0);
+    assert_eq!(rt.state.overlays.palette_selected, 0);
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.palette_selected, 1);
+    assert_eq!(rt.state.overlays.palette_selected, 1);
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.palette_selected, 4);
+    assert_eq!(rt.state.overlays.palette_selected, 4);
     send(&mut rt, key(Key::Left));
-    assert_eq!(rt.state.palette_selected, 3);
+    assert_eq!(rt.state.overlays.palette_selected, 3);
     send(&mut rt, key(Key::Up));
-    assert_eq!(rt.state.palette_selected, 0);
+    assert_eq!(rt.state.overlays.palette_selected, 0);
     send(&mut rt, key(Key::PageDown));
-    assert_eq!(rt.state.palette_selected, 18);
+    assert_eq!(rt.state.overlays.palette_selected, 18);
     send(&mut rt, key(Key::End));
-    assert_eq!(rt.state.palette_selected, 147);
+    assert_eq!(rt.state.overlays.palette_selected, 147);
     settle(&mut rt);
     assert!(
         rt.state.palette_scroll_offset > 0.0,
         "End should scroll the last row into view"
     );
     send(&mut rt, key(Key::Home));
-    assert_eq!(rt.state.palette_selected, 0);
+    assert_eq!(rt.state.overlays.palette_selected, 0);
     settle(&mut rt);
     send(&mut rt, key(Key::Left));
-    assert_eq!(rt.state.palette_selected, 0);
+    assert_eq!(rt.state.overlays.palette_selected, 0);
     send(&mut rt, key(Key::Up));
-    assert_eq!(rt.state.palette_selected, 0);
+    assert_eq!(rt.state.overlays.palette_selected, 0);
 
     // Static list: Escape returns to the command row with the query intact.
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.state.search.query.text, "show colours");
     assert_eq!(rt.state.search.results[0].title, "All Colours");
 
@@ -1487,7 +1598,7 @@ fn colour_palette_command_opens_grid_and_copies_hex() {
     send(&mut rt, key(Key::Enter));
     send(&mut rt, key(Key::Right));
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.palette_selected, 2);
+    assert_eq!(rt.state.overlays.palette_selected, 2);
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
     assert_eq!(host.copied(), vec!["#00FFFF".to_owned()]);

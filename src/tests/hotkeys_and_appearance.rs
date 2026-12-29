@@ -115,7 +115,7 @@ fn hotkeys_tab_records_and_clears_entry_hotkeys() {
     assert_eq!(
         rt.state.hotkeys.recording, None,
         "notice={:?}",
-        rt.state.notice
+        rt.state.overlays.notice
     );
     let deploy_hotkey = |rt: &Runtime<AppState>| {
         rt.state
@@ -388,9 +388,9 @@ fn settings_ctrl_tab_cycles_sections_and_patch_notes_opens_from_sidebar() {
     rt.update(|_, tx| tx.focus("settings-patch-notes", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
 
@@ -407,10 +407,10 @@ fn patch_notes_search_builtin_opens_and_closes_from_query() {
     assert_eq!(rt.state.search.results[0].id, "builtin:patch-notes");
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
     assert_eq!(rt.presented_focus_key(), Some("patch-notes-dialog"));
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 

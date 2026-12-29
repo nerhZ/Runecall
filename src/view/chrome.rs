@@ -194,7 +194,7 @@ pub(super) fn text_glow(el: El) -> El {
 }
 
 fn plugin_query_placeholder(s: &AppState) -> Option<String> {
-    if s.subview != Some(SubView::Plugin) {
+    if s.overlays.subview != Some(SubView::Plugin) {
         return None;
     }
     let plugin = s.plugins.view.as_ref()?;
@@ -214,7 +214,7 @@ fn plugin_query_placeholder(s: &AppState) -> Option<String> {
 }
 
 fn active_query_edit(s: &AppState) -> &TextEdit {
-    if s.subview == Some(SubView::Weather) {
+    if s.overlays.subview == Some(SubView::Weather) {
         &s.weather.city_query
     } else {
         &s.search.query
@@ -222,22 +222,22 @@ fn active_query_edit(s: &AppState) -> &TextEdit {
 }
 
 pub(super) fn header(s: &AppState) -> El {
-    let placeholder = if s.subview == Some(SubView::Weather) {
+    let placeholder = if s.overlays.subview == Some(SubView::Weather) {
         "Search for a city...".to_owned()
     } else {
         plugin_query_placeholder(s).unwrap_or_else(|| placeholder_for(s.search.scope).to_owned())
     };
-    let active_key = if s.modal != Modal::None || s.subview.is_some() {
+    let active_key = if s.overlays.modal != Modal::None || s.overlays.subview.is_some() {
         None
-    } else if s.panel_open && s.panel_selected < s.panel_actions.len() {
-        Some(format!("panel-{}", s.panel_selected))
+    } else if s.overlays.panel_open && s.overlays.panel_selected < s.overlays.panel_actions.len() {
+        Some(format!("panel-{}", s.overlays.panel_selected))
     } else if s.selected_row().is_some() {
         Some(s.anchor_key(s.search.selected))
     } else {
         None
     };
     let use_highlight_overlay = s.settings.evaluation.syntax_highlighting
-        && s.subview.is_none()
+        && s.overlays.subview.is_none()
         && !s.search.query.text.is_empty()
         && s.search.query.text.is_ascii()
         && s.search.query.text.len() <= 48
@@ -260,14 +260,14 @@ pub(super) fn header(s: &AppState) -> El {
         .placeholder(placeholder, theme::muted())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| {
-            if s.subview == Some(SubView::Weather) {
+            if s.overlays.subview == Some(SubView::Weather) {
                 &mut s.weather.city_query
             } else {
                 &mut s.search.query
             }
         })
         .on_input_change(|s: &mut AppState, tx: &mut Tx| {
-            if s.subview == Some(SubView::Weather) {
+            if s.overlays.subview == Some(SubView::Weather) {
                 s.on_weather_city_query_changed(tx);
             } else {
                 s.on_query_changed(tx);
@@ -278,7 +278,7 @@ pub(super) fn header(s: &AppState) -> El {
     if !use_highlight_overlay {
         input = text_glow(input);
     }
-    if s.modal == Modal::None
+    if s.overlays.modal == Modal::None
         && let Some(key) = active_key
     {
         input = input.active_descendant(key);
@@ -380,16 +380,16 @@ pub(super) fn header(s: &AppState) -> El {
             },
         ));
 
-    let leading = if s.search.scope != Scope::All && s.subview.is_none() {
+    let leading = if s.search.scope != Scope::All && s.overlays.subview.is_none() {
         view_breadcrumb(s)
-    } else if s.subview == Some(SubView::Weather) {
+    } else if s.overlays.subview == Some(SubView::Weather) {
         weather_breadcrumb(s)
-    } else if s.subview == Some(SubView::Plugin) && s.plugins.view.is_some() {
+    } else if s.overlays.subview == Some(SubView::Plugin) && s.plugins.view.is_some() {
         plugin_breadcrumb(s)
     } else {
         brand_mark(s)
     };
-    let trailing = if s.subview == Some(SubView::Weather) {
+    let trailing = if s.overlays.subview == Some(SubView::Weather) {
         row()
             .key("weather-header-trailing")
             .gap(8.0)
@@ -399,7 +399,7 @@ pub(super) fn header(s: &AppState) -> El {
     } else {
         settings_btn
     };
-    let weather_header = s.subview == Some(SubView::Weather);
+    let weather_header = s.overlays.subview == Some(SubView::Weather);
     let mut leading_wing = row().key("header-leading-wing").h_full().center_y();
     let mut center_slot = row()
         .key("header-center")
@@ -815,7 +815,7 @@ pub(super) fn issue_banners(s: &AppState) -> Vec<El> {
 }
 
 pub(super) fn plugin_permission_update_banner(s: &AppState) -> Vec<El> {
-    if s.subview.is_some()
+    if s.overlays.subview.is_some()
         || s.plugins.updates.permission_updates.is_empty()
         || s.plugins.updates.permission_banner_dismissed
     {

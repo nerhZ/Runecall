@@ -10,15 +10,15 @@ impl AppState {
         }
         // Hide first: hide cancels older in-flight captures, then this new generation starts below.
         self.hide(tx);
-        self.screen_ocr_generation = self.screen_ocr_generation.wrapping_add(1);
-        let generation = self.screen_ocr_generation;
-        self.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Running);
+        self.overlays.screen_ocr_generation = self.overlays.screen_ocr_generation.wrapping_add(1);
+        let generation = self.overlays.screen_ocr_generation;
+        self.overlays.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Running);
         self.reset_screen_ocr_scroll();
-        self.notice = None;
+        self.overlays.notice = None;
         if let Err(err) = self.host.run_screen_ocr(generation)
-            && generation == self.screen_ocr_generation
+            && generation == self.overlays.screen_ocr_generation
         {
-            self.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Error(err));
+            self.overlays.screen_ocr = Some(crate::screen_ocr::ScreenOcrOutcome::Error(err));
             self.open_screen_ocr_view(tx);
         }
     }
@@ -33,14 +33,14 @@ impl AppState {
         result: Result<Option<String>, String>,
         tx: &mut Tx,
     ) {
-        if generation != self.screen_ocr_generation {
+        if generation != self.overlays.screen_ocr_generation {
             return;
         }
         let outcome = match result {
             Ok(Some(text)) if text.trim().is_empty() => crate::screen_ocr::ScreenOcrOutcome::Empty,
             Ok(Some(text)) => crate::screen_ocr::ScreenOcrOutcome::Text(text),
             Ok(None) => {
-                self.screen_ocr = None;
+                self.overlays.screen_ocr = None;
                 self.rebuild_entries();
                 self.reopen_overlay_preserving(tx);
                 tx.focus("query", false);
@@ -48,13 +48,13 @@ impl AppState {
             }
             Err(err) => {
                 if self.open_dependency_for_error("Text from Screen", &err, tx) {
-                    self.screen_ocr = None;
+                    self.overlays.screen_ocr = None;
                     return;
                 }
                 crate::screen_ocr::ScreenOcrOutcome::Error(err)
             }
         };
-        self.screen_ocr = Some(outcome);
+        self.overlays.screen_ocr = Some(outcome);
         self.reset_screen_ocr_scroll();
         self.animate_if_enabled(tx);
         self.open_screen_ocr_view(tx);
@@ -75,19 +75,20 @@ impl AppState {
 
     pub fn copy_screen_ocr_text(&mut self, tx: &mut Tx) {
         let Some(text) = self
+            .overlays
             .screen_ocr
             .as_ref()
             .and_then(|outcome| outcome.text())
             .map(str::to_owned)
         else {
-            self.notice = Some(Notice::info("No screen text to copy"));
+            self.overlays.notice = Some(Notice::info("No screen text to copy"));
             return;
         };
         match self.host.copy_text(&text) {
-            Ok(()) => self.notice = Some(Notice::success("Copied screen text")),
+            Ok(()) => self.overlays.notice = Some(Notice::success("Copied screen text")),
             Err(err) => {
                 if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
-                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                    self.overlays.notice = Some(Notice::error(format!("Could not copy: {err}")));
                 }
             }
         }
@@ -96,12 +97,13 @@ impl AppState {
     /// Copy screen OCR text, hide the overlay, and show the HUD confirmation.
     pub fn copy_screen_ocr_text_and_close(&mut self, tx: &mut Tx) {
         let Some(text) = self
+            .overlays
             .screen_ocr
             .as_ref()
             .and_then(|outcome| outcome.text())
             .map(str::to_owned)
         else {
-            self.notice = Some(Notice::info("No screen text to copy"));
+            self.overlays.notice = Some(Notice::info("No screen text to copy"));
             return;
         };
         self.copy_with_hud(&text, "Copied screen text", tx);
@@ -118,14 +120,14 @@ impl AppState {
         }
         // Hide first so resetting transient capture state does not cancel this new pick.
         self.hide(tx);
-        self.color_pick_generation = self.color_pick_generation.wrapping_add(1);
-        let generation = self.color_pick_generation;
-        self.notice = None;
+        self.overlays.color_pick_generation = self.overlays.color_pick_generation.wrapping_add(1);
+        let generation = self.overlays.color_pick_generation;
+        self.overlays.notice = None;
         if let Err(err) = self.host.pick_screen_color(generation)
-            && generation == self.color_pick_generation
+            && generation == self.overlays.color_pick_generation
         {
             self.reopen_overlay_preserving(tx);
-            self.notice = Some(Notice::error(err));
+            self.overlays.notice = Some(Notice::error(err));
             tx.focus("query", false);
         }
     }
@@ -149,14 +151,14 @@ impl AppState {
         result: Result<Option<String>, String>,
         tx: &mut Tx,
     ) {
-        if generation != self.color_pick_generation {
+        if generation != self.overlays.color_pick_generation {
             return;
         }
         match result {
             Ok(Some(hex)) => {
                 self.reopen_overlay_preserving(tx);
                 self.apply_query_prefix(&hex, tx);
-                self.notice = Some(Notice::success(format!("Picked {hex}")));
+                self.overlays.notice = Some(Notice::success(format!("Picked {hex}")));
             }
             Ok(None) => {
                 self.reopen_overlay_preserving(tx);
@@ -167,7 +169,7 @@ impl AppState {
                     return;
                 }
                 self.reopen_overlay_preserving(tx);
-                self.notice = Some(Notice::error(err));
+                self.overlays.notice = Some(Notice::error(err));
                 tx.focus("query", false);
             }
         }

@@ -96,9 +96,9 @@ impl AppState {
     }
 
     pub(super) fn cancel_capture_operations(&mut self) {
-        self.screen_ocr_generation = self.screen_ocr_generation.wrapping_add(1);
-        self.color_pick_generation = self.color_pick_generation.wrapping_add(1);
-        self.screen_ocr = None;
+        self.overlays.screen_ocr_generation = self.overlays.screen_ocr_generation.wrapping_add(1);
+        self.overlays.color_pick_generation = self.overlays.color_pick_generation.wrapping_add(1);
+        self.overlays.screen_ocr = None;
     }
 
     pub(super) fn release_render_caches(&mut self) {
@@ -123,8 +123,8 @@ impl AppState {
         self.cancel_capture_operations();
         self.reset_file_preview();
         // Save Image belongs to the launcher even while Settings stays open underneath.
-        self.save_draft = TextEdit::new("");
-        self.save_error = None;
+        self.overlays.save_draft = TextEdit::new("");
+        self.overlays.save_error = None;
         if self.settings_ui.window_open {
             // Keep Applications icons and Settings-owned drafts/modals alive while the launcher
             // briefly appears over the open Settings window.
@@ -145,8 +145,8 @@ impl AppState {
         self.settings_ui.library.name = TextEdit::new("");
         self.settings_ui.library.target = TextEdit::new("");
         self.settings_ui.library.extra = TextEdit::new("");
-        self.backup_draft = TextEdit::new("");
-        self.backup_error = None;
+        self.overlays.backup_draft = TextEdit::new("");
+        self.overlays.backup_error = None;
     }
 
     /// Prepare state for a fresh summon: clear the query, reset overlays, reload runtime
@@ -174,17 +174,17 @@ impl AppState {
         self.search.clip_filter = ClipFilter::All;
         self.search.selected = 0;
         if !self.modal_preserved_across_hide() {
-            self.modal = Modal::None;
+            self.overlays.modal = Modal::None;
             self.settings_ui.modal_in_settings = false;
         }
-        self.notice = None;
-        self.panel_open = false;
-        self.panel_selected = 0;
-        self.panel_filter = TextEdit::new("");
+        self.overlays.notice = None;
+        self.overlays.panel_open = false;
+        self.overlays.panel_selected = 0;
+        self.overlays.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.abort_script_view();
         if !preserve_form {
-            self.subview = None;
+            self.overlays.subview = None;
         }
         self.eval.calc_error = None;
         self.eval.live = None;
@@ -202,7 +202,7 @@ impl AppState {
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
-        self.create_error = None;
+        self.overlays.create_error = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.reload_commands_if_changed();
@@ -234,7 +234,7 @@ impl AppState {
         // before hide/reopen is discarded.
         self.recompute_sync(true);
         self.maybe_show_onboarding(tx);
-        if !matches!(self.modal, Modal::Onboarding) {
+        if !matches!(self.overlays.modal, Modal::Onboarding) {
             if preserve_form {
                 let focus_idx = self
                     .plugins

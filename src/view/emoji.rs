@@ -157,7 +157,8 @@ fn emoji_dropdown_menu(s: &AppState, menu: crate::emoji::EmojiDropdown) -> El {
 }
 
 pub(super) fn emoji_dropdown_overlay(s: &AppState) -> Option<El> {
-    if s.modal.is_open() || s.subview.is_some() || s.search.scope != Scope::Emoji {
+    if s.overlays.modal.is_open() || s.overlays.subview.is_some() || s.search.scope != Scope::Emoji
+    {
         return None;
     }
     let menu = s.search.emoji_menu?;

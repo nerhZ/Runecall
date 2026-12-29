@@ -3,40 +3,40 @@ use super::*;
 impl AppState {
     pub fn open_panel(&mut self, tx: &mut Tx) -> bool {
         if self.search.scope == Scope::Emoji
-            || self.modal.is_open()
-            || self.subview.is_some()
+            || self.overlays.modal.is_open()
+            || self.overlays.subview.is_some()
             || self.selected_row().is_none()
         {
             return false;
         }
         self.search.emoji_menu = None;
         self.search.emoji_menu_index = 0;
-        self.panel_filter = TextEdit::new("");
-        self.panel_filter.focused = true;
+        self.overlays.panel_filter = TextEdit::new("");
+        self.overlays.panel_filter.focused = true;
         self.reset_panel_scroll();
         self.refresh_panel_actions();
-        if self.panel_actions.is_empty() {
+        if self.overlays.panel_actions.is_empty() {
             return false;
         }
-        self.panel_open = true;
-        self.panel_selected = 0;
-        self.notice = None;
+        self.overlays.panel_open = true;
+        self.overlays.panel_selected = 0;
+        self.overlays.notice = None;
         self.search.query.focused = false;
         tx.focus("panel-filter", false);
         true
     }
 
     pub(super) fn reset_panel_state(&mut self) {
-        self.panel_open = false;
-        self.panel_selected = 0;
-        self.panel_filter = TextEdit::new("");
+        self.overlays.panel_open = false;
+        self.overlays.panel_selected = 0;
+        self.overlays.panel_filter = TextEdit::new("");
         self.search.emoji_menu = None;
         self.reset_panel_scroll();
         self.refresh_panel_actions();
     }
 
     pub(super) fn auto_close_panel_if_empty(&mut self) -> bool {
-        if self.panel_open && self.selected_row().is_none() {
+        if self.overlays.panel_open && self.selected_row().is_none() {
             self.reset_panel_state();
             self.search.query.focused = true;
             true
@@ -57,7 +57,7 @@ impl AppState {
     }
 
     pub fn on_panel_filter_changed(&mut self, tx: &mut Tx) {
-        if !self.panel_open {
+        if !self.overlays.panel_open {
             return;
         }
         self.animate_if_enabled(tx);
@@ -82,10 +82,10 @@ impl AppState {
             .selected_row()
             .map(|row| self.panel_actions_for(row))
             .unwrap_or_default();
-        if !self.panel_open {
+        if !self.overlays.panel_open {
             return actions;
         }
-        let filter = self.panel_filter.text.trim().to_lowercase();
+        let filter = self.overlays.panel_filter.text.trim().to_lowercase();
         if filter.is_empty() {
             return actions;
         }
@@ -96,18 +96,26 @@ impl AppState {
     }
 
     pub(crate) fn refresh_panel_actions(&mut self) {
-        let previous = if self.panel_open {
-            self.panel_actions.get(self.panel_selected).copied()
+        let previous = if self.overlays.panel_open {
+            self.overlays
+                .panel_actions
+                .get(self.overlays.panel_selected)
+                .copied()
         } else {
             None
         };
-        self.panel_actions = self.build_panel_actions();
-        if self.panel_open {
-            self.panel_selected = previous
-                .and_then(|action| self.panel_actions.iter().position(|a| *a == action))
+        self.overlays.panel_actions = self.build_panel_actions();
+        if self.overlays.panel_open {
+            self.overlays.panel_selected = previous
+                .and_then(|action| {
+                    self.overlays
+                        .panel_actions
+                        .iter()
+                        .position(|a| *a == action)
+                })
                 .unwrap_or(0);
         } else {
-            self.panel_selected = 0;
+            self.overlays.panel_selected = 0;
         }
         self.sync_file_preview();
         self.sync_visible_icons();
@@ -115,7 +123,7 @@ impl AppState {
     }
 
     pub(super) fn sync_file_preview(&mut self) {
-        let path = if self.subview.is_some() {
+        let path = if self.overlays.subview.is_some() {
             None
         } else {
             self.selected_row().and_then(|row| match &row.action {
@@ -170,8 +178,8 @@ impl AppState {
     }
 
     pub fn can_open_preview_window(&self) -> bool {
-        self.modal == Modal::None
-            && self.subview.is_none()
+        self.overlays.modal == Modal::None
+            && self.overlays.subview.is_none()
             && !self.files.preview_window.open
             && self.selected_preview_path().is_some()
     }

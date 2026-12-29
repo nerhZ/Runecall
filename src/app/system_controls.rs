@@ -48,7 +48,7 @@ impl AppState {
             }
             BrightnessAction::Refresh => {
                 self.read_brightness();
-                self.notice = match &self.system.brightness {
+                self.overlays.notice = match &self.system.brightness {
                     crate::brightness::BrightnessState::Unsupported(err) => {
                         Some(Notice::error(err.clone()))
                     }
@@ -73,9 +73,10 @@ impl AppState {
                     if let crate::brightness::BrightnessState::Unsupported(err) =
                         &self.system.brightness
                     {
-                        self.notice = Some(Notice::error(err.clone()));
+                        self.overlays.notice = Some(Notice::error(err.clone()));
                     } else {
-                        self.notice = Some(Notice::error("Current brightness is unavailable"));
+                        self.overlays.notice =
+                            Some(Notice::error("Current brightness is unavailable"));
                     }
                     self.invalidate_snapshot();
                     self.recompute(false);
@@ -90,7 +91,7 @@ impl AppState {
         match self.host.set_brightness(target) {
             Ok(info) => {
                 self.system.brightness = crate::brightness::BrightnessState::Supported(info);
-                self.notice = Some(Notice::success(format!(
+                self.overlays.notice = Some(Notice::success(format!(
                     "Brightness set to {}%",
                     info.percent
                 )));
@@ -98,7 +99,7 @@ impl AppState {
             Err(err) => {
                 self.system.brightness =
                     crate::brightness::BrightnessState::Unsupported(err.clone());
-                self.notice = Some(Notice::error(err));
+                self.overlays.notice = Some(Notice::error(err));
             }
         }
         self.invalidate_snapshot();
@@ -141,11 +142,11 @@ impl AppState {
             Ok(info) => {
                 let message = format!("Volume set to {}%", info.volume);
                 self.system.audio = crate::audio::AudioState::Ready(info);
-                self.notice = Some(Notice::success(message));
+                self.overlays.notice = Some(Notice::success(message));
                 true
             }
             Err(err) => {
-                self.notice = Some(Notice::error(err));
+                self.overlays.notice = Some(Notice::error(err));
                 false
             }
         }
@@ -160,11 +161,11 @@ impl AppState {
                     "Volume unmuted"
                 };
                 self.system.audio = crate::audio::AudioState::Ready(info);
-                self.notice = Some(Notice::success(message));
+                self.overlays.notice = Some(Notice::success(message));
                 true
             }
             Err(err) => {
-                self.notice = Some(Notice::error(err));
+                self.overlays.notice = Some(Notice::error(err));
                 false
             }
         }
@@ -180,7 +181,7 @@ impl AppState {
             }
             AudioAction::Refresh => {
                 self.read_audio();
-                self.notice = match &self.system.audio {
+                self.overlays.notice = match &self.system.audio {
                     AudioState::Unavailable(err) => Some(Notice::error(err.clone())),
                     _ => None,
                 };
@@ -198,12 +199,12 @@ impl AppState {
                 match self.host.set_default_audio_device(flow, &id) {
                     Ok(info) => {
                         self.system.audio = AudioState::Ready(info);
-                        self.notice =
+                        self.overlays.notice =
                             Some(Notice::success(format!("{} set to {name}", flow.title())));
                         true
                     }
                     Err(err) => {
-                        self.notice = Some(Notice::error(err));
+                        self.overlays.notice = Some(Notice::error(err));
                         false
                     }
                 }
@@ -216,9 +217,9 @@ impl AppState {
                 }
                 None => {
                     if let AudioState::Unavailable(err) = &self.system.audio {
-                        self.notice = Some(Notice::error(err.clone()));
+                        self.overlays.notice = Some(Notice::error(err.clone()));
                     } else {
-                        self.notice = Some(Notice::error("Current volume is unavailable"));
+                        self.overlays.notice = Some(Notice::error("Current volume is unavailable"));
                     }
                     false
                 }
@@ -228,9 +229,9 @@ impl AppState {
                 Some(current) => self.apply_audio_mute(!current.muted),
                 None => {
                     if let AudioState::Unavailable(err) = &self.system.audio {
-                        self.notice = Some(Notice::error(err.clone()));
+                        self.overlays.notice = Some(Notice::error(err.clone()));
                     } else {
-                        self.notice = Some(Notice::error("Current volume is unavailable"));
+                        self.overlays.notice = Some(Notice::error("Current volume is unavailable"));
                     }
                     false
                 }
@@ -295,14 +296,13 @@ impl AppState {
         self.apply_media_state(state);
         match result {
             Ok(()) => {
-                self.notice = Some(Notice::success(crate::media::command_success_message(
-                    action,
-                    &self.system.media,
-                )));
+                self.overlays.notice = Some(Notice::success(
+                    crate::media::command_success_message(action, &self.system.media),
+                ));
             }
             Err(err) => {
                 if !self.open_dependency_for_error("Media controls", &err, tx) {
-                    self.notice = Some(Notice::error(err));
+                    self.overlays.notice = Some(Notice::error(err));
                 }
             }
         }
@@ -316,7 +316,7 @@ impl AppState {
         use crate::media::{MediaAction, MediaCommandAck, MediaState};
         if action == MediaAction::Refresh {
             self.read_media();
-            self.notice = match &self.system.media {
+            self.overlays.notice = match &self.system.media {
                 MediaState::Unavailable(err) => Some(Notice::error(err.clone())),
                 _ => None,
             };
@@ -331,16 +331,15 @@ impl AppState {
         match self.host.media_command(action) {
             Ok(MediaCommandAck::State(state)) => {
                 self.system.media = state;
-                self.notice = Some(Notice::success(crate::media::command_success_message(
-                    action,
-                    &self.system.media,
-                )));
+                self.overlays.notice = Some(Notice::success(
+                    crate::media::command_success_message(action, &self.system.media),
+                ));
                 self.invalidate_snapshot();
                 self.recompute(false);
             }
             Ok(MediaCommandAck::Pending) => {}
             Err(err) => {
-                self.notice = Some(Notice::error(err));
+                self.overlays.notice = Some(Notice::error(err));
                 self.read_media();
                 self.invalidate_snapshot();
                 self.recompute(false);

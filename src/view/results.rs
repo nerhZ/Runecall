@@ -383,7 +383,7 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     if let Some(badge) = alt_result_badge(s, index, selected) {
         card_row = card_row.child(badge);
     }
-    if selected && !s.panel_open && !s.panel_actions.is_empty() {
+    if selected && !s.overlays.panel_open && !s.overlays.panel_actions.is_empty() {
         card_row = card_row.child(row_action_cue("→"));
     }
     card_row
@@ -501,7 +501,7 @@ fn weather_calc_card(
     if let Some(badge) = alt_result_badge(s, index, selected) {
         card = card.child(badge);
     }
-    if selected && !s.panel_open && !s.panel_actions.is_empty() {
+    if selected && !s.overlays.panel_open && !s.overlays.panel_actions.is_empty() {
         card = card.child(row_action_cue("→"));
     }
     let _ = row_data;
@@ -520,7 +520,10 @@ pub(super) fn weather_icon_color(code: u16, _selected: bool) -> Color {
 }
 
 fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
-    if index >= crate::app::RESULT_SHORTCUT_LIMIT || s.panel_open || s.modal.is_open() {
+    if index >= crate::app::RESULT_SHORTCUT_LIMIT
+        || s.overlays.panel_open
+        || s.overlays.modal.is_open()
+    {
         return None;
     }
     let number = index + 1;
@@ -753,7 +756,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     if let Some(badge) = alt_result_badge(s, index, selected) {
         row_el = row_el.child(badge);
     }
-    if selected && !s.panel_open && !s.panel_actions.is_empty() {
+    if selected && !s.overlays.panel_open && !s.overlays.panel_actions.is_empty() {
         row_el = row_el.child(row_action_cue("→"));
     }
     row_el
@@ -872,7 +875,7 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
     if let Some(badge) = alt_result_badge(s, index, selected) {
         row_el = row_el.child(badge);
     }
-    if selected && !s.panel_open && !s.panel_actions.is_empty() {
+    if selected && !s.overlays.panel_open && !s.overlays.panel_actions.is_empty() {
         row_el = row_el.child(row_action_cue("→"));
     }
     row_el

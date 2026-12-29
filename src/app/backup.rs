@@ -25,7 +25,7 @@ impl AppState {
     }
 
     pub fn handle_save_image_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !matches!(self.modal, Modal::SaveImage { .. }) {
+        if !matches!(self.overlays.modal, Modal::SaveImage { .. }) {
             return false;
         }
         match ev.key {
@@ -42,16 +42,16 @@ impl AppState {
     }
 
     pub fn confirm_save_image(&mut self, tx: &mut Tx) {
-        let Modal::SaveImage { source } = self.modal.clone() else {
+        let Modal::SaveImage { source } = self.overlays.modal.clone() else {
             return;
         };
-        let raw = self.save_draft.text.trim().to_owned();
+        let raw = self.overlays.save_draft.text.trim().to_owned();
         if raw.is_empty() {
-            self.save_error = Some("Enter a destination file path".to_owned());
+            self.overlays.save_error = Some("Enter a destination file path".to_owned());
             return;
         }
         let Some(parsed) = crate::path_browse::parse_path_query(&raw) else {
-            self.save_error = Some(
+            self.overlays.save_error = Some(
                 "Enter an absolute file path (for example C:\\Users\\you\\Pictures\\runecall.png)"
                     .to_owned(),
             );
@@ -59,26 +59,27 @@ impl AppState {
         };
         let dest = parsed.path;
         if dest.file_name().is_none() {
-            self.save_error = Some("Enter a file name".to_owned());
+            self.overlays.save_error = Some("Enter a file name".to_owned());
             return;
         }
         if self.host.path_is_dir(&dest) {
-            self.save_error = Some("Destination is a folder; enter a file path".to_owned());
+            self.overlays.save_error =
+                Some("Destination is a folder; enter a file path".to_owned());
             return;
         }
         let Some(parent) = dest
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         else {
-            self.save_error = Some("Cannot save to this location".to_owned());
+            self.overlays.save_error = Some("Cannot save to this location".to_owned());
             return;
         };
         if !self.host.path_exists(parent) {
-            self.save_error = Some(format!("Folder does not exist: {}", parent.display()));
+            self.overlays.save_error = Some(format!("Folder does not exist: {}", parent.display()));
             return;
         }
         if !self.host.path_is_dir(parent) {
-            self.save_error = Some(format!("Not a folder: {}", parent.display()));
+            self.overlays.save_error = Some(format!("Not a folder: {}", parent.display()));
             return;
         }
         if self.host.path_exists(&dest) {
@@ -86,38 +87,38 @@ impl AppState {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            self.save_error = Some(format!("A file named \"{name}\" already exists"));
+            self.overlays.save_error = Some(format!("A file named \"{name}\" already exists"));
             return;
         }
         match self.host.save_clipboard_image(&source, &dest) {
             Ok(()) => {
-                self.modal = Modal::None;
-                self.save_error = None;
-                self.notice = Some(Notice::success(format!(
+                self.overlays.modal = Modal::None;
+                self.overlays.save_error = None;
+                self.overlays.notice = Some(Notice::success(format!(
                     "Saved image to {}",
                     dest.display()
                 )));
                 tx.focus("query", false);
             }
-            Err(err) => self.save_error = Some(format!("Could not save image: {err}")),
+            Err(err) => self.overlays.save_error = Some(format!("Could not save image: {err}")),
         }
     }
 
     pub fn open_backup_modal(&mut self, mode: crate::model::BackupMode, tx: &mut Tx) {
         use crate::model::BackupMode;
-        self.panel_open = false;
+        self.overlays.panel_open = false;
         self.settings_ui.notice = None;
-        self.backup_error = None;
+        self.overlays.backup_error = None;
         let draft = match mode {
             BackupMode::Export => self.default_backup_export_path(),
             BackupMode::Import => String::new(),
         };
-        self.backup_draft = TextEdit::new(draft);
-        self.backup_draft.anchor = 0;
-        self.backup_draft.focus = self.backup_draft.text.len();
-        self.backup_draft.focused = true;
+        self.overlays.backup_draft = TextEdit::new(draft);
+        self.overlays.backup_draft.anchor = 0;
+        self.overlays.backup_draft.focus = self.overlays.backup_draft.text.len();
+        self.overlays.backup_draft.focused = true;
         self.settings_ui.modal_in_settings = self.in_settings_window(tx);
-        self.modal = Modal::Backup { mode };
+        self.overlays.modal = Modal::Backup { mode };
         tx.focus_when_shown("backup-input", false);
     }
 
@@ -150,7 +151,7 @@ impl AppState {
     }
 
     pub fn handle_backup_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !matches!(self.modal, Modal::Backup { .. }) {
+        if !matches!(self.overlays.modal, Modal::Backup { .. }) {
             return false;
         }
         match ev.key {
@@ -168,12 +169,12 @@ impl AppState {
 
     pub fn confirm_backup(&mut self, tx: &mut Tx) {
         use crate::model::BackupMode;
-        let Modal::Backup { mode } = self.modal.clone() else {
+        let Modal::Backup { mode } = self.overlays.modal.clone() else {
             return;
         };
-        let raw = self.backup_draft.text.trim().to_owned();
+        let raw = self.overlays.backup_draft.text.trim().to_owned();
         if raw.is_empty() {
-            self.backup_error = Some(
+            self.overlays.backup_error = Some(
                 match mode {
                     BackupMode::Export => "Enter a destination file path",
                     BackupMode::Import => "Enter a backup file path",
@@ -183,7 +184,7 @@ impl AppState {
             return;
         }
         let Some(parsed) = crate::path_browse::parse_path_query(&raw) else {
-            self.backup_error = Some(
+            self.overlays.backup_error = Some(
                 "Enter an absolute file path (for example C:\\Users\\you\\Documents\\runecall-backup.json)"
                     .to_owned(),
             );
@@ -198,22 +199,24 @@ impl AppState {
 
     pub(super) fn export_backup_to(&mut self, dest: PathBuf, tx: &mut Tx) {
         if dest.file_name().is_none() {
-            self.backup_error = Some("Enter a file name".to_owned());
+            self.overlays.backup_error = Some("Enter a file name".to_owned());
             return;
         }
         if self.host.path_is_dir(&dest) {
-            self.backup_error = Some("Destination is a folder; enter a file path".to_owned());
+            self.overlays.backup_error =
+                Some("Destination is a folder; enter a file path".to_owned());
             return;
         }
         let Some(parent) = dest
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         else {
-            self.backup_error = Some("Cannot save to this location".to_owned());
+            self.overlays.backup_error = Some("Cannot save to this location".to_owned());
             return;
         };
         if !self.host.path_exists(parent) || !self.host.path_is_dir(parent) {
-            self.backup_error = Some(format!("Folder does not exist: {}", parent.display()));
+            self.overlays.backup_error =
+                Some(format!("Folder does not exist: {}", parent.display()));
             return;
         }
         if self.host.path_exists(&dest) {
@@ -221,7 +224,7 @@ impl AppState {
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            self.backup_error = Some(format!("A file named \"{name}\" already exists"));
+            self.overlays.backup_error = Some(format!("A file named \"{name}\" already exists"));
             return;
         }
         let commands_toml = match self.paths.commands.clone() {
@@ -232,7 +235,8 @@ impl AppState {
                 {
                     Ok(raw) => raw,
                     Err(err) => {
-                        self.backup_error = Some(format!("Could not read commands.toml: {err}"));
+                        self.overlays.backup_error =
+                            Some(format!("Could not read commands.toml: {err}"));
                         return;
                     }
                 }
@@ -244,18 +248,18 @@ impl AppState {
         let json = match crate::backup::serialize_bundle(&bundle) {
             Ok(json) => json,
             Err(err) => {
-                self.backup_error = Some(err);
+                self.overlays.backup_error = Some(err);
                 return;
             }
         };
         if let Err(err) = crate::backup::validate_bundle_json(&json) {
-            self.backup_error = Some(format!("Cannot export backup: {err}"));
+            self.overlays.backup_error = Some(format!("Cannot export backup: {err}"));
             return;
         }
         match crate::config::write_atomic_bytes(&dest, json.as_bytes()) {
             Ok(()) => {
-                self.modal = Modal::None;
-                self.backup_error = None;
+                self.overlays.modal = Modal::None;
+                self.overlays.backup_error = None;
                 self.settings_ui.notice = Some(Notice::success(format!(
                     "Exported backup to {}",
                     dest.display()
@@ -267,17 +271,20 @@ impl AppState {
                     tx.focus("query", false);
                 }
             }
-            Err(err) => self.backup_error = Some(format!("Could not export backup: {err}")),
+            Err(err) => {
+                self.overlays.backup_error = Some(format!("Could not export backup: {err}"))
+            }
         }
     }
 
     pub(super) fn start_import_backup(&mut self, source: PathBuf, tx: &mut Tx) {
         if !self.host.path_exists(&source) {
-            self.backup_error = Some(format!("Backup file does not exist: {}", source.display()));
+            self.overlays.backup_error =
+                Some(format!("Backup file does not exist: {}", source.display()));
             return;
         }
         if self.host.path_is_dir(&source) {
-            self.backup_error = Some("Enter a backup file path, not a folder".to_owned());
+            self.overlays.backup_error = Some("Enter a backup file path, not a folder".to_owned());
             return;
         }
         let result = self
@@ -286,17 +293,17 @@ impl AppState {
             .and_then(|raw| crate::backup::validate_bundle_json(&raw));
         match result {
             Ok(_) => {
-                self.backup_error = None;
+                self.overlays.backup_error = None;
                 self.settings_ui.modal_in_settings = self.in_settings_window(tx);
-                self.modal = Modal::ConfirmImportBackup { source };
+                self.overlays.modal = Modal::ConfirmImportBackup { source };
                 tx.focus_when_shown("modal-import", true);
             }
-            Err(err) => self.backup_error = Some(err),
+            Err(err) => self.overlays.backup_error = Some(err),
         }
     }
 
     pub fn confirm_import_backup(&mut self, tx: &mut Tx) {
-        let Modal::ConfirmImportBackup { source } = self.modal.clone() else {
+        let Modal::ConfirmImportBackup { source } = self.overlays.modal.clone() else {
             return;
         };
         let result = self
@@ -306,7 +313,7 @@ impl AppState {
         match result {
             Ok(backup) => self.apply_backup(backup, tx),
             Err(err) => {
-                self.modal = Modal::None;
+                self.overlays.modal = Modal::None;
                 self.settings_ui.notice = Some(Notice::error(err));
                 if self.in_settings_window(tx) {
                     let key = self.settings_initial_focus_key();
@@ -322,13 +329,13 @@ impl AppState {
         let (Some(settings_path), Some(commands_path)) =
             (self.paths.settings.clone(), self.paths.commands.clone())
         else {
-            self.modal = Modal::None;
+            self.overlays.modal = Modal::None;
             self.settings_ui.notice = Some(Notice::error("Config paths are unavailable"));
             return;
         };
         let previous_config = std::fs::read(&settings_path).ok();
         if let Err(err) = crate::config::save_settings(&settings_path, &backup.settings) {
-            self.modal = Modal::None;
+            self.overlays.modal = Modal::None;
             self.settings_ui.notice =
                 Some(Notice::error(format!("Could not write config.toml: {err}")));
             return;
@@ -347,7 +354,7 @@ impl AppState {
             if let Some(rollback) = rollback_error {
                 message.push_str(&format!("; config rollback also failed: {rollback}"));
             }
-            self.modal = Modal::None;
+            self.overlays.modal = Modal::None;
             self.settings_ui.notice = Some(Notice::error(message));
             return;
         }
@@ -413,8 +420,8 @@ impl AppState {
             self.cancel_inflight_live_eval();
             self.schedule_live_eval(true);
         }
-        self.modal = Modal::None;
-        self.backup_error = None;
+        self.overlays.modal = Modal::None;
+        self.overlays.backup_error = None;
         self.invalidate_snapshot();
         self.recompute(false);
         self.settings_ui.notice = Some(match hotkey_error {

@@ -84,17 +84,17 @@ fn action_panel_arrow_keys_move_selection() {
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
     // The panel is a combobox: the filter keeps focus while arrows move the selection.
-    let start = rt.state.panel_selected;
+    let start = rt.state.overlays.panel_selected;
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.panel_selected, start + 1);
+    assert_eq!(rt.state.overlays.panel_selected, start + 1);
     assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.panel_selected, start + 2);
+    assert_eq!(rt.state.overlays.panel_selected, start + 2);
     send(&mut rt, key(Key::Up));
-    assert_eq!(rt.state.panel_selected, start + 1);
+    assert_eq!(rt.state.overlays.panel_selected, start + 1);
 }
 
 #[test]

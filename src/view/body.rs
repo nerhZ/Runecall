@@ -4,12 +4,12 @@ use super::*;
 
 pub(super) fn body(s: &AppState, gpu_spinner: bool) -> El {
     let mut row_el = row().key("body").w_full().grow(1.0).min_h(0.0);
-    if let Some(subview) = s.subview {
+    if let Some(subview) = s.overlays.subview {
         return row_el
             .child(subview_body(s, subview, gpu_spinner))
             .key("body");
     }
-    let show_drawer = s.panel_open && s.selected_row().is_some();
+    let show_drawer = s.overlays.panel_open && s.selected_row().is_some();
     if s.search.scope == Scope::Emoji {
         return row_el.child(emoji_picker_view(s));
     }
@@ -43,7 +43,7 @@ pub(super) fn body(s: &AppState, gpu_spinner: bool) -> El {
     if s.search.results.is_empty() {
         return row_el.child(main_pane(s));
     }
-    let file_preview_visible = s.subview.is_none()
+    let file_preview_visible = s.overlays.subview.is_none()
         && s.selected_row().is_some_and(|row| {
             matches!(
                 row.action,
@@ -426,7 +426,7 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
     if s.list_scroll_measured {
         return (s.list_scroll_max, s.list_scroll_viewport);
     }
-    if s.search.scope == Scope::Emoji && s.subview.is_none() {
+    if s.search.scope == Scope::Emoji && s.overlays.subview.is_none() {
         // Match the picker geometry for the active tab: emoticons use 3 columns and shorter
         // tiles, so estimating with the emoji grid constants misreports overflow and scroll range.
         let tile_h = if s.search.emoji_tab == crate::emoji::EmojiTab::Emoticons {
@@ -455,7 +455,7 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
         if s.has_persistent_issues() {
             reserved += 38.0;
         }
-        if s.notice.is_some() {
+        if s.overlays.notice.is_some() {
             reserved += 34.0;
         }
         let viewport = (card_h - reserved).max(1.0);
@@ -489,7 +489,7 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
     if s.has_persistent_issues() {
         reserved += 38.0;
     }
-    if s.notice.is_some() {
+    if s.overlays.notice.is_some() {
         reserved += 34.0;
     }
     let viewport = (card_h - reserved - 12.0).max(0.0);

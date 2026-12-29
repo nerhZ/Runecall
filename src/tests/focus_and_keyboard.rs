@@ -61,7 +61,7 @@ fn onboarding_tab_key_keeps_focus_inside_the_dialog() {
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.presented_focus_key(), Some("onboarding-dialog"));
     send(&mut rt, key(Key::Tab));
     assert_eq!(
@@ -69,14 +69,14 @@ fn onboarding_tab_key_keeps_focus_inside_the_dialog() {
         Some("onboarding-dialog"),
         "Tab must not move focus behind the modal scrim"
     );
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     send(&mut rt, shift_tab());
     assert_eq!(
         rt.presented_focus_key(),
         Some("onboarding-dialog"),
         "Shift+Tab must not move focus behind the modal scrim"
     );
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
 }
 
 #[test]

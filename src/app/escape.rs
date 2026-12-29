@@ -3,11 +3,11 @@ use super::*;
 impl AppState {
     /// One layer of the Escape unwind chain, in priority order.
     pub fn esc_layer(&self) -> EscLayer {
-        if self.modal.is_open() {
+        if self.overlays.modal.is_open() {
             EscLayer::Modal
-        } else if self.panel_open {
+        } else if self.overlays.panel_open {
             EscLayer::ActionPanel
-        } else if self.subview == Some(SubView::Plugin)
+        } else if self.overlays.subview == Some(SubView::Plugin)
             && let Some(view) = &self.plugins.view
         {
             if view.pending_confirm.is_some() {
@@ -29,7 +29,7 @@ impl AppState {
             }
         } else if self.search.emoji_menu.is_some() {
             EscLayer::EmojiMenu
-        } else if self.subview.is_some() {
+        } else if self.overlays.subview.is_some() {
             EscLayer::SubView
         } else if self.search.scope == Scope::Clipboard
             && self.search.clip_filter != ClipFilter::All
@@ -72,10 +72,10 @@ impl AppState {
     pub fn clear_query(&mut self, tx: &mut Tx) {
         self.search.query = TextEdit::new("");
         self.search.query.focused = true;
-        self.notice = None;
-        self.panel_open = false;
-        self.panel_selected = 0;
-        self.panel_filter = TextEdit::new("");
+        self.overlays.notice = None;
+        self.overlays.panel_open = false;
+        self.overlays.panel_selected = 0;
+        self.overlays.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.cancel_inflight_live_eval();
         self.files.browser.multi_selected.clear();

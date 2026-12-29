@@ -10,7 +10,7 @@ impl AppState {
             }
             Err(err) => {
                 if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
-                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                    self.overlays.notice = Some(Notice::error(format!("Could not copy: {err}")));
                 }
             }
         }
@@ -42,7 +42,7 @@ impl AppState {
             }
             Err(err) => {
                 if !self.open_dependency_for_error("Clipboard", &err, tx) {
-                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                    self.overlays.notice = Some(Notice::error(format!("Could not copy: {err}")));
                 }
             }
         }
@@ -82,7 +82,7 @@ impl AppState {
             }
             Err(err) => {
                 if !self.open_dependency_for_error("Clipboard", &err, tx) {
-                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                    self.overlays.notice = Some(Notice::error(format!("Could not copy: {err}")));
                 }
             }
         }
@@ -91,7 +91,7 @@ impl AppState {
     pub(super) fn paste_next_stack(&mut self, tx: &mut Tx) {
         let Some(text) = crate::paste_stack::next(&self.local.paste_stack).map(str::to_owned)
         else {
-            self.notice = Some(Notice::info("Paste stack is empty"));
+            self.overlays.notice = Some(Notice::info("Paste stack is empty"));
             self.invalidate_snapshot();
             self.recompute(false);
             tx.focus("query", false);
@@ -119,7 +119,7 @@ impl AppState {
             }
             Err(err) => {
                 if !self.open_dependency_for_error("Clipboard", &err, tx) {
-                    self.notice = Some(Notice::error(format!("Could not copy: {err}")));
+                    self.overlays.notice = Some(Notice::error(format!("Could not copy: {err}")));
                 }
             }
         }
@@ -190,7 +190,8 @@ impl AppState {
             }
             Err(err) => {
                 if !self.open_dependency_for_error("Clipboard", &err, tx) {
-                    self.notice = Some(Notice::error(format!("Could not copy files: {err}")));
+                    self.overlays.notice =
+                        Some(Notice::error(format!("Could not copy files: {err}")));
                 }
             }
         }
@@ -218,7 +219,8 @@ impl AppState {
             }
             Err(err) => {
                 if !self.open_dependency_for_error("Clipboard", &err, tx) {
-                    self.notice = Some(Notice::error(format!("Could not copy files: {err}")));
+                    self.overlays.notice =
+                        Some(Notice::error(format!("Could not copy files: {err}")));
                 }
             }
         }
@@ -245,7 +247,7 @@ impl AppState {
     /// Copy an image entry back to the clipboard, promote it and show the HUD.
     pub(super) fn copy_clipboard_image(&mut self, id: &str, tx: &mut Tx) -> bool {
         let Some(path) = self.clipboard_image_path(id) else {
-            self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+            self.overlays.notice = Some(Notice::error("Clipboard image file is unavailable"));
             return false;
         };
         match self.host.copy_image(&path) {
@@ -259,7 +261,8 @@ impl AppState {
             }
             Err(err) => {
                 if !self.open_dependency_for_error("Clipboard", &err, tx) {
-                    self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
+                    self.overlays.notice =
+                        Some(Notice::error(format!("Could not copy image: {err}")));
                 }
                 false
             }
@@ -270,7 +273,7 @@ impl AppState {
     /// window. A failed paste leaves the image copied and reports via HUD.
     pub(super) fn paste_clipboard_image(&mut self, id: &str, tx: &mut Tx) {
         let Some(path) = self.clipboard_image_path(id) else {
-            self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+            self.overlays.notice = Some(Notice::error("Clipboard image file is unavailable"));
             return;
         };
         match self.host.copy_image(&path) {
@@ -289,7 +292,8 @@ impl AppState {
             }
             Err(err) => {
                 if !self.open_dependency_for_error("Clipboard", &err, tx) {
-                    self.notice = Some(Notice::error(format!("Could not copy image: {err}")));
+                    self.overlays.notice =
+                        Some(Notice::error(format!("Could not copy image: {err}")));
                 }
             }
         }

@@ -46,11 +46,12 @@ fn emoji_picker_renders_grid_pinned_tiles_without_sidebar() {
     assert_eq!(first.id, "emoji:1f680");
 
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     assert!(rt.find("action-panel").is_none());
     assert_eq!(rt.state.search.scope, Scope::Emoji);
     assert!(
         !rt.state
+            .overlays
             .panel_actions
             .contains(&crate::model::PanelAction::ToggleHidden)
     );
@@ -196,12 +197,12 @@ fn emoji_scroll_metrics_reserve_issue_and_notice_banners() {
         s.set_query_text("rocket");
         s.list_scroll_measured = false;
         s.startup_warning = None;
-        s.notice = None;
+        s.overlays.notice = None;
     });
     let base_viewport = view::list_scroll_metrics(&rt.state).1;
     rt.update(|s, _| {
         s.startup_warning = Some("Test warning".into());
-        s.notice = Some(crate::model::Notice::info("Test notice"));
+        s.overlays.notice = Some(crate::model::Notice::info("Test notice"));
     });
     let shrunk_viewport = view::list_scroll_metrics(&rt.state).1;
     assert_eq!(
@@ -473,6 +474,7 @@ fn ctrl_shift_v_pastes_into_empty_folder_and_rejects_folder_into_itself() {
     );
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text.contains("into itself"))
@@ -500,7 +502,7 @@ fn ctrl_comma_keeps_the_focused_settings_control_open() {
     );
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert!(rt.state.settings_ui.window_open);
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.presented_focus_key(), Some("eval-save"));
     send(&mut rt, key(Key::Escape));
     assert!(!rt.state.settings_ui.window_open);

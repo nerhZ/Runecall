@@ -111,10 +111,10 @@ pub(super) fn footer_actions_button(
 ) -> El {
     footer_actions_button_with_handler(
         trigger,
-        s.panel_actions.len(),
+        s.overlays.panel_actions.len(),
         glow,
         |s: &mut AppState, tx: &mut Tx| {
-            if s.panel_open {
+            if s.overlays.panel_open {
                 s.close_panel(tx);
             } else {
                 let _ = s.open_panel(tx);
@@ -235,7 +235,7 @@ fn action_panel(s: &AppState) -> El {
         .selected_row()
         .map(|r| r.title.clone())
         .unwrap_or_default();
-    let mut filter = text_input(&s.panel_filter, theme::style(11.5, 460.0))
+    let mut filter = text_input(&s.overlays.panel_filter, theme::style(11.5, 460.0))
         .key("panel-filter")
         .label("Filter actions")
         .single_line()
@@ -244,11 +244,11 @@ fn action_panel(s: &AppState) -> El {
         .color(theme::ink())
         .placeholder("Filter actions...", theme::faint())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.panel_filter)
+        .on_edit(|s: &mut AppState| &mut s.overlays.panel_filter)
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.on_panel_filter_changed(tx))
         .on_input_key(on_panel_filter_key);
-    if s.panel_selected < s.panel_actions.len() {
-        filter = filter.active_descendant(format!("panel-{}", s.panel_selected));
+    if s.overlays.panel_selected < s.overlays.panel_actions.len() {
+        filter = filter.active_descendant(format!("panel-{}", s.overlays.panel_selected));
     }
     let filter_control = row()
         .w_full()
@@ -303,7 +303,7 @@ fn action_panel(s: &AppState) -> El {
         .w_full()
         .pb(SCROLL_END_PAD)
         .gap(4.0);
-    if s.panel_actions.is_empty() {
+    if s.overlays.panel_actions.is_empty() {
         actions = actions.child(
             col().w_full().py(16.0).center().child(
                 text("No matching actions")
@@ -312,8 +312,8 @@ fn action_panel(s: &AppState) -> El {
             ),
         );
     }
-    for (index, action) in s.panel_actions.iter().copied().enumerate() {
-        let selected = index == s.panel_selected;
+    for (index, action) in s.overlays.panel_actions.iter().copied().enumerate() {
+        let selected = index == s.overlays.panel_selected;
         let destructive = action.destructive();
         let accent = if destructive {
             theme::rose()

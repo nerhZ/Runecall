@@ -95,7 +95,7 @@ pub(super) fn contextual_footer_shortcuts(s: &AppState) -> Vec<(&'static str, &'
         if out.len() >= 2 {
             break;
         }
-        if !s.panel_actions.contains(&action) {
+        if !s.overlays.panel_actions.contains(&action) {
             continue;
         }
         let Some(shortcut) = action.shortcut_label() else {
@@ -122,20 +122,21 @@ pub(super) fn contextual_footer_shortcuts(s: &AppState) -> Vec<(&'static str, &'
 }
 
 pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
-    if s.search.scope == Scope::Emoji && s.subview.is_none() && !s.panel_open {
+    if s.search.scope == Scope::Emoji && s.overlays.subview.is_none() && !s.overlays.panel_open {
         return emoji_footer(s);
     }
     let mut hints = row().key("footer-hints").gap(8.0).center_y();
     let mut right = row().key("footer-right").gap(8.0).center_y().shrink_by(0.0);
-    if s.panel_open {
+    if s.overlays.panel_open {
         hints = hints
             .child(footer_hint("Type", "Filter"))
             .child(footer_hint("↑↓", "Select"))
             .child(footer_hint("Enter", "Run"))
             .child(footer_hint("← / Esc", "Back"));
-    } else if s.subview.is_some() {
-        if s.subview == Some(SubView::ScriptOutput) {
+    } else if s.overlays.subview.is_some() {
+        if s.overlays.subview == Some(SubView::ScriptOutput) {
             let running = s
+                .overlays
                 .script_view
                 .as_ref()
                 .is_some_and(|view| view.status.is_running());
@@ -146,10 +147,10 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 ))
                 .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Select"))
                 .child(footer_hint("Enter", "Activate"));
-        } else if s.subview == Some(SubView::ScreenOcr) {
+        } else if s.overlays.subview == Some(SubView::ScreenOcr) {
             hints = hints.child(footer_hint("Esc", "Back"));
             if matches!(
-                s.screen_ocr,
+                s.overlays.screen_ocr,
                 Some(crate::screen_ocr::ScreenOcrOutcome::Text(_))
             ) {
                 if s.search.query.focused {
@@ -168,12 +169,12 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                     .child(footer_hint_choices(&["Tab", "Shift+Tab"], "Actions"))
                     .child(footer_hint("Enter", "Activate"));
             }
-        } else if s.subview == Some(SubView::ColorPalette) {
+        } else if s.overlays.subview == Some(SubView::ColorPalette) {
             hints = hints
                 .child(footer_hint("Esc", "Back"))
                 .child(footer_hint("↑↓←→", "Select"))
                 .child(footer_hint_choices(&["Enter", "Space"], "Copy hex"));
-        } else if s.subview == Some(SubView::Weather) {
+        } else if s.overlays.subview == Some(SubView::Weather) {
             let loading = s
                 .weather
                 .inflight
@@ -190,7 +191,7 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 hints = hints.child(footer_hint("Esc", "Back"));
             }
             right = right.child(weather_data_attribution());
-        } else if s.subview == Some(SubView::Plugin) {
+        } else if s.overlays.subview == Some(SubView::Plugin) {
             let plugin = s.plugins.view.as_ref();
             let top = plugin.and_then(|view| view.top());
             let is_grid = top.is_some_and(|entry| {
@@ -404,12 +405,12 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
             el().key(format!("footer-esc-{esc}"))
                 .child(footer_hint("Esc", esc)),
         );
-        if s.selected_row().is_some() && !s.panel_actions.is_empty() {
+        if s.selected_row().is_some() && !s.overlays.panel_actions.is_empty() {
             right = right.child(footer_actions_button(s, "→", glow));
         }
     }
 
-    let position = if s.search.results.is_empty() || s.subview.is_some() {
+    let position = if s.search.results.is_empty() || s.overlays.subview.is_some() {
         String::new()
     } else if s.files.browser.multi_selected.is_empty() {
         format!("{} / {}", s.search.selected + 1, s.search.results.len())

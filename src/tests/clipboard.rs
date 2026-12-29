@@ -77,17 +77,17 @@ fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
     );
     assert!(rt.state.visible);
     assert_eq!(
-        rt.state.notice.as_ref().map(|n| n.tone),
+        rt.state.overlays.notice.as_ref().map(|n| n.tone),
         Some(NoticeTone::Success)
     );
 
     // Clear asks first; Cancel keeps everything.
     rt.update(|s, tx| s.open_clear_modal(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert_eq!(rt.state.overlays.modal, Modal::ClearClipboard);
     assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(!rt.state.clipboard.store.is_empty());
 
     rt.update(|s, tx| s.open_clear_modal(tx));
@@ -95,9 +95,17 @@ fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
     assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.clipboard.store.len(), 0);
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(rt.state.visible);
-    assert!(rt.state.notice.as_ref().unwrap().text.contains("Cleared"));
+    assert!(
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("Cleared")
+    );
 }
 
 #[test]
@@ -873,7 +881,12 @@ fn clipboard_files_entries_paste_copy_filter_and_panel() {
         assert!(s.open_panel(tx));
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.panel_actions.contains(&PanelAction::CopyOnly));
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::CopyOnly)
+    );
     assert_eq!(rt.state.panel_label(PanelAction::CopyOnly), "Copy Files");
     rt.update(|s, tx| s.close_panel(tx));
     rt.frame(1.0 / 60.0);
@@ -935,6 +948,7 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
     );
     assert!(
         !rt.state
+            .overlays
             .panel_actions
             .contains(&crate::model::PanelAction::CopyOcrText),
         "Copy Text from Image should wait for extracted image text"
@@ -952,6 +966,7 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
     assert_eq!(entry.ocr_version, crate::model::OCR_PIPELINE_VERSION);
     assert!(
         rt.state
+            .overlays
             .panel_actions
             .contains(&crate::model::PanelAction::CopyOcrText)
     );
@@ -1060,12 +1075,14 @@ fn clipboard_image_copy_text_action_and_shortcut() {
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     let copy_image = rt
         .state
+        .overlays
         .panel_actions
         .iter()
         .position(|action| *action == crate::model::PanelAction::CopyImage)
         .expect("Copy Image action");
     let copy_text = rt
         .state
+        .overlays
         .panel_actions
         .iter()
         .position(|action| *action == crate::model::PanelAction::CopyOcrText)
@@ -1089,7 +1106,7 @@ fn clipboard_image_copy_text_action_and_shortcut() {
     assert!(host.pasted().is_empty());
     assert_eq!(host.huds().last().unwrap().0, "Copied image text");
     assert!(!rt.state.visible);
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
 
     // The shortcut works from query focus and from Action Panel focus.
     for panel_focused in [false, true] {
@@ -1148,11 +1165,12 @@ fn clipboard_image_copy_text_action_and_shortcut() {
         rt.frame(1.0 / 60.0);
         rt.update(|s, tx| {
             s.open_panel(tx);
-            s.panel_filter = rune::TextEdit::new(filter);
+            s.overlays.panel_filter = rune::TextEdit::new(filter);
             s.on_panel_filter_changed(tx);
         });
         assert!(
             rt.state
+                .overlays
                 .panel_actions
                 .contains(&crate::model::PanelAction::CopyOcrText),
             "filter {filter:?} should surface Copy Text from Image"
@@ -1180,6 +1198,7 @@ fn clipboard_image_copy_text_action_and_shortcut() {
         rt.frame(1.0 / 60.0);
         assert!(
             !rt.state
+                .overlays
                 .panel_actions
                 .contains(&crate::model::PanelAction::CopyOcrText)
         );
@@ -1249,28 +1268,35 @@ fn move_modal_validates_and_moves_folders_and_files() {
         s.refresh_overlays();
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.panel_actions.contains(&PanelAction::MoveFile));
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::MoveFile)
+    );
     assert_eq!(rt.state.panel_label(PanelAction::MoveFile), "Move Folder…");
     rt.update(|s, tx| {
         assert!(s.open_panel(tx));
     });
     rt.frame(1.0 / 60.0);
     paste(&mut rt, "move folder");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::MoveFile]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::MoveFile]);
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::MoveFile { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::MoveFile { .. }));
     assert!(rt.find("move-dialog").is_some());
     assert_eq!(rt.presented_focus_key(), Some("move-input"));
 
     // Missing destination stays inline.
     rt.update(|s, _| {
-        let focused = s.move_draft.focused;
-        s.move_draft = rune::TextEdit::new(dir.path().join("missing").display().to_string());
-        s.move_draft.focused = focused;
+        let focused = s.overlays.move_draft.focused;
+        s.overlays.move_draft =
+            rune::TextEdit::new(dir.path().join("missing").display().to_string());
+        s.overlays.move_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
     assert!(
         rt.state
+            .overlays
             .move_error
             .as_deref()
             .unwrap_or_default()
@@ -1279,13 +1305,14 @@ fn move_modal_validates_and_moves_folders_and_files() {
 
     // Moving a folder into itself is rejected.
     rt.update(|s, _| {
-        let focused = s.move_draft.focused;
-        s.move_draft = rune::TextEdit::new(crate::path_browse::dir_query(&folder));
-        s.move_draft.focused = focused;
+        let focused = s.overlays.move_draft.focused;
+        s.overlays.move_draft = rune::TextEdit::new(crate::path_browse::dir_query(&folder));
+        s.overlays.move_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
     assert!(
         rt.state
+            .overlays
             .move_error
             .as_deref()
             .unwrap_or_default()
@@ -1294,18 +1321,19 @@ fn move_modal_validates_and_moves_folders_and_files() {
 
     // Valid destination calls the host and closes the modal.
     rt.update(|s, _| {
-        let focused = s.move_draft.focused;
-        s.move_draft = rune::TextEdit::new(dest.display().to_string());
-        s.move_draft.focused = focused;
+        let focused = s.overlays.move_draft.focused;
+        s.overlays.move_draft = rune::TextEdit::new(dest.display().to_string());
+        s.overlays.move_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         host.moved_paths(),
         vec![(folder.clone(), dest.join("folder"))]
     );
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text.starts_with("Moved \"folder\""))
@@ -1338,22 +1366,23 @@ fn move_modal_validates_and_moves_folders_and_files() {
     rt.frame(1.0 / 60.0);
     paste(&mut rt, "move file");
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::MoveFile { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::MoveFile { .. }));
     rt.update(|s, _| {
-        let focused = s.move_draft.focused;
-        s.move_draft = rune::TextEdit::new(dest.display().to_string());
-        s.move_draft.focused = focused;
+        let focused = s.overlays.move_draft.focused;
+        s.overlays.move_draft = rune::TextEdit::new(dest.display().to_string());
+        s.overlays.move_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
     assert!(
         rt.state
+            .overlays
             .move_error
             .as_deref()
             .unwrap_or_default()
             .contains("already exists")
     );
     assert!(host.moved_paths().is_empty());
-    assert!(rt.state.modal != Modal::None);
+    assert!(rt.state.overlays.modal != Modal::None);
 }
 
 #[test]
@@ -1622,7 +1651,7 @@ fn workflow_fail_fast_and_continue_modes() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
-    let notice = rt.state.notice.as_ref().expect("failure notice");
+    let notice = rt.state.overlays.notice.as_ref().expect("failure notice");
     assert!(notice.text.contains("stopped at step 1"), "{}", notice.text);
     assert!(notice.text.contains("boom"), "{}", notice.text);
     assert!(rt.state.timers.data.timers.is_empty());
@@ -1631,7 +1660,7 @@ fn workflow_fail_fast_and_continue_modes() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
-    let notice = rt.state.notice.as_ref().expect("failure summary");
+    let notice = rt.state.overlays.notice.as_ref().expect("failure summary");
     assert!(
         notice.text.contains("finished with errors"),
         "{}",

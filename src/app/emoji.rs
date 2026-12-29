@@ -82,7 +82,10 @@ impl AppState {
         dropdown: crate::emoji::EmojiDropdown,
         tx: &mut Tx,
     ) {
-        if self.search.scope != Scope::Emoji || self.modal.is_open() || self.subview.is_some() {
+        if self.search.scope != Scope::Emoji
+            || self.overlays.modal.is_open()
+            || self.overlays.subview.is_some()
+        {
             return;
         }
         if dropdown == crate::emoji::EmojiDropdown::Tone
@@ -90,7 +93,7 @@ impl AppState {
         {
             return;
         }
-        if self.panel_open {
+        if self.overlays.panel_open {
             self.reset_panel_state();
         }
         self.search.emoji_menu = Some(dropdown);
@@ -101,7 +104,7 @@ impl AppState {
             },
             crate::emoji::EmojiDropdown::Tone => usize::from(self.local.emoji_skin_tone.min(5)),
         };
-        self.notice = None;
+        self.overlays.notice = None;
         tx.focus("query", false);
     }
 

@@ -137,7 +137,7 @@ impl AppState {
     pub fn toggle_clipboard(&mut self, tx: &mut Tx) {
         let next = !self.clipboard.paused;
         let save_error = self.apply_clipboard_pause(next);
-        self.notice = Some(match save_error {
+        self.overlays.notice = Some(match save_error {
             Some(err) => Notice::error(format!(
                 "Clipboard state changed, but saving config.toml failed: {err}"
             )),
@@ -148,7 +148,7 @@ impl AppState {
             }),
         });
         self.recompute(false);
-        if self.subview.is_none() {
+        if self.overlays.subview.is_none() {
             tx.focus("query", false);
         }
     }

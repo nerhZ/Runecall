@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn exit_plugin_view(&mut self, tx: &mut Tx) {
-        if self.plugins.view.is_none() && self.subview != Some(SubView::Plugin) {
+        if self.plugins.view.is_none() && self.overlays.subview != Some(SubView::Plugin) {
             return;
         }
         self.plugins.view = None;
@@ -10,7 +10,7 @@ impl AppState {
         self.search.query = TextEdit::new("");
         self.search.query.focused = true;
         self.invalidate_snapshot();
-        if self.subview == Some(SubView::Plugin) {
+        if self.overlays.subview == Some(SubView::Plugin) {
             self.close_subview(tx);
         } else {
             tx.focus("query", false);
@@ -439,7 +439,7 @@ impl AppState {
     }
 
     pub(crate) fn handle_plugin_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.subview != Some(SubView::Plugin) {
+        if self.overlays.subview != Some(SubView::Plugin) {
             return false;
         }
         let Some(view) = self.plugins.view.as_ref() else {

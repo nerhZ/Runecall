@@ -70,30 +70,30 @@ fn subview_and_same_scope_switch_reset_action_panel_filter() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "visual");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     paste(&mut rt, "path");
-    assert_eq!(rt.state.panel_filter.text, "path");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::CopyPath]);
+    assert_eq!(rt.state.overlays.panel_filter.text, "path");
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::CopyPath]);
 
     rt.update(|s, tx| s.open_settings_window(None, tx));
-    assert!(!rt.state.panel_open);
-    assert!(rt.state.panel_filter.text.is_empty());
-    assert_eq!(rt.state.panel_selected, 0);
+    assert!(!rt.state.overlays.panel_open);
+    assert!(rt.state.overlays.panel_filter.text.is_empty());
+    assert_eq!(rt.state.overlays.panel_selected, 0);
 
     rt.update(|s, tx| {
         s.close_subview(tx);
         s.open_panel(tx);
-        s.panel_filter = rune::TextEdit::new("path");
+        s.overlays.panel_filter = rune::TextEdit::new("path");
         s.on_panel_filter_changed(tx);
     });
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     let scope = rt.state.search.scope;
     rt.update(|s, tx| s.set_scope(scope, tx));
-    assert!(!rt.state.panel_open);
-    assert!(rt.state.panel_filter.text.is_empty());
-    assert_eq!(rt.state.panel_selected, 0);
+    assert!(!rt.state.overlays.panel_open);
+    assert!(rt.state.overlays.panel_filter.text.is_empty());
+    assert_eq!(rt.state.overlays.panel_selected, 0);
     assert!(
-        rt.state.panel_actions.len() > 1,
+        rt.state.overlays.panel_actions.len() > 1,
         "panel actions refresh after closing the filtered panel"
     );
 }
@@ -146,7 +146,7 @@ fn background_search_auto_close_restores_query_focus() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "visual");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     assert!(!rt.state.search.query.focused);
     let generation = rt.state.search_generation_for_test();
     rt.update(|s, tx| {
@@ -158,7 +158,7 @@ fn background_search_auto_close_restores_query_focus() {
         );
     });
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     assert!(rt.state.search.query.focused);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
@@ -168,12 +168,12 @@ fn clip_filter_closes_action_panel_and_restores_query_focus() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "cb ");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     assert!(!rt.state.search.query.focused);
     rt.update(|s, tx| s.set_clip_filter(crate::model::ClipFilter::Files, tx));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.panel_open);
-    assert!(rt.state.panel_filter.text.is_empty());
+    assert!(!rt.state.overlays.panel_open);
+    assert!(rt.state.overlays.panel_filter.text.is_empty());
     assert!(rt.state.search.query.focused);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }

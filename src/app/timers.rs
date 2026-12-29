@@ -32,7 +32,7 @@ impl AppState {
                 self.host.notify(&note.title, &note.body);
             }
             if self.visible {
-                self.notice = notifications
+                self.overlays.notice = notifications
                     .first()
                     .map(|n| Notice::success(format!("{}: {}", n.title, n.body)));
             }
@@ -45,7 +45,10 @@ impl AppState {
         }
         let reminder_preview_active = matches!(self.search.scope, Scope::All | Scope::System)
             && crate::timers::parse_reminder_query(&self.search.query.text, self.now).is_some();
-        if self.visible && (active_before || reminder_preview_active) && self.subview.is_none() {
+        if self.visible
+            && (active_before || reminder_preview_active)
+            && self.overlays.subview.is_none()
+        {
             let shows_timers = matches!(self.search.scope, Scope::All | Scope::System)
                 && (self.search.query.text.trim().is_empty()
                     || crate::timers::parse_query(&self.search.query.text).is_some()
@@ -89,7 +92,7 @@ impl AppState {
                         ));
                     }
                     Err(err) => {
-                        self.notice = Some(Notice::error(err));
+                        self.overlays.notice = Some(Notice::error(err));
                         changed = false;
                     }
                 }
@@ -112,7 +115,7 @@ impl AppState {
                         format!("{} - {}", entry.label, entry.display_title())
                     });
                 } else {
-                    self.notice = Some(Notice::error(format!(
+                    self.overlays.notice = Some(Notice::error(format!(
                         "Timers are limited to {} active timers",
                         crate::timers::MAX_TIMERS
                     )));
@@ -126,7 +129,7 @@ impl AppState {
                 if let Some(entry) = self.timers.data.start_pomodoro(focus_secs, break_secs, now) {
                     started = Some(format!("Pomodoro - {} focus", entry.display_title()));
                 } else {
-                    self.notice = Some(Notice::error(format!(
+                    self.overlays.notice = Some(Notice::error(format!(
                         "Timers are limited to {} active timers",
                         crate::timers::MAX_TIMERS
                     )));

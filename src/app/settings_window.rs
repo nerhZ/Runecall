@@ -218,12 +218,12 @@ impl AppState {
         tx: &mut Tx,
     ) {
         let existing = self.local.alias_for(&id).unwrap_or("").to_owned();
-        self.alias_draft = TextEdit::new(existing);
-        self.alias_draft.focused = true;
-        self.alias_opener_key = opener_key;
-        self.panel_open = false;
+        self.overlays.alias_draft = TextEdit::new(existing);
+        self.overlays.alias_draft.focused = true;
+        self.overlays.alias_opener_key = opener_key;
+        self.overlays.panel_open = false;
         self.settings_ui.modal_in_settings = self.in_settings_window(tx);
-        self.modal = Modal::SetAlias { id, label };
+        self.overlays.modal = Modal::SetAlias { id, label };
         self.set_notice_for_tx(None, tx);
         tx.focus_when_shown("alias-input", false);
     }
@@ -235,13 +235,13 @@ impl AppState {
         tx: &mut Tx,
     ) {
         let current = crate::model::view_keyword_for(scope, &self.local.view_keywords);
-        self.view_keyword_draft = TextEdit::new(current);
-        self.view_keyword_draft.focused = true;
-        self.view_keyword_error = None;
-        self.alias_opener_key = opener_key;
-        self.panel_open = false;
+        self.overlays.view_keyword_draft = TextEdit::new(current);
+        self.overlays.view_keyword_draft.focused = true;
+        self.overlays.view_keyword_error = None;
+        self.overlays.alias_opener_key = opener_key;
+        self.overlays.panel_open = false;
         self.settings_ui.modal_in_settings = self.in_settings_window(tx);
-        self.modal = Modal::SetViewKeyword { scope };
+        self.overlays.modal = Modal::SetViewKeyword { scope };
         self.set_notice_for_tx(None, tx);
         tx.focus_when_shown("view-keyword-input", false);
     }
@@ -283,7 +283,7 @@ impl AppState {
     /// Sidebar keyboard navigation: Up/Down move between sections, Right enters the active
     /// section body, and Left returns to the sidebar from the active section's first control.
     pub fn handle_settings_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !self.settings_ui.window_open || self.modal.is_open() {
+        if !self.settings_ui.window_open || self.overlays.modal.is_open() {
             return false;
         }
         if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
@@ -354,7 +354,7 @@ impl AppState {
         if self.handle_patch_notes_key(ev, tx) {
             return true;
         }
-        if self.modal.is_open() && self.modal_owned_by_settings() {
+        if self.overlays.modal.is_open() && self.modal_owned_by_settings() {
             if ev.key == Key::Escape {
                 self.cancel_modal(tx);
                 return true;
@@ -391,12 +391,12 @@ impl AppState {
         self.settings_ui.library.name = TextEdit::new("");
         self.settings_ui.library.target = TextEdit::new("");
         self.settings_ui.library.extra = TextEdit::new("");
-        self.backup_draft = TextEdit::new("");
-        self.backup_error = None;
+        self.overlays.backup_draft = TextEdit::new("");
+        self.overlays.backup_error = None;
         self.settings_ui.pending_focus = None;
         self.settings_ui.focus_request = None;
         if self.modal_owned_by_settings() {
-            self.modal = Modal::None;
+            self.overlays.modal = Modal::None;
         }
         self.settings_ui.modal_in_settings = false;
         self.settings_ui.notice = None;
@@ -407,7 +407,7 @@ impl AppState {
         if !self.visible {
             self.show(tx);
         }
-        self.notice = Some(Notice::error(format!(
+        self.overlays.notice = Some(Notice::error(format!(
             "Could not open Settings window: {reason}"
         )));
     }
@@ -548,7 +548,7 @@ impl AppState {
     pub(super) fn modal_owned_by_settings(&self) -> bool {
         self.settings_ui.modal_in_settings
             && matches!(
-                self.modal,
+                self.overlays.modal,
                 Modal::SetAlias { .. }
                     | Modal::SetViewKeyword { .. }
                     | Modal::Backup { .. }
@@ -561,15 +561,15 @@ impl AppState {
     /// Settings-owned modals and the onboarding walkthrough survive the launcher hiding so the
     /// next summon resumes them where they left off.
     pub(super) fn modal_preserved_across_hide(&self) -> bool {
-        self.modal_owned_by_settings() || matches!(self.modal, Modal::Onboarding)
+        self.modal_owned_by_settings() || matches!(self.overlays.modal, Modal::Onboarding)
     }
 
     pub(crate) fn render_settings_modal(&self) -> bool {
-        self.modal.is_open() && self.modal_owned_by_settings()
+        self.overlays.modal.is_open() && self.modal_owned_by_settings()
     }
 
     pub(crate) fn render_launcher_modal(&self) -> bool {
-        self.modal.is_open() && !self.modal_owned_by_settings()
+        self.overlays.modal.is_open() && !self.modal_owned_by_settings()
     }
 
     /// Route a shared action's notice to the active Settings or launcher window.
@@ -577,7 +577,7 @@ impl AppState {
         if self.in_settings_window(tx) {
             self.settings_ui.notice = notice;
         } else {
-            self.notice = notice;
+            self.overlays.notice = notice;
         }
     }
 
@@ -586,7 +586,7 @@ impl AppState {
         if self.settings_ui.window_open && !self.visible {
             self.settings_ui.notice = Some(notice);
         } else {
-            self.notice = Some(notice);
+            self.overlays.notice = Some(notice);
         }
     }
 
@@ -779,7 +779,7 @@ impl AppState {
     }
 
     pub(super) fn script_output_initial_focus_key(&self) -> Option<&'static str> {
-        let view = self.script_view.as_ref()?;
+        let view = self.overlays.script_view.as_ref()?;
         Some(if view.status.is_running() {
             "script-cancel"
         } else {
@@ -788,7 +788,7 @@ impl AppState {
     }
 
     pub(super) fn restore_hotkey_focus(&self, target: &HotkeyTarget, tx: &mut Tx) {
-        if self.settings_ui.window_open && self.modal == Modal::None {
+        if self.settings_ui.window_open && self.overlays.modal == Modal::None {
             tx.focus(hotkey_record_key(target), true);
         }
     }

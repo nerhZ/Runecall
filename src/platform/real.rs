@@ -2209,7 +2209,7 @@ impl UiHost for RealHost {
                 }
                 Err(err) if force => {
                     handle.update(move |s: &mut AppState, _tx: &mut Tx| {
-                        s.notice = Some(crate::model::Notice::error(format!(
+                        s.overlays.notice = Some(crate::model::Notice::error(format!(
                             "Could not refresh rates: {err}"
                         )));
                     });

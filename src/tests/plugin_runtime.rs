@@ -227,7 +227,7 @@ fn keyword_auto_entry_and_prompt_rows_record_canonical_usage_for_recents() {
         s.search.query = rune::TextEdit::new("ste ");
         s.on_query_changed(tx);
     });
-    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Plugin));
     rt.update(|s, tx| {
         s.exit_plugin_view(tx);
         s.recompute(true);
@@ -319,7 +319,7 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
     });
     rt.update(|s, tx| s.hide(tx));
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Plugin));
     assert_eq!(
         rt.state.plugins.view.as_ref().unwrap().form_edits["client_id"].text,
         "my-client-id"
@@ -327,7 +327,7 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
 
     rt.update(|s, tx| s.show(tx));
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, Some(SubView::Plugin));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::Plugin));
     assert!(!rt.state.search.query.focused);
     assert_eq!(
         rt.state.plugins.view.as_ref().unwrap().form_edits["client_id"].text,
@@ -335,7 +335,7 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
     );
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert!(rt.state.plugins.view.is_none());
 }
 

@@ -401,10 +401,10 @@ fn settings_hotkey_keyboard_and_modal_focus_return() {
     rt.update(|_, tx| tx.focus("settings-patch-notes", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
     assert_eq!(rt.presented_focus_key(), Some("patch-notes-dialog"));
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-patch-notes"));
 }
@@ -416,18 +416,18 @@ fn settings_clear_clipboard_modal_keeps_focus_in_settings() {
     rt.update(|_, tx| tx.focus("settings-clear-clipboard", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert_eq!(rt.state.overlays.modal, Modal::ClearClipboard);
     assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(rt.state.settings_ui.window_open);
     assert_eq!(rt.presented_focus_key(), Some("settings-clear-clipboard"));
 
     // Confirming clears history; the opener disappears, but focus stays inside Settings.
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert_eq!(rt.state.overlays.modal, Modal::ClearClipboard);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(rt.state.clipboard.store.is_empty());
     assert!(rt.state.settings_ui.window_open);
     let focus = rt.presented_focus_key();
@@ -527,7 +527,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Escape));
     assert!(!rt.state.settings_ui.window_open);
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert!(rt.state.visible);
 
     // Backspace on a non-text Settings control never leaks into the hidden launcher query.
@@ -552,7 +552,7 @@ fn settings_guide_alias_enter_opens_view_and_closes() {
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.state.search.scope, Scope::Clipboard);
     assert_eq!(rt.state.search.query.text, "");
     assert_eq!(rt.presented_focus_key(), Some("query"));
@@ -572,9 +572,9 @@ fn settings_aliases_and_diagnostics_are_keyboard_operable() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("alias-edit-0"));
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::SetAlias { .. }));
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.presented_focus_key(), Some("alias-edit-0"));
     rt.update(|_, tx| tx.focus("alias-remove-0", true));
     rt.frame(1.0 / 60.0);
@@ -612,11 +612,11 @@ fn clearing_one_alias_keeps_focus_on_a_remaining_alias_row() {
     rt.update(|_, tx| tx.focus("alias-edit-1", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::SetAlias { .. }));
     rt.update(|s, _| {
-        let focused = s.alias_draft.focused;
-        s.alias_draft = rune::TextEdit::new("");
-        s.alias_draft.focused = focused;
+        let focused = s.overlays.alias_draft.focused;
+        s.overlays.alias_draft = rune::TextEdit::new("");
+        s.overlays.alias_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
@@ -694,18 +694,18 @@ fn settings_hotkeys_section_aliases_and_app_aliases_link_work() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert!(matches!(
-        rt.state.modal,
+        rt.state.overlays.modal,
         Modal::SetViewKeyword {
             scope: Scope::System
         }
     ));
     rt.update(|s, _| {
-        let focused = s.view_keyword_draft.focused;
-        s.view_keyword_draft = rune::TextEdit::new("s");
-        s.view_keyword_draft.focused = focused;
+        let focused = s.overlays.view_keyword_draft.focused;
+        s.overlays.view_keyword_draft = rune::TextEdit::new("s");
+        s.overlays.view_keyword_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         rt.state
             .local
@@ -733,25 +733,26 @@ fn settings_hotkeys_section_aliases_and_app_aliases_link_work() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     rt.update(|s, _| {
-        let focused = s.view_keyword_draft.focused;
-        s.view_keyword_draft = rune::TextEdit::new("s");
-        s.view_keyword_draft.focused = focused;
+        let focused = s.overlays.view_keyword_draft.focused;
+        s.overlays.view_keyword_draft = rune::TextEdit::new("s");
+        s.overlays.view_keyword_draft.focused = focused;
     });
     send(&mut rt, key(Key::Enter));
     assert!(matches!(
-        rt.state.modal,
+        rt.state.overlays.modal,
         Modal::SetViewKeyword {
             scope: Scope::Commands
         }
     ));
     assert!(
         rt.state
+            .overlays
             .view_keyword_error
             .as_deref()
             .is_some_and(|error| error.contains("System & Controls"))
     );
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
 
     rt.update(|s, tx| s.open_guide(tx));
     rt.frame(1.0 / 60.0);
@@ -776,7 +777,7 @@ fn hidden_pinned_keyboard_unpins_and_keeps_focus_in_view() {
     let before = rt.state.managed_items().len();
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.managed_items().len(), before - 1);
-    assert_eq!(rt.state.subview, Some(SubView::HiddenPinned));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::HiddenPinned));
     let focus = rt.presented_focus_key();
     assert_eq!(
         focus,
@@ -784,7 +785,7 @@ fn hidden_pinned_keyboard_unpins_and_keeps_focus_in_view() {
         "removing the focused action falls back to Back inside Hidden & Pinned"
     );
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 
@@ -812,7 +813,7 @@ fn eval_history_keyboard_uses_and_removes_entries() {
     rt.update(|_, tx| tx.focus("eval-hist-use-0", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.state.search.query.text, "3*3");
     assert_eq!(rt.presented_focus_key(), Some("query"));
 
@@ -824,7 +825,7 @@ fn eval_history_keyboard_uses_and_removes_entries() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.eval.history.entries.len(), before - 1);
-    assert_eq!(rt.state.subview, Some(SubView::EvalHistory));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::EvalHistory));
     let focus = rt.presented_focus_key();
     assert_eq!(
         focus,
@@ -843,7 +844,7 @@ fn eval_history_keyboard_uses_and_removes_entries() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("eval-hist-0"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert!(!rt.state.visible);
     assert_eq!(host.copied().last().map(String::as_str), Some("4"));
     assert!(
@@ -867,12 +868,12 @@ fn script_output_keyboard_cancels_reruns_and_copies() {
     send(&mut rt, key(Key::Enter));
     paste(&mut rt, "world");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::ScriptOutput));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScriptOutput));
     assert_eq!(rt.presented_focus_key(), Some("script-cancel"));
 
     // Enter cancels the running script; finishing returns focus to Rerun.
     send(&mut rt, key(Key::Enter));
-    assert!(rt.state.script_view.as_ref().unwrap().cancelling);
+    assert!(rt.state.overlays.script_view.as_ref().unwrap().cancelling);
     assert_eq!(host.cancelled_scripts().len(), 1);
     let first_id = host.script_runs()[0].run_id;
     rt.update(|s, tx| {
@@ -922,10 +923,10 @@ fn script_output_keyboard_cancels_reruns_and_copies() {
         host.copied().last().map(String::as_str),
         Some("hello world\n")
     );
-    assert_eq!(rt.state.subview, Some(SubView::ScriptOutput));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScriptOutput));
     assert_eq!(rt.presented_focus_key(), Some("script-copy-output"));
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 
@@ -936,7 +937,7 @@ fn screen_ocr_buttons_are_keyboard_reachable() {
         s.finish_screen_ocr(0, Ok(Some("Captured text".into())), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
     assert_eq!(rt.presented_focus_key(), Some("query"));
     assert!(rt.state.search.query.focused);
 
@@ -951,13 +952,13 @@ fn screen_ocr_buttons_are_keyboard_reachable() {
         host.copied().last().map(String::as_str),
         Some("Captured text")
     );
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
     assert_eq!(rt.presented_focus_key(), Some("screen-ocr-copy"));
 
     // Ctrl+Enter works while focus is on a button too.
     send(&mut rt, with_mods(Key::Enter, ctrl()));
     assert_eq!(host.copied().len(), 2);
-    assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScreenOcr));
     send(&mut rt, shift_tab());
     assert_eq!(rt.presented_focus_key(), Some("screen-ocr-back"));
     send(&mut rt, key(Key::Tab));
@@ -1029,7 +1030,7 @@ fn subview_content_arrows_stay_out_of_headers() {
     send(&mut rt, key(Key::Enter));
     paste(&mut rt, "world");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.subview, Some(SubView::ScriptOutput));
+    assert_eq!(rt.state.overlays.subview, Some(SubView::ScriptOutput));
     assert_eq!(rt.presented_focus_key(), Some("script-cancel"));
     for _ in 0..4 {
         send(&mut rt, key(Key::Up));
@@ -1045,12 +1046,12 @@ fn modal_outside_click_and_os_close_reset_state() {
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert!(rt.find("clear-dialog").is_some());
-    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert_eq!(rt.state.overlays.modal, Modal::ClearClipboard);
     // A point inside the card but outside the centred dialogue dismisses it.
     rt.pointer_down(80.0, 90.0);
     rt.pointer_up(80.0, 90.0);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(rt.state.visible);
     assert_eq!(rt.state.clipboard.store.len(), 7);
 
@@ -1061,7 +1062,7 @@ fn modal_outside_click_and_os_close_reset_state() {
     });
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.visible);
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     assert!(
         host.memory_trim_requests() > 0,
         "OS-initiated close schedules hidden memory cleanup"
@@ -1188,7 +1189,7 @@ fn tray_controls_still_work_hidden() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
     assert_eq!(rt.state.search.scope, Scope::Clipboard);
-    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert_eq!(rt.state.overlays.modal, Modal::ClearClipboard);
     assert!(rt.find("clear-dialog").is_some());
     assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
 }
@@ -1210,17 +1211,20 @@ fn modal_keyboard_controls_confirm_navigate_and_cancel() {
     };
 
     open_recycle(&mut rt);
-    assert!(matches!(rt.state.modal, Modal::ConfirmRecycle { .. }));
+    assert!(matches!(
+        rt.state.overlays.modal,
+        Modal::ConfirmRecycle { .. }
+    ));
     assert_eq!(rt.presented_focus_key(), Some("modal-recycle"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(host.recycled_paths(), vec![file.clone()]);
 
     open_recycle(&mut rt);
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(host.recycled_paths(), vec![file.clone()]);
 
     open_recycle(&mut rt);
@@ -1230,22 +1234,22 @@ fn modal_keyboard_controls_confirm_navigate_and_cancel() {
     assert_eq!(rt.presented_focus_key(), Some("modal-recycle"));
     send(&mut rt, key(Key::Left));
     send(&mut rt, key(Key::Text(" ".into())));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(host.recycled_paths(), vec![file]);
 
     open_recycle(&mut rt);
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
 
     // Destructive system confirmation also confirms with Enter.
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
-        s.modal = Modal::ConfirmSystem(crate::model::SystemAction::EmptyRecycleBin);
+        s.overlays.modal = Modal::ConfirmSystem(crate::model::SystemAction::EmptyRecycleBin);
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("modal-system-confirm"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         host.system_actions(),
         vec![crate::model::SystemAction::EmptyRecycleBin]
@@ -1261,20 +1265,23 @@ fn text_modals_support_keyboard_button_navigation() {
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "rename");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::RenameFile]);
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![PanelAction::RenameFile]
+    );
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.presented_focus_key(), Some("rename-input"));
     rt.update(|s, _| {
-        let focused = s.rename_draft.focused;
-        s.rename_draft = rune::TextEdit::new("renamed.txt");
-        s.rename_draft.focused = focused;
+        let focused = s.overlays.rename_draft.focused;
+        s.overlays.rename_draft = rune::TextEdit::new("renamed.txt");
+        s.overlays.rename_draft.focused = focused;
     });
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("modal-cancel"));
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("rename-save"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         host.renamed_paths(),
         vec![(file.clone(), dir.path().join("renamed.txt"))]
@@ -1285,14 +1292,14 @@ fn text_modals_support_keyboard_button_navigation() {
     paste(&mut rt, "code");
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "alias");
-    assert_eq!(rt.state.panel_actions, vec![PanelAction::SetAlias]);
+    assert_eq!(rt.state.overlays.panel_actions, vec![PanelAction::SetAlias]);
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("alias-input"));
     rt.update(|s, _| {
-        let focused = s.alias_draft.focused;
-        s.alias_draft = rune::TextEdit::new("vsc");
-        s.alias_draft.focused = focused;
+        let focused = s.overlays.alias_draft.focused;
+        s.overlays.alias_draft = rune::TextEdit::new("vsc");
+        s.overlays.alias_draft.focused = focused;
     });
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("alias-clear"));
@@ -1301,7 +1308,7 @@ fn text_modals_support_keyboard_button_navigation() {
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("alias-save"));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         rt.state.local.alias_for("app:visual-studio-code"),
         Some("vsc")

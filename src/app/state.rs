@@ -31,3 +31,5 @@ pub(crate) use files::{
 };
 mod search;
 pub(crate) use search::SearchState;
+mod overlays;
+pub(crate) use overlays::OverlayState;

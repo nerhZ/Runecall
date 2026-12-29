@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub(super) fn maybe_show_onboarding(&mut self, tx: &mut Tx) {
-        if matches!(self.modal, Modal::Onboarding) {
+        if matches!(self.overlays.modal, Modal::Onboarding) {
             self.resume_onboarding(tx);
         } else if self.onboarding.show && self.local.onboarding_complete != Some(true) {
             self.open_onboarding(tx);
@@ -12,8 +12,8 @@ impl AppState {
     pub(super) fn resume_onboarding(&mut self, tx: &mut Tx) {
         self.onboarding.direction = 0;
         self.reset_onboarding_motion();
-        self.panel_open = false;
-        self.notice = None;
+        self.overlays.panel_open = false;
+        self.overlays.notice = None;
         tx.focus_when_shown("onboarding-dialog", true);
     }
 
@@ -24,14 +24,14 @@ impl AppState {
     }
 
     pub fn open_onboarding(&mut self, tx: &mut Tx) {
-        self.modal = Modal::Onboarding;
+        self.overlays.modal = Modal::Onboarding;
         self.settings_ui.modal_in_settings = false;
         self.onboarding.slide = 0;
         self.onboarding.direction = 0;
         self.reset_onboarding_motion();
         self.onboarding.hotkey_ok = false;
-        self.panel_open = false;
-        self.notice = None;
+        self.overlays.panel_open = false;
+        self.overlays.notice = None;
         tx.focus_when_shown("onboarding-dialog", true);
     }
 
@@ -60,15 +60,15 @@ impl AppState {
 
     pub fn dismiss_onboarding(&mut self, tx: &mut Tx) {
         self.complete_onboarding();
-        self.modal = Modal::None;
+        self.overlays.modal = Modal::None;
         self.maybe_show_patch_notes(tx);
-        if !matches!(self.modal, Modal::PatchNotes) {
+        if !matches!(self.overlays.modal, Modal::PatchNotes) {
             tx.focus("query", false);
         }
     }
 
     pub(super) fn onboarding_go_to(&mut self, slide: usize) {
-        if !matches!(self.modal, Modal::Onboarding) {
+        if !matches!(self.overlays.modal, Modal::Onboarding) {
             return;
         }
         let slide = slide.min(crate::onboarding::SLIDE_COUNT - 1);
@@ -81,7 +81,7 @@ impl AppState {
     }
 
     pub fn onboarding_next(&mut self, tx: &mut Tx) {
-        if !matches!(self.modal, Modal::Onboarding) {
+        if !matches!(self.overlays.modal, Modal::Onboarding) {
             return;
         }
         if self.onboarding.slide + 1 >= crate::onboarding::SLIDE_COUNT {
@@ -103,7 +103,7 @@ impl AppState {
 
     /// Drive the walkthrough's subtle looping illustration cues while the modal is visible.
     pub fn poll_onboarding_animation(&mut self, now: f64, tx: &mut Tx) {
-        if !matches!(self.modal, Modal::Onboarding) || !self.visible {
+        if !matches!(self.overlays.modal, Modal::Onboarding) || !self.visible {
             return;
         }
         if self.settings.reduced_motion || self.freeze_clock {
@@ -124,7 +124,7 @@ impl AppState {
     /// Handle onboarding keys: Enter/Right advance, Left goes back, Esc skips via the modal unwind,
     /// and the configured main hotkey marks the live hotkey test as passed.
     pub(super) fn handle_onboarding_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if !matches!(self.modal, Modal::Onboarding) {
+        if !matches!(self.overlays.modal, Modal::Onboarding) {
             return false;
         }
         let plain = !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift;

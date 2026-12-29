@@ -65,7 +65,7 @@ impl AppState {
         }
         self.invalidate_snapshot();
         self.recompute(false);
-        if self.subview.is_none() && !self.in_settings_window(tx) {
+        if self.overlays.subview.is_none() && !self.in_settings_window(tx) {
             tx.focus("query", false);
         }
     }

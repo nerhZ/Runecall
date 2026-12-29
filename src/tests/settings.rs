@@ -48,7 +48,7 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
     }
     assert!(rt.state.settings_ui.window_open);
     assert!(rt.state.search.query.text.is_empty());
-    assert_eq!(rt.state.subview, None);
+    assert_eq!(rt.state.overlays.subview, None);
 
     // Closing Settings returns to the tray; the launcher can be summoned and searched normally.
     send(&mut rt, key(Key::Escape));
@@ -120,6 +120,7 @@ fn settings_window_open_failure_reports_on_launcher() {
     assert!(rt.state.visible);
     assert!(
         rt.state
+            .overlays
             .notice
             .as_ref()
             .is_some_and(|notice| notice.text.contains("no display"))
@@ -145,6 +146,7 @@ fn save_as_snippet_opens_library_settings_form() {
     rt.frame(1.0 / 60.0);
     let save_index = rt
         .state
+        .overlays
         .panel_actions
         .iter()
         .position(|action| *action == PanelAction::SaveAsSnippet)
@@ -190,6 +192,7 @@ fn save_as_snippet_focuses_settings_when_commands_already_open() {
     rt.frame(1.0 / 60.0);
     let save_index = rt
         .state
+        .overlays
         .panel_actions
         .iter()
         .position(|action| *action == PanelAction::SaveAsSnippet)
@@ -224,30 +227,30 @@ fn launcher_modal_and_save_draft_do_not_leak_into_open_settings() {
         );
     });
     settle(&mut rt);
-    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::SetAlias { .. }));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert!(
-        matches!(rt.state.modal, Modal::SetAlias { .. }),
+        matches!(rt.state.overlays.modal, Modal::SetAlias { .. }),
         "Settings-owned modal survives the launcher overlay"
     );
     rt.update(|s, _| {
-        s.modal = Modal::KillProcess {
+        s.overlays.modal = Modal::KillProcess {
             pid: 1,
             name: "launcher process".into(),
         };
-        s.save_draft = rune::TextEdit::new("C:/tmp/image.png");
-        s.save_error = Some("launcher save error".into());
+        s.overlays.save_draft = rune::TextEdit::new("C:/tmp/image.png");
+        s.overlays.save_error = Some("launcher save error".into());
     });
     rt.update(|s, tx| s.hide(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.modal,
+        rt.state.overlays.modal,
         Modal::None,
         "launcher-owned modal is cleared instead of rendering in Settings"
     );
-    assert!(rt.state.save_draft.text.is_empty());
-    assert!(rt.state.save_error.is_none());
+    assert!(rt.state.overlays.save_draft.text.is_empty());
+    assert!(rt.state.overlays.save_error.is_none());
     assert!(rt.state.settings_ui.window_open);
 }
 
@@ -594,10 +597,10 @@ fn settings_applications_alias_hotkey_and_launch_work() {
     rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0.0, 220.0));
     rt.frame(1.0 / 60.0);
     tap_key(&mut rt, &alias_key);
-    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::SetAlias { .. }));
     paste(&mut rt, "vsc");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         rt.state.local.alias_for("app:visual-studio-code"),
         Some("vsc")
@@ -610,9 +613,9 @@ fn settings_applications_alias_hotkey_and_launch_work() {
 
     // Cancelling the alias modal returns focus to the Applications alias button.
     tap_key(&mut rt, &alias_key);
-    assert!(matches!(rt.state.modal, Modal::SetAlias { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::SetAlias { .. }));
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         rt.state.local.alias_for("app:visual-studio-code"),
         Some("vsc")
@@ -815,7 +818,7 @@ fn launcher_hide_preserves_open_settings_drafts_and_modals() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.settings_ui.library.name.text, "My command");
     assert!(
-        matches!(rt.state.modal, Modal::SetAlias { .. }),
+        matches!(rt.state.overlays.modal, Modal::SetAlias { .. }),
         "settings modal survives summoning the launcher"
     );
     assert_eq!(
@@ -840,7 +843,7 @@ fn launcher_hide_preserves_open_settings_drafts_and_modals() {
     assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.settings_ui.library.mode == crate::app::LibAddMode::None);
     assert!(rt.state.hotkeys.recording.is_none());
-    assert!(rt.state.modal == Modal::None);
+    assert!(rt.state.overlays.modal == Modal::None);
 }
 
 #[test]
@@ -854,12 +857,16 @@ fn launcher_notice_does_not_leak_into_open_settings() {
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.notice.is_none(),
+        rt.state.overlays.notice.is_none(),
         "preserved Settings notice is not shown in the launcher"
     );
-    rt.update(|s, _| s.notice = Some(crate::model::Notice::info("Launcher copied")));
+    rt.update(|s, _| s.overlays.notice = Some(crate::model::Notice::info("Launcher copied")));
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Launcher copied")
     );
     assert_eq!(
@@ -875,13 +882,17 @@ fn launcher_notice_does_not_leak_into_open_settings() {
         s.settings_ui.notice = Some(crate::model::Notice::error("Settings write failed"));
     });
     assert_eq!(
-        rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .map(|notice| notice.text.as_str()),
         Some("Launcher copied"),
         "Settings notice does not overwrite the launcher notice"
     );
     rt.update(|s, tx| s.hide(tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.notice.is_none());
+    assert!(rt.state.overlays.notice.is_none());
     assert_eq!(
         rt.state
             .settings_ui
@@ -1079,17 +1090,17 @@ fn settings_clear_clipboard_modal_survives_launcher_overlay() {
         s.open_clear_modal(tx);
     });
     settle(&mut rt);
-    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert_eq!(rt.state.overlays.modal, Modal::ClearClipboard);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.modal,
+        rt.state.overlays.modal,
         Modal::ClearClipboard,
         "Settings-owned clear modal survives the launcher overlay"
     );
     rt.update(|s, tx| s.hide(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::ClearClipboard);
+    assert_eq!(rt.state.overlays.modal, Modal::ClearClipboard);
 }
 
 #[test]
@@ -1100,7 +1111,7 @@ fn alt_s_is_not_a_settings_shortcut_and_ctrl_comma_still_works() {
     send(&mut rt, with_mods(Key::Command('s'), Mods::ALT));
     assert!(!rt.state.settings_ui.window_open);
 
-    rt.update(|s, _| s.subview = Some(SubView::HiddenPinned));
+    rt.update(|s, _| s.overlays.subview = Some(SubView::HiddenPinned));
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
     assert!(!rt.state.settings_ui.window_open);
     // Ctrl+, still opens Settings while a subview is active.
@@ -1109,25 +1120,25 @@ fn alt_s_is_not_a_settings_shortcut_and_ctrl_comma_still_works() {
 
     rt.update(|s, tx| {
         s.close_settings_window(tx);
-        s.subview = None;
+        s.overlays.subview = None;
         s.show(tx);
         let _ = s.open_panel(tx);
     });
-    assert!(rt.state.panel_open);
+    assert!(rt.state.overlays.panel_open);
     send(&mut rt, with_mods(Key::Text("s".into()), Mods::ALT));
     assert!(!rt.state.settings_ui.window_open);
     send(&mut rt, with_mods(Key::Command(','), ctrl()));
     assert!(rt.state.settings_ui.window_open);
     // Opening Settings from the panel closes the panel and hides the launcher.
-    assert!(!rt.state.panel_open);
+    assert!(!rt.state.overlays.panel_open);
     assert!(!rt.state.visible);
 
     rt.update(|s, tx| {
         s.close_settings_window(tx);
         s.show(tx);
-        s.panel_open = false;
-        s.subview = None;
-        s.modal = Modal::None;
+        s.overlays.panel_open = false;
+        s.overlays.subview = None;
+        s.overlays.modal = Modal::None;
     });
     rt.update(|s, tx| {
         let handled =

@@ -1054,7 +1054,7 @@ impl AppState {
             self.host.plugin_request(PluginHostRequest::StopPlugin {
                 plugin_id: plugin_id.to_owned(),
             });
-            if self.subview == Some(SubView::Plugin)
+            if self.overlays.subview == Some(SubView::Plugin)
                 && self
                     .plugins
                     .view
@@ -1116,7 +1116,7 @@ impl AppState {
                 if self.plugins.settings.hovered_expand.as_deref() == Some(plugin_id) {
                     self.plugins.settings.hovered_expand = None;
                 }
-                if self.subview == Some(SubView::Plugin)
+                if self.overlays.subview == Some(SubView::Plugin)
                     && self
                         .plugins
                         .view
@@ -1446,7 +1446,8 @@ impl AppState {
     pub fn set_plugin_oauth_in_flight(&mut self, active: bool, tx: &mut Tx) {
         let was_active = self.plugins.oauth_in_flight;
         self.plugins.oauth_in_flight = active;
-        if was_active && !active && self.subview == Some(SubView::Plugin) && !self.visible {
+        if was_active && !active && self.overlays.subview == Some(SubView::Plugin) && !self.visible
+        {
             self.show(tx);
         }
     }

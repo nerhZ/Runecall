@@ -101,7 +101,7 @@ pub(super) fn plugin_demo_state(
     plugin.apply_frame(frame);
     plugin.loading = false;
     state.plugins.view = Some(plugin);
-    state.subview = Some(SubView::Plugin);
+    state.overlays.subview = Some(SubView::Plugin);
     state.search.query = rune::TextEdit::new("");
     state.search.query.focused = true;
     state.sync_plugin_form_edits();

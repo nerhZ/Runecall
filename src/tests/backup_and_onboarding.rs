@@ -125,15 +125,17 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
 
     rt.update(|s, tx| s.open_backup_modal(BackupMode::Export, tx));
     assert!(matches!(
-        rt.state.modal,
+        rt.state.overlays.modal,
         Modal::Backup {
             mode: BackupMode::Export
         }
     ));
-    assert!(rt.state.backup_draft.text.ends_with(".json"));
-    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    assert!(rt.state.overlays.backup_draft.text.ends_with(".json"));
+    rt.update(|s, _| {
+        s.overlays.backup_draft = rune::TextEdit::new(backup_path.display().to_string())
+    });
     rt.update(|s, tx| s.confirm_backup(tx));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(backup_path.is_file());
     assert!(
         rt.state
@@ -152,16 +154,19 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
 
     // Exporting over an existing file is rejected inline.
     rt.update(|s, tx| s.open_backup_modal(BackupMode::Export, tx));
-    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, _| {
+        s.overlays.backup_draft = rune::TextEdit::new(backup_path.display().to_string())
+    });
     rt.update(|s, tx| s.confirm_backup(tx));
     assert!(
         rt.state
+            .overlays
             .backup_error
             .as_deref()
             .unwrap()
             .contains("already exists")
     );
-    assert!(matches!(rt.state.modal, Modal::Backup { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::Backup { .. }));
     rt.update(|s, tx| s.cancel_modal(tx));
 
     // Mutate everything, then import the backup and confirm.
@@ -174,15 +179,20 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
         s.catalog.data.issues = vec!["old issue".into()];
     });
     rt.update(|s, tx| s.open_backup_modal(BackupMode::Import, tx));
-    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, _| {
+        s.overlays.backup_draft = rune::TextEdit::new(backup_path.display().to_string())
+    });
     rt.update(|s, tx| s.confirm_backup(tx));
-    assert!(matches!(rt.state.modal, Modal::ConfirmImportBackup { .. }));
+    assert!(matches!(
+        rt.state.overlays.modal,
+        Modal::ConfirmImportBackup { .. }
+    ));
     assert!(
         rt.state.catalog.data.commands.is_empty(),
         "not applied before confirm"
     );
     rt.update(|s, tx| s.confirm_import_backup(tx));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.state.settings.evaluation.rem_base_px, 20.0);
     assert!(rt.state.settings.reduced_motion);
     assert_eq!(rt.state.catalog.data.commands.len(), 1);
@@ -224,11 +234,12 @@ fn backup_export_and_import_roundtrip_settings_commands_and_aliases() {
     let bad = dir.path().join("bad.json");
     std::fs::write(&bad, "not json").unwrap();
     rt.update(|s, tx| s.open_backup_modal(BackupMode::Import, tx));
-    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(bad.display().to_string()));
+    rt.update(|s, _| s.overlays.backup_draft = rune::TextEdit::new(bad.display().to_string()));
     rt.update(|s, tx| s.confirm_backup(tx));
-    assert!(matches!(rt.state.modal, Modal::Backup { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::Backup { .. }));
     assert!(
         rt.state
+            .overlays
             .backup_error
             .as_deref()
             .unwrap()
@@ -257,11 +268,14 @@ fn backup_export_validates_commands_and_import_rolls_back_config_failure() {
 
     // Export refuses to create a bundle that import would reject.
     rt.update(|s, tx| s.open_backup_modal(BackupMode::Export, tx));
-    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, _| {
+        s.overlays.backup_draft = rune::TextEdit::new(backup_path.display().to_string())
+    });
     rt.update(|s, tx| s.confirm_backup(tx));
-    assert!(matches!(rt.state.modal, Modal::Backup { .. }));
+    assert!(matches!(rt.state.overlays.modal, Modal::Backup { .. }));
     assert!(
         rt.state
+            .overlays
             .backup_error
             .as_deref()
             .unwrap()
@@ -291,11 +305,16 @@ fn backup_export_validates_commands_and_import_rolls_back_config_failure() {
     std::fs::create_dir_all(&blocked_commands).unwrap();
     rt.update(|s, _| s.paths.commands = Some(blocked_commands));
     rt.update(|s, tx| s.open_backup_modal(BackupMode::Import, tx));
-    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, _| {
+        s.overlays.backup_draft = rune::TextEdit::new(backup_path.display().to_string())
+    });
     rt.update(|s, tx| s.confirm_backup(tx));
-    assert!(matches!(rt.state.modal, Modal::ConfirmImportBackup { .. }));
+    assert!(matches!(
+        rt.state.overlays.modal,
+        Modal::ConfirmImportBackup { .. }
+    ));
     rt.update(|s, tx| s.confirm_import_backup(tx));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert!(
         rt.state
             .settings_ui
@@ -361,7 +380,15 @@ fn reminders_refresh_preview_and_reschedule_stale_implicit_specs() {
             .iter()
             .all(|r| r.label != "past")
     );
-    assert!(rt.state.notice.as_ref().unwrap().text.contains("past"));
+    assert!(
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .unwrap()
+            .text
+            .contains("past")
+    );
 
     // An open `remind` compose row refreshes its due time as the clock advances.
     rt.update(|s, tx| {
@@ -435,7 +462,9 @@ fn backup_import_refreshes_changed_live_eval_cards() {
         ));
     });
     rt.update(|s, tx| s.open_backup_modal(BackupMode::Import, tx));
-    rt.update(|s, _| s.backup_draft = rune::TextEdit::new(backup_path.display().to_string()));
+    rt.update(|s, _| {
+        s.overlays.backup_draft = rune::TextEdit::new(backup_path.display().to_string())
+    });
     rt.update(|s, tx| s.confirm_backup(tx));
     rt.update(|s, tx| s.confirm_import_backup(tx));
     assert_eq!(rt.state.settings.evaluation.default_location, "NewPlace");
@@ -519,7 +548,7 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     rt.update(|s, tx| s.toggle_acrylic_material(tx));
     assert!(rt.state.settings.acrylic_material);
     assert!(!theme::acrylic_enabled());
-    assert!(rt.state.notice.is_none());
+    assert!(rt.state.overlays.notice.is_none());
 
     // Back on a dark theme the toggle updates the setting again.
     rt.update(|s, tx| s.set_theme_preset("ocean", tx));
@@ -527,7 +556,7 @@ fn appearance_tab_updates_theme_and_persists_settings() {
     assert!(!rt.state.settings.acrylic_material);
     assert!(!theme::acrylic_enabled());
     rt.update(|s, tx| s.set_theme_preset("paper", tx));
-    assert!(rt.state.notice.is_none());
+    assert!(rt.state.overlays.notice.is_none());
 
     let saved = std::fs::read_to_string(&settings_path).unwrap();
     assert!(saved.contains("theme = \"paper\""), "{saved}");
@@ -869,7 +898,7 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 0);
     assert!(rt.find("onboarding-dialog").is_some());
     assert!(rt.find("modal-onboarding").is_none());
@@ -885,7 +914,7 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     // The registered main hotkey keeps the walkthrough open and marks the test passed.
     rt.update(|s, tx| s.toggle(tx));
     assert!(rt.state.visible);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert!(rt.state.onboarding.hotkey_ok);
     rt.frame(1.0 / 60.0);
 
@@ -930,13 +959,13 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     rt.update(|_, tx| tx.focus("onboarding-dialog", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 7);
     assert_eq!(rt.state.local.onboarding_complete, Some(false));
 
     // Enter on the dialog advances; on the last slide it finishes and persists completion.
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
     assert_eq!(
         crate::prefs::load_file(&state_path)
@@ -952,10 +981,10 @@ fn onboarding_walkthrough_navigates_and_finishes() {
         s.open_onboarding(tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 0);
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
     assert_eq!(
         crate::prefs::load_file(&state_path)
@@ -967,7 +996,7 @@ fn onboarding_walkthrough_navigates_and_finishes() {
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
 }
 
 #[test]
@@ -1016,12 +1045,12 @@ fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
     rt.frame(0.0);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert!(rt.find("onboarding-dialog").is_some());
     for _ in 0..crate::onboarding::SLIDE_COUNT {
         send(&mut rt, key(Key::Enter));
     }
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
 }
 
@@ -1036,16 +1065,16 @@ fn onboarding_dismiss_opens_pending_patch_notes_immediately() {
         s.show(tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
 
     rt.update(|s, tx| s.dismiss_onboarding(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
 
     rt.update(|s, tx| s.cancel_modal(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         rt.state.local.patch_notes_seen_version,
         crate::model::APP_VERSION
@@ -1059,16 +1088,16 @@ fn onboarding_dismiss_opens_pending_patch_notes_immediately() {
         s.open_onboarding(tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
 
     rt.update(|s, tx| s.cancel_modal(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
-    assert_eq!(rt.state.modal, Modal::PatchNotes);
+    assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
 
     rt.update(|s, tx| s.cancel_modal(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(
         rt.state.local.patch_notes_seen_version,
         crate::model::APP_VERSION
@@ -1089,19 +1118,19 @@ fn onboarding_can_be_replayed_from_guide() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 0);
     assert!(rt.find("onboarding-dialog").is_some());
 
     // The hotkey test works during a replay even though onboarding was already completed.
     rt.update(|s, tx| s.toggle(tx));
     assert!(rt.state.visible);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert!(rt.state.onboarding.hotkey_ok);
     rt.frame(1.0 / 60.0);
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
 }
 
@@ -1165,7 +1194,7 @@ fn onboarding_resumes_same_slide_after_hide_or_focus_loss() {
     rt.update(|s, tx| s.hide(tx));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     send(&mut rt, key(Key::Right));
     send(&mut rt, key(Key::Right));
     assert_eq!(rt.state.onboarding.slide, 2);
@@ -1177,28 +1206,28 @@ fn onboarding_resumes_same_slide_after_hide_or_focus_loss() {
         s.on_window_focus(false, tx);
     });
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 2);
     assert_eq!(rt.state.local.onboarding_complete, Some(false));
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 2);
     assert!(rt.state.onboarding.hotkey_ok);
     assert!(rt.find("onboarding-dialog").is_some());
 
     // Closing the native window follows the same resume path.
     rt.update(|s, _| s.handle_window_closed());
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 2);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 2);
 
     // Only an explicit dismissal completes and persists the tour.
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
     assert_eq!(
         crate::prefs::load_file(&state_path)
@@ -1219,7 +1248,7 @@ fn onboarding_replay_resumes_after_hide_until_dismissed() {
     rt.frame(1.0 / 60.0);
     tap_key(&mut rt, "guide-replay-onboarding");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     send(&mut rt, key(Key::Right));
     send(&mut rt, key(Key::Right));
     send(&mut rt, key(Key::Right));
@@ -1227,15 +1256,15 @@ fn onboarding_replay_resumes_after_hide_until_dismissed() {
 
     rt.update(|s, tx| s.hide(tx));
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 3);
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.modal, Modal::Onboarding);
+    assert_eq!(rt.state.overlays.modal, Modal::Onboarding);
     assert_eq!(rt.state.onboarding.slide, 3);
     assert!(rt.find("onboarding-dialog").is_some());
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.modal, Modal::None);
+    assert_eq!(rt.state.overlays.modal, Modal::None);
     assert_eq!(rt.state.local.onboarding_complete, Some(true));
 }

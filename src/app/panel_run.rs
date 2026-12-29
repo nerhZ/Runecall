@@ -10,7 +10,7 @@ impl AppState {
         self.reset_panel_for_action(tx);
         match action {
             PanelAction::Primary => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if self.handle_incomplete_invocation_submit(tx) {
                     return;
                 }
@@ -26,7 +26,7 @@ impl AppState {
                 }
                 self.clipboard.store.set_pinned(&self.local.pinned);
                 self.persist_local();
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.invalidate_snapshot();
                 self.reset_list_scroll();
                 self.recompute(false);
@@ -36,7 +36,7 @@ impl AppState {
                     self.search.pending_selection = Some(id);
                 }
                 tx.focus("query", false);
-                self.notice = Some(Notice::info(if pinned {
+                self.overlays.notice = Some(Notice::info(if pinned {
                     "Pinned to the top"
                 } else {
                     "Unpinned"
@@ -52,13 +52,13 @@ impl AppState {
                 }
                 self.clipboard.store.set_pinned(&self.local.pinned);
                 self.persist_local();
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.reset_list_scroll();
                 self.invalidate_snapshot();
                 if hidden {
                     self.recompute(true);
                     tx.scroll_to_instant("results-scroll", 0.0, 0.0);
-                    self.notice = Some(Notice::info(
+                    self.overlays.notice = Some(Notice::info(
                         "Hidden from results - manage in Settings & Diagnostics",
                     ));
                 } else {
@@ -68,7 +68,7 @@ impl AppState {
                     } else {
                         self.search.pending_selection = Some(id);
                     }
-                    self.notice = Some(Notice::info("Visible in results again"));
+                    self.overlays.notice = Some(Notice::info("Visible in results again"));
                 }
                 tx.focus("query", false);
             }
@@ -79,8 +79,8 @@ impl AppState {
                     self.evict_clip_icon(clip_id);
                     self.reset_list_scroll();
                     self.host.clipboard_command(ClipboardCommand::Persist);
-                    self.panel_open = false;
-                    self.notice = Some(Notice::success("Removed clipboard entry"));
+                    self.overlays.panel_open = false;
+                    self.overlays.notice = Some(Notice::success("Removed clipboard entry"));
                     self.invalidate_snapshot();
                     self.recompute(false);
                     tx.focus("query", false);
@@ -91,9 +91,9 @@ impl AppState {
                     return;
                 };
                 let name = row.app.clone().unwrap_or_else(|| title.clone());
-                self.panel_open = false;
-                self.modal = Modal::KillProcess { pid: *pid, name };
-                self.notice = None;
+                self.overlays.panel_open = false;
+                self.overlays.modal = Modal::KillProcess { pid: *pid, name };
+                self.overlays.notice = None;
                 tx.focus_when_shown("modal-kill", true);
             }
             PanelAction::Uninstall => {
@@ -106,15 +106,15 @@ impl AppState {
                 {
                     return;
                 }
-                self.modal = Modal::ConfirmUninstall {
+                self.overlays.modal = Modal::ConfirmUninstall {
                     name: row.title.clone(),
                     target: target.clone(),
                 };
-                self.notice = None;
+                self.overlays.notice = None;
                 tx.focus_when_shown("modal-uninstall", true);
             }
             PanelAction::CopyOnly => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 match &row.action {
                     Action::PasteClipboard { id, text } => {
                         let id = id.clone();
@@ -146,7 +146,7 @@ impl AppState {
                 }
             }
             PanelAction::PasteResult => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let Action::CopyCalculator { value, .. } = &row.action {
                     let value = value.clone();
                     self.record_eval_row(&row);
@@ -162,14 +162,14 @@ impl AppState {
                 }
             }
             PanelAction::PutInSearchBar => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let Action::CopyCalculator { value, .. } = &row.action {
                     let value = value.clone();
                     self.apply_query_prefix(&value, tx);
                 }
             }
             PanelAction::SwapUnits => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let Some(swapped) = row
                     .eval
                     .as_ref()
@@ -180,15 +180,15 @@ impl AppState {
                 }
             }
             PanelAction::RefreshCurrencies => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.force_refresh_currencies(tx);
             }
             PanelAction::RefreshPublicIp => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.refresh_public_ip(tx);
             }
             PanelAction::OpenExternal => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let Some((url, _)) = row.eval.as_ref().and_then(|e| e.external_url()) {
                     let url = url.to_owned();
                     let restore_previous = self.visible;
@@ -199,17 +199,17 @@ impl AppState {
                 }
             }
             PanelAction::ShowEvalHistory => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.open_subview(SubView::EvalHistory, tx);
             }
             PanelAction::Regenerate => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.invalidate_snapshot();
                 self.recompute(true);
                 tx.focus("query", false);
             }
             PanelAction::PasteEmoji => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let Action::PasteEmoji { ch, name } = &row.action {
                     let ch = ch.clone();
                     let name = name.clone();
@@ -227,7 +227,7 @@ impl AppState {
                         }
                         Err(err) => {
                             if !self.open_dependency_for_error("Copy to clipboard", &err, tx) {
-                                self.notice =
+                                self.overlays.notice =
                                     Some(Notice::error(format!("Could not copy emoji: {err}")));
                             }
                         }
@@ -235,7 +235,7 @@ impl AppState {
                 }
             }
             PanelAction::TimerReset => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let Action::Timer(action) = &row.action
                     && let Some(id) = action.timer_id()
                 {
@@ -244,7 +244,7 @@ impl AppState {
                 }
             }
             PanelAction::TimerCancel => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let Action::Timer(action) = &row.action
                     && let Some(id) = action.timer_id()
                 {
@@ -253,7 +253,7 @@ impl AppState {
                 }
             }
             PanelAction::TimerCopyLabel => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 let label = match &row.action {
                     Action::Timer(action) if action.timer_id() == Some("stopwatch") => {
                         "Stopwatch".to_owned()
@@ -269,75 +269,75 @@ impl AppState {
                 self.copy_with_hud(&label, "Copied timer label", tx);
             }
             PanelAction::BrightnessUp => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_brightness_action(
                     crate::brightness::BrightnessAction::Adjust { delta: 10 },
                     tx,
                 );
             }
             PanelAction::BrightnessDown => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_brightness_action(
                     crate::brightness::BrightnessAction::Adjust { delta: -10 },
                     tx,
                 );
             }
             PanelAction::BrightnessMax => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_brightness_action(
                     crate::brightness::BrightnessAction::Set { percent: 100 },
                     tx,
                 );
             }
             PanelAction::BrightnessHalf => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_brightness_action(
                     crate::brightness::BrightnessAction::Set { percent: 50 },
                     tx,
                 );
             }
             PanelAction::VolumeUp => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_audio_action(crate::audio::AudioAction::AdjustVolume { delta: 10 }, tx);
             }
             PanelAction::VolumeDown => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_audio_action(crate::audio::AudioAction::AdjustVolume { delta: -10 }, tx);
             }
             PanelAction::VolumeMute => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_audio_action(crate::audio::AudioAction::ToggleMute, tx);
             }
             PanelAction::VolumeMax => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_audio_action(crate::audio::AudioAction::SetVolume { percent: 100 }, tx);
             }
             PanelAction::VolumeHalf => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_audio_action(crate::audio::AudioAction::SetVolume { percent: 50 }, tx);
             }
             PanelAction::AudioOutputs => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.apply_query_prefix("output devices", tx);
             }
             PanelAction::AudioInputs => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.apply_query_prefix("input devices", tx);
             }
             PanelAction::MediaToggle => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_media_action(crate::media::MediaAction::TogglePlayPause, tx);
             }
             PanelAction::MediaNext => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_media_action(crate::media::MediaAction::Next, tx);
             }
             PanelAction::MediaPrevious => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.run_media_action(crate::media::MediaAction::Previous, tx);
             }
             PanelAction::MediaCopyInfo => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let crate::media::MediaState::Ready(info) = &self.system.media {
                     let text = info.copy_text();
                     self.copy_with_hud(&text, "Copied track info", tx);
@@ -348,7 +348,7 @@ impl AppState {
                     let was_on_commands = self.settings_ui.window_open
                         && self.settings_ui.tab == SettingsTab::Commands;
                     let preview = preview_line(text, 28);
-                    self.panel_open = false;
+                    self.overlays.panel_open = false;
                     if was_on_commands {
                         // Queue the Settings focus request before focusing the existing window so
                         // its next poll drains a ready request.
@@ -367,22 +367,22 @@ impl AppState {
                 }
             }
             PanelAction::PasteStackToggle => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let Action::PasteClipboard { text, .. } = &row.action {
                     let text = text.clone();
                     if crate::paste_stack::contains(&self.local.paste_stack, &text) {
                         crate::paste_stack::remove(&mut self.local.paste_stack, &text);
                         self.persist_local();
-                        self.notice = Some(Notice::info("Removed from paste stack"));
+                        self.overlays.notice = Some(Notice::info("Removed from paste stack"));
                     } else {
                         match crate::paste_stack::add(&mut self.local.paste_stack, &text) {
                             Ok(count) => {
                                 self.persist_local();
-                                self.notice = Some(Notice::success(format!(
+                                self.overlays.notice = Some(Notice::success(format!(
                                     "Added to paste stack ({count})"
                                 )));
                             }
-                            Err(err) => self.notice = Some(Notice::error(err)),
+                            Err(err) => self.overlays.notice = Some(Notice::error(err)),
                         }
                     }
                     self.invalidate_snapshot();
@@ -391,16 +391,16 @@ impl AppState {
                 }
             }
             PanelAction::Transform(tr) => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if let Action::PasteClipboard { text, .. } = &row.action {
                     match tr.apply(text) {
                         Ok(out) => self.copy_with_hud(&out, tr.hud_label(), tx),
-                        Err(err) => self.notice = Some(Notice::error(err)),
+                        Err(err) => self.overlays.notice = Some(Notice::error(err)),
                     }
                 }
             }
             PanelAction::PastePlainText => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 match &row.action {
                     Action::PasteClipboard { id, text } => {
                         let id = id.clone();
@@ -427,7 +427,7 @@ impl AppState {
                     return;
                 };
                 let target = target.clone();
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.record_usage(&id);
                 self.hide(tx);
                 if let Err(err) = self.host.launch_admin(&target)
@@ -438,14 +438,14 @@ impl AppState {
             }
             PanelAction::OpenFileLocation => {
                 let Some(path) = self.context_path(&row) else {
-                    self.notice = Some(Notice::error("No file location for this item"));
+                    self.overlays.notice = Some(Notice::error("No file location for this item"));
                     return;
                 };
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 match self.host.reveal_path(&path) {
                     Ok(()) => self.hide(tx),
                     Err(err) => {
-                        self.notice =
+                        self.overlays.notice =
                             Some(Notice::error(format!("Could not open location: {err}")));
                     }
                 }
@@ -455,7 +455,7 @@ impl AppState {
                     .context_path(&row)
                     .and_then(|path| path.parent().map(Path::to_path_buf))
                 else {
-                    self.notice = Some(Notice::error("No parent folder for this item"));
+                    self.overlays.notice = Some(Notice::error("No parent folder for this item"));
                     return;
                 };
                 let display_path = parent.to_string_lossy().into_owned();
@@ -480,10 +480,10 @@ impl AppState {
                     {
                         self.settings.file_search_excludes.pop();
                     }
-                    self.notice = Some(Notice::error(err));
+                    self.overlays.notice = Some(Notice::error(err));
                     return;
                 }
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 crate::file_index::remove_files_under_roots(
                     Arc::make_mut(&mut self.files.index.entries),
                     std::slice::from_ref(&parent),
@@ -493,13 +493,13 @@ impl AppState {
                 if self.visible {
                     self.recompute(false);
                 }
-                self.notice = Some(Notice::success(format!(
+                self.overlays.notice = Some(Notice::success(format!(
                     "Excluded folder from file search: {display_path}"
                 )));
             }
             PanelAction::OpenFolder => {
                 let Some(path) = self.context_path(&row) else {
-                    self.notice = Some(Notice::error("No folder for this item"));
+                    self.overlays.notice = Some(Notice::error("No folder for this item"));
                     return;
                 };
                 let folder = if matches!(row.action, Action::BrowseFolder { .. }) {
@@ -510,17 +510,18 @@ impl AppState {
                         .filter(|p| !p.as_os_str().is_empty())
                         .unwrap_or(path)
                 };
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 match self.host.open_folder(&folder) {
                     Ok(()) => self.hide(tx),
                     Err(err) => {
-                        self.notice = Some(Notice::error(format!("Could not open folder: {err}")));
+                        self.overlays.notice =
+                            Some(Notice::error(format!("Could not open folder: {err}")));
                     }
                 }
             }
             PanelAction::OpenInTerminal => {
                 let Some(path) = self.context_path(&row) else {
-                    self.notice = Some(Notice::error("No folder for this item"));
+                    self.overlays.notice = Some(Notice::error("No folder for this item"));
                     return;
                 };
                 let folder = if self.host.path_is_dir(&path) {
@@ -528,17 +529,17 @@ impl AppState {
                 } else {
                     path.parent().map(PathBuf::from).unwrap_or(path)
                 };
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 match self.host.open_terminal(&folder) {
                     Ok(()) => self.hide(tx),
                     Err(err) => {
-                        self.notice =
+                        self.overlays.notice =
                             Some(Notice::error(format!("Could not open terminal: {err}")));
                     }
                 }
             }
             PanelAction::CopyPath => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 let (text, hud) = match &row.action {
                     Action::Launch {
                         target: LaunchTarget::Url(url),
@@ -548,7 +549,7 @@ impl AppState {
                     _ => match self.context_path(&row) {
                         Some(path) => (path.display().to_string(), "Copied path"),
                         None => {
-                            self.notice = Some(Notice::error("No path for this item"));
+                            self.overlays.notice = Some(Notice::error("No path for this item"));
                             return;
                         }
                     },
@@ -568,10 +569,10 @@ impl AppState {
             PanelAction::CopyFile => {
                 let paths = self.context_paths(&row);
                 if paths.is_empty() {
-                    self.notice = Some(Notice::error("No file or folder for this item"));
+                    self.overlays.notice = Some(Notice::error("No file or folder for this item"));
                     return;
                 }
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 match self.host.copy_files(&paths) {
                     Ok(()) => {
                         let count = paths.len();
@@ -594,7 +595,7 @@ impl AppState {
                     }
                     Err(err) => {
                         if !self.open_dependency_for_error("Copy files", &err, tx) {
-                            self.notice =
+                            self.overlays.notice =
                                 Some(Notice::error(format!("Could not copy file: {err}")));
                         }
                     }
@@ -603,15 +604,15 @@ impl AppState {
             PanelAction::CutFile => {
                 let paths = self.context_paths(&row);
                 if paths.is_empty() {
-                    self.notice = Some(Notice::error("No file or folder to cut"));
+                    self.overlays.notice = Some(Notice::error("No file or folder to cut"));
                     return;
                 }
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 let count = paths.len();
                 self.files.browser.clipboard = Some(FileClipboard { paths, cut: true });
                 self.files.browser.multi_selected.clear();
                 self.refresh_panel_actions();
-                self.notice = Some(Notice::info(if count == 1 {
+                self.overlays.notice = Some(Notice::info(if count == 1 {
                     format!(
                         "Cut \"{}\" - open a folder and choose Paste Files",
                         row.title
@@ -622,7 +623,7 @@ impl AppState {
                 tx.focus("query", false);
             }
             PanelAction::PasteFiles => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.paste_file_clipboard(tx);
             }
             PanelAction::NewFolder => {
@@ -632,34 +633,34 @@ impl AppState {
                 self.start_create_entry(NewEntryKind::File, tx);
             }
             PanelAction::PathBack => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if !self.navigate_path_history(false, tx) {
                     tx.focus("query", false);
                 }
             }
             PanelAction::PathForward => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 if !self.navigate_path_history(true, tx) {
                     tx.focus("query", false);
                 }
             }
             PanelAction::RenameFile => {
                 let Some(path) = self.context_path(&row) else {
-                    self.notice = Some(Notice::error("No file or folder to rename"));
+                    self.overlays.notice = Some(Notice::error("No file or folder to rename"));
                     return;
                 };
                 let name = path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| row.title.clone());
-                self.rename_draft = TextEdit::new(name.clone());
-                self.rename_draft.anchor = 0;
-                self.rename_draft.focus = self.rename_draft.text.len();
-                self.rename_draft.focused = true;
-                self.rename_error = None;
-                self.panel_open = false;
-                self.notice = None;
-                self.modal = Modal::RenameFile {
+                self.overlays.rename_draft = TextEdit::new(name.clone());
+                self.overlays.rename_draft.anchor = 0;
+                self.overlays.rename_draft.focus = self.overlays.rename_draft.text.len();
+                self.overlays.rename_draft.focused = true;
+                self.overlays.rename_error = None;
+                self.overlays.panel_open = false;
+                self.overlays.notice = None;
+                self.overlays.modal = Modal::RenameFile {
                     path,
                     name: name.clone(),
                 };
@@ -668,7 +669,7 @@ impl AppState {
             PanelAction::MoveFile => {
                 let paths = self.context_paths(&row);
                 if paths.is_empty() {
-                    self.notice = Some(Notice::error("No file or folder to move"));
+                    self.overlays.notice = Some(Notice::error("No file or folder to move"));
                     return;
                 }
                 let name = if paths.len() == 1 {
@@ -679,19 +680,19 @@ impl AppState {
                 } else {
                     format!("{} items", paths.len())
                 };
-                self.move_draft = TextEdit::new("");
-                self.move_draft.focused = true;
-                self.move_error = None;
-                self.panel_open = false;
-                self.notice = None;
-                self.modal = Modal::MoveFile { paths, name };
+                self.overlays.move_draft = TextEdit::new("");
+                self.overlays.move_draft.focused = true;
+                self.overlays.move_error = None;
+                self.overlays.panel_open = false;
+                self.overlays.notice = None;
+                self.overlays.modal = Modal::MoveFile { paths, name };
                 tx.focus_when_shown("move-input", false);
             }
             PanelAction::DuplicateFile => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 let paths = self.context_paths(&row);
                 if paths.is_empty() {
-                    self.notice = Some(Notice::error("No file or folder to duplicate"));
+                    self.overlays.notice = Some(Notice::error("No file or folder to duplicate"));
                     return;
                 }
                 let mut planned: Vec<PathBuf> = Vec::new();
@@ -699,11 +700,11 @@ impl AppState {
                 let mut last_name = String::new();
                 for path in &paths {
                     let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
-                        self.notice = Some(Notice::error("Cannot duplicate this item"));
+                        self.overlays.notice = Some(Notice::error("Cannot duplicate this item"));
                         return;
                     };
                     let Some(file_name) = path.file_name() else {
-                        self.notice = Some(Notice::error("Cannot duplicate this item"));
+                        self.overlays.notice = Some(Notice::error("Cannot duplicate this item"));
                         return;
                     };
                     let is_dir = self.host.path_is_dir(path);
@@ -720,10 +721,10 @@ impl AppState {
                         }
                         Err(err) => {
                             if changes.is_empty() {
-                                self.notice =
+                                self.overlays.notice =
                                     Some(Notice::error(format!("Could not duplicate: {err}")));
                             } else {
-                                self.notice = Some(Notice::error(format!(
+                                self.overlays.notice = Some(Notice::error(format!(
                                     "Duplicated {} of {} items; could not duplicate {}: {err}",
                                     changes.len(),
                                     paths.len(),
@@ -736,7 +737,7 @@ impl AppState {
                     }
                 }
                 let count = changes.len();
-                self.notice = Some(Notice::success(if count == 1 {
+                self.overlays.notice = Some(Notice::success(if count == 1 {
                     format!("Duplicated as \"{last_name}\"")
                 } else {
                     format!("Duplicated {count} items")
@@ -744,13 +745,13 @@ impl AppState {
                 self.refresh_after_path_changes(&changes, tx);
             }
             PanelAction::CopyFileContents => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 let Some(path) = self.context_path(&row) else {
-                    self.notice = Some(Notice::error("No file for this item"));
+                    self.overlays.notice = Some(Notice::error("No file for this item"));
                     return;
                 };
                 if self.host.path_is_dir(&path) {
-                    self.notice = Some(Notice::error("Folders do not have text contents"));
+                    self.overlays.notice = Some(Notice::error("Folders do not have text contents"));
                     return;
                 }
                 match self
@@ -758,18 +759,18 @@ impl AppState {
                     .read_text_file(&path, crate::platform::MAX_COPY_FILE_BYTES)
                 {
                     Ok(text) => self.copy_with_hud(&text, "Copied file contents", tx),
-                    Err(err) => self.notice = Some(Notice::error(err)),
+                    Err(err) => self.overlays.notice = Some(Notice::error(err)),
                 }
             }
             PanelAction::CompressZip => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 let paths = self.context_paths(&row);
                 if paths.is_empty() {
-                    self.notice = Some(Notice::error("No file or folder to compress"));
+                    self.overlays.notice = Some(Notice::error("No file or folder to compress"));
                     return;
                 }
                 let Some(parent) = paths[0].parent().filter(|p| !p.as_os_str().is_empty()) else {
-                    self.notice = Some(Notice::error("Cannot compress this location"));
+                    self.overlays.notice = Some(Notice::error("Cannot compress this location"));
                     return;
                 };
                 if paths.iter().skip(1).any(|path| {
@@ -777,7 +778,7 @@ impl AppState {
                         .parent()
                         .is_some_and(|other| crate::path_browse::same_path(other, parent))
                 }) {
-                    self.notice = Some(Notice::error(
+                    self.overlays.notice = Some(Notice::error(
                         "Select items from the same folder to compress",
                     ));
                     return;
@@ -803,18 +804,19 @@ impl AppState {
                             .file_name()
                             .map(|name| name.to_string_lossy().into_owned())
                             .unwrap_or_else(|| "archive.zip".to_owned());
-                        self.notice = Some(Notice::success(format!("Created \"{name}\"")));
+                        self.overlays.notice = Some(Notice::success(format!("Created \"{name}\"")));
                         self.refresh_after_path_changes(&[(target.clone(), Some(target))], tx);
                     }
                     Err(err) => {
-                        self.notice = Some(Notice::error(format!("Could not compress: {err}")));
+                        self.overlays.notice =
+                            Some(Notice::error(format!("Could not compress: {err}")));
                     }
                 }
             }
             PanelAction::RecycleFile => {
                 let paths = self.context_paths(&row);
                 if paths.is_empty() {
-                    self.notice = Some(Notice::error("No file or folder to remove"));
+                    self.overlays.notice = Some(Notice::error("No file or folder to remove"));
                     return;
                 }
                 let name = if paths.len() == 1 {
@@ -825,17 +827,17 @@ impl AppState {
                 } else {
                     format!("{} items", paths.len())
                 };
-                self.panel_open = false;
-                self.notice = None;
-                self.modal = Modal::ConfirmRecycle { paths, name };
+                self.overlays.panel_open = false;
+                self.overlays.notice = None;
+                self.overlays.modal = Modal::ConfirmRecycle { paths, name };
                 tx.focus_when_shown("modal-recycle", true);
             }
             PanelAction::ParentFolder => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 self.browse_parent_folder(tx);
             }
             PanelAction::CopyImage => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 let Some(clip) = self.find_clip_by_text_or_id(&id) else {
                     return;
                 };
@@ -843,11 +845,13 @@ impl AppState {
                     return;
                 };
                 if !crate::clipboard::is_safe_image_filename(file) {
-                    self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+                    self.overlays.notice =
+                        Some(Notice::error("Clipboard image file is unavailable"));
                     return;
                 }
                 let Some(dir) = self.paths.clipboard_images.clone() else {
-                    self.notice = Some(Notice::error("Clipboard image folder is unavailable"));
+                    self.overlays.notice =
+                        Some(Notice::error("Clipboard image folder is unavailable"));
                     return;
                 };
                 match self.host.copy_image(&dir.join(file)) {
@@ -860,14 +864,14 @@ impl AppState {
                     }
                     Err(err) => {
                         if !self.open_dependency_for_error("Copy image", &err, tx) {
-                            self.notice =
+                            self.overlays.notice =
                                 Some(Notice::error(format!("Could not copy image: {err}")));
                         }
                     }
                 }
             }
             PanelAction::SaveImage => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 let Some(clip) = self.find_clip_by_text_or_id(&id) else {
                     return;
                 };
@@ -875,33 +879,35 @@ impl AppState {
                     return;
                 };
                 if !crate::clipboard::is_safe_image_filename(file) {
-                    self.notice = Some(Notice::error("Clipboard image file is unavailable"));
+                    self.overlays.notice =
+                        Some(Notice::error("Clipboard image file is unavailable"));
                     return;
                 }
                 let Some(dir) = self.paths.clipboard_images.clone() else {
-                    self.notice = Some(Notice::error("Clipboard image folder is unavailable"));
+                    self.overlays.notice =
+                        Some(Notice::error("Clipboard image folder is unavailable"));
                     return;
                 };
                 let default_path = self.default_image_save_path();
-                self.save_draft = TextEdit::new(default_path);
-                self.save_draft.anchor = 0;
-                self.save_draft.focus = self.save_draft.text.len();
-                self.save_draft.focused = true;
-                self.save_error = None;
-                self.notice = None;
-                self.modal = Modal::SaveImage {
+                self.overlays.save_draft = TextEdit::new(default_path);
+                self.overlays.save_draft.anchor = 0;
+                self.overlays.save_draft.focus = self.overlays.save_draft.text.len();
+                self.overlays.save_draft.focused = true;
+                self.overlays.save_error = None;
+                self.overlays.notice = None;
+                self.overlays.modal = Modal::SaveImage {
                     source: dir.join(file),
                 };
                 tx.focus_when_shown("save-input", false);
             }
             PanelAction::CopyOcrText => {
-                self.panel_open = false;
+                self.overlays.panel_open = false;
                 let text = self
                     .find_clip_by_text_or_id(&id)
                     .and_then(|clip| clip.ocr_text)
                     .filter(|text| !text.trim().is_empty());
                 let Some(text) = text else {
-                    self.notice = Some(Notice::info("No image text to copy"));
+                    self.overlays.notice = Some(Notice::info("No image text to copy"));
                     return;
                 };
                 self.copy_with_hud(&text, "Copied image text", tx);

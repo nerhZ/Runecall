@@ -541,7 +541,7 @@ impl AppState {
             return;
         };
         let same_view =
-            self.subview == Some(SubView::Plugin)
+            self.overlays.subview == Some(SubView::Plugin)
                 && self.plugins.view.as_ref().is_some_and(|view| {
                     view.plugin_id == plugin_id && view.command_id == command_id
                 });
@@ -593,7 +593,7 @@ impl AppState {
         status_bar_only: bool,
         tx: &mut Tx,
     ) -> bool {
-        if !self.visible || self.subview != Some(SubView::Plugin) {
+        if !self.visible || self.overlays.subview != Some(SubView::Plugin) {
             return false;
         }
         let matched = self.plugins.view.as_ref().and_then(|view| {
@@ -631,7 +631,7 @@ impl AppState {
     /// Run a command, quicklink, snippet, or installed app bound to a global hotkey.
     pub fn run_entry_hotkey(&mut self, entry_id: &str, tx: &mut Tx) {
         self.refresh_clock();
-        if self.visible && self.subview == Some(SubView::Plugin) {
+        if self.visible && self.overlays.subview == Some(SubView::Plugin) {
             let is_active_plugin_cmd = entry_id
                 .strip_prefix("plugin:")
                 .and_then(|rest| rest.split_once(':'))
@@ -665,7 +665,7 @@ impl AppState {
             .strip_prefix("view:")
             .and_then(crate::model::tool_hotkey_scope)
         {
-            if self.visible && self.search.scope == scope && self.subview.is_none() {
+            if self.visible && self.search.scope == scope && self.overlays.subview.is_none() {
                 self.hide(tx);
                 return;
             }

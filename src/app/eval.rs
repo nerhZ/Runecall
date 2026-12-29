@@ -38,9 +38,9 @@ impl AppState {
         self.animate_if_enabled(tx);
         self.search.tab_switch_anim = false;
         self.abort_script_view();
-        self.subview = None;
-        self.panel_open = false;
-        self.modal = Modal::None;
+        self.overlays.subview = None;
+        self.overlays.panel_open = false;
+        self.overlays.modal = Modal::None;
         if let Some((scope, rest)) =
             crate::model::route_view_prefix(text, &self.local.view_keywords)
         {
@@ -56,7 +56,7 @@ impl AppState {
         self.search.query = TextEdit::new(text);
         self.search.query.focused = true;
         self.search.selected = 0;
-        self.notice = None;
+        self.overlays.notice = None;
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
@@ -128,7 +128,7 @@ impl AppState {
         self.persist_eval_history();
         self.invalidate_snapshot();
         self.recompute(false);
-        self.notice = Some(Notice::success("Cleared evaluation history"));
+        self.overlays.notice = Some(Notice::success("Cleared evaluation history"));
     }
 
     pub fn remove_eval_history(&mut self, raw_input: &str) {

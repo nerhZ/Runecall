@@ -153,13 +153,14 @@ impl AppState {
             BuiltinAction::PasteStackNext => self.paste_next_stack(tx),
             BuiltinAction::OpenCommands => {
                 let Some(path) = self.paths.commands.clone() else {
-                    self.notice = Some(Notice::error("commands.toml location is unavailable"));
+                    self.overlays.notice =
+                        Some(Notice::error("commands.toml location is unavailable"));
                     return;
                 };
                 match self.host.open_in_editor(&path) {
                     Ok(()) => self.hide(tx),
                     Err(err) => {
-                        self.notice = Some(Notice::error(format!(
+                        self.overlays.notice = Some(Notice::error(format!(
                             "Could not open commands.toml: {err}"
                         )))
                     }
@@ -167,13 +168,14 @@ impl AppState {
             }
             BuiltinAction::OpenConfigFolder => {
                 let Some(path) = self.paths.config_dir.clone() else {
-                    self.notice = Some(Notice::error("Config folder location is unavailable"));
+                    self.overlays.notice =
+                        Some(Notice::error("Config folder location is unavailable"));
                     return;
                 };
                 match self.host.open_folder(&path) {
                     Ok(()) => self.hide(tx),
                     Err(err) => {
-                        self.notice = Some(Notice::error(format!(
+                        self.overlays.notice = Some(Notice::error(format!(
                             "Could not open config folder: {err}"
                         )))
                     }
@@ -224,9 +226,9 @@ impl AppState {
             }
             BuiltinAction::System(sys) => {
                 if sys.destructive() {
-                    self.modal = Modal::ConfirmSystem(sys);
-                    self.panel_open = false;
-                    self.notice = None;
+                    self.overlays.modal = Modal::ConfirmSystem(sys);
+                    self.overlays.panel_open = false;
+                    self.overlays.notice = None;
                     tx.focus_when_shown("modal-system-confirm", true);
                 } else {
                     self.execute_system_action(sys, tx);

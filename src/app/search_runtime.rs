@@ -219,10 +219,10 @@ impl AppState {
         }
         self.animate_if_enabled(tx);
         let reset = self.search.pending_reset;
-        let panel_was_open = self.panel_open;
+        let panel_was_open = self.overlays.panel_open;
         self.apply_search_output(output, reset, true, &snapshot);
         self.finish_search_status(tx);
-        if panel_was_open && !self.panel_open {
+        if panel_was_open && !self.overlays.panel_open {
             tx.focus("query", false);
         }
     }
@@ -273,7 +273,7 @@ impl AppState {
         self.search.show_sections = self.search.scope == Scope::All
             && !self.search.results.is_empty()
             && !(self.search.results.len() == 1 && self.search.results[0].section == Section::Top)
-            && self.subview.is_none();
+            && self.overlays.subview.is_none();
         let mut last: Option<Section> = None;
         for (row_index, row) in self.search.results.iter().enumerate() {
             if self.search.show_sections && last != Some(row.section) {
@@ -316,10 +316,10 @@ impl AppState {
         if self.plugins.view.is_some() {
             self.plugins.view = None;
         }
-        self.subview = None;
+        self.overlays.subview = None;
         self.search.tab_switch_anim = true;
         self.search.selected = 0;
-        self.notice = None;
+        self.overlays.notice = None;
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
@@ -347,13 +347,13 @@ impl AppState {
 
     pub fn on_query_changed(&mut self, tx: &mut Tx) {
         self.animate_if_enabled(tx);
-        if self.subview == Some(SubView::Plugin) && !self.modal.is_open() {
+        if self.overlays.subview == Some(SubView::Plugin) && !self.overlays.modal.is_open() {
             self.on_plugin_query_changed(tx);
             return;
         }
         if self.search.scope == Scope::All
-            && self.subview.is_none()
-            && !self.modal.is_open()
+            && self.overlays.subview.is_none()
+            && !self.overlays.modal.is_open()
             && let Some((scope, rest)) =
                 crate::model::route_view_prefix(&self.search.query.text, &self.local.view_keywords)
         {
@@ -362,22 +362,22 @@ impl AppState {
             return;
         }
         if self.search.scope == Scope::All
-            && self.subview.is_none()
-            && !self.modal.is_open()
+            && self.overlays.subview.is_none()
+            && !self.overlays.modal.is_open()
             && let Some((plugin_id, command_id, title, query)) =
                 self.plugin_command_for_prefix(&self.search.query.text)
         {
             self.open_plugin_command_with_query(plugin_id, command_id, title, query, tx);
             return;
         }
-        self.notice = None;
-        self.panel_open = false;
-        self.panel_selected = 0;
-        self.panel_filter = TextEdit::new("");
+        self.overlays.notice = None;
+        self.overlays.panel_open = false;
+        self.overlays.panel_selected = 0;
+        self.overlays.panel_filter = TextEdit::new("");
         self.search.emoji_menu = None;
         self.reset_panel_scroll();
         self.abort_script_view();
-        self.subview = None;
+        self.overlays.subview = None;
         self.search.tab_switch_anim = false;
         self.hotkeys.recording = None;
         self.files.browser.multi_selected.clear();
@@ -396,9 +396,9 @@ impl AppState {
     /// Typing while focus sits on a non-text subview control closes the subview and resumes
     /// searching, preserving the launcher's type-to-search behaviour.
     pub(super) fn close_subview_for_query_edit(&mut self, tx: &mut Tx) -> bool {
-        if self.subview.is_none()
-            || self.modal.is_open()
-            || self.panel_open
+        if self.overlays.subview.is_none()
+            || self.overlays.modal.is_open()
+            || self.overlays.panel_open
             || self.hotkeys.recording.is_some()
         {
             return false;

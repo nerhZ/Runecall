@@ -124,7 +124,7 @@ fn confirm_dialog(
 }
 
 pub(super) fn modal_overlay(s: &AppState, glow: ActionGlowEnv) -> Option<El> {
-    match &s.modal {
+    match &s.overlays.modal {
         Modal::None => None,
         Modal::ClearClipboard => {
             let count = s.clipboard.count;
@@ -683,7 +683,7 @@ fn patch_notes_dialog() -> El {
 }
 
 fn rename_dialog(s: &AppState, old_name: &str) -> El {
-    let input = text_input(&s.rename_draft, theme::style(15.0, 500.0))
+    let input = text_input(&s.overlays.rename_draft, theme::style(15.0, 500.0))
         .key("rename-input")
         .label(format!("Rename {old_name}"))
         .single_line()
@@ -691,8 +691,8 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
         .color(theme::ink())
         .placeholder("New name", theme::muted())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.rename_draft)
-        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.rename_error = None)
+        .on_edit(|s: &mut AppState| &mut s.overlays.rename_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.overlays.rename_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.handle_rename_key(ev, tx)
         })
@@ -756,7 +756,7 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
                 .border(1.0, theme::border_soft())
                 .child(input),
         )
-        .children(s.rename_error.as_ref().map(|error| {
+        .children(s.overlays.rename_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
                 .color(theme::rose())
@@ -799,7 +799,7 @@ fn rename_dialog(s: &AppState, old_name: &str) -> El {
 
 fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKind) -> El {
     let title = format!("New {}", kind.noun());
-    let input = text_input(&s.create_draft, theme::style(15.0, 500.0))
+    let input = text_input(&s.overlays.create_draft, theme::style(15.0, 500.0))
         .key("create-input")
         .label(title.clone())
         .single_line()
@@ -807,8 +807,8 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
         .color(theme::ink())
         .placeholder(kind.default_name(), theme::muted())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.create_draft)
-        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.create_error = None)
+        .on_edit(|s: &mut AppState| &mut s.overlays.create_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.overlays.create_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.handle_create_key(ev, tx)
         })
@@ -878,7 +878,7 @@ fn create_entry_dialog(s: &AppState, parent: &std::path::Path, kind: NewEntryKin
                 .border(1.0, theme::border_soft())
                 .child(input),
         )
-        .children(s.create_error.as_ref().map(|error| {
+        .children(s.overlays.create_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
                 .color(theme::rose())
@@ -925,7 +925,7 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
     } else {
         format!("Move {count} items")
     };
-    let input = text_input(&s.move_draft, theme::style(14.0, 500.0))
+    let input = text_input(&s.overlays.move_draft, theme::style(14.0, 500.0))
         .key("move-input")
         .label(if count == 1 {
             format!("Move {old_name} to folder")
@@ -940,8 +940,8 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
             theme::muted(),
         )
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.move_draft)
-        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.move_error = None)
+        .on_edit(|s: &mut AppState| &mut s.overlays.move_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.overlays.move_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.handle_move_key(ev, tx)
         })
@@ -1005,7 +1005,7 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
                 .border(1.0, theme::border_soft())
                 .child(input),
         )
-        .children(s.move_error.as_ref().map(|error| {
+        .children(s.overlays.move_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
                 .color(theme::rose())
@@ -1047,7 +1047,7 @@ fn move_dialog(s: &AppState, count: usize, old_name: &str) -> El {
 }
 
 fn save_image_dialog(s: &AppState) -> El {
-    let input = text_input(&s.save_draft, theme::style(14.0, 500.0))
+    let input = text_input(&s.overlays.save_draft, theme::style(14.0, 500.0))
         .key("save-input")
         .label("Save image to file")
         .single_line()
@@ -1058,8 +1058,8 @@ fn save_image_dialog(s: &AppState) -> El {
             theme::muted(),
         )
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.save_draft)
-        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.save_error = None)
+        .on_edit(|s: &mut AppState| &mut s.overlays.save_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.overlays.save_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.handle_save_image_key(ev, tx)
         })
@@ -1119,7 +1119,7 @@ fn save_image_dialog(s: &AppState) -> El {
                 .border(1.0, theme::border_soft())
                 .child(input),
         )
-        .children(s.save_error.as_ref().map(|error| {
+        .children(s.overlays.save_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
                 .color(theme::rose())
@@ -1164,7 +1164,7 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
     } else {
         "Import backup"
     };
-    let input = text_input(&s.backup_draft, theme::style(14.0, 500.0))
+    let input = text_input(&s.overlays.backup_draft, theme::style(14.0, 500.0))
         .key("backup-input")
         .label(if exporting {
             "Export backup to file"
@@ -1183,8 +1183,8 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
             theme::muted(),
         )
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.backup_draft)
-        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.backup_error = None)
+        .on_edit(|s: &mut AppState| &mut s.overlays.backup_draft)
+        .on_input_change(|s: &mut AppState, _tx: &mut Tx| s.overlays.backup_error = None)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.handle_backup_key(ev, tx)
         })
@@ -1249,7 +1249,7 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
                 .border(1.0, theme::border_soft())
                 .child(input),
         )
-        .children(s.backup_error.as_ref().map(|error| {
+        .children(s.overlays.backup_error.as_ref().map(|error| {
             text(error.clone())
                 .font(theme::style(11.5, 520.0))
                 .color(theme::rose())
@@ -1293,7 +1293,7 @@ fn backup_dialog(s: &AppState, mode: crate::model::BackupMode) -> El {
 fn view_keyword_dialog(s: &AppState, scope: Scope) -> El {
     let item_label = scope.view_title().unwrap_or(scope.label());
     let default_keyword = scope.view_keyword();
-    let input = text_input(&s.view_keyword_draft, theme::style(15.0, 500.0))
+    let input = text_input(&s.overlays.view_keyword_draft, theme::style(15.0, 500.0))
         .key("view-keyword-input")
         .label(format!("Section keyword for {item_label}"))
         .single_line()
@@ -1301,7 +1301,7 @@ fn view_keyword_dialog(s: &AppState, scope: Scope) -> El {
         .color(theme::ink())
         .placeholder("Short keyword (e.g. sys)", theme::muted())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.view_keyword_draft)
+        .on_edit(|s: &mut AppState| &mut s.overlays.view_keyword_draft)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.handle_view_keyword_key(ev, tx)
         })
@@ -1331,7 +1331,7 @@ fn view_keyword_dialog(s: &AppState, scope: Scope) -> El {
                 .font(theme::style(12.5, 600.0))
                 .color(theme::green_soft()),
         );
-    let help = if let Some(error) = &s.view_keyword_error {
+    let help = if let Some(error) = &s.overlays.view_keyword_error {
         text(error.clone())
             .font(theme::style(11.5, 500.0))
             .color(theme::error_text())
@@ -1405,7 +1405,7 @@ fn view_keyword_dialog(s: &AppState, scope: Scope) -> El {
 }
 
 fn alias_dialog(s: &AppState, item_label: &str) -> El {
-    let input = text_input(&s.alias_draft, theme::style(15.0, 500.0))
+    let input = text_input(&s.overlays.alias_draft, theme::style(15.0, 500.0))
         .key("alias-input")
         .label(format!("Alias for {item_label}"))
         .single_line()
@@ -1413,7 +1413,7 @@ fn alias_dialog(s: &AppState, item_label: &str) -> El {
         .color(theme::ink())
         .placeholder("Short alias (e.g. v, term, cb)", theme::muted())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-        .on_edit(|s: &mut AppState| &mut s.alias_draft)
+        .on_edit(|s: &mut AppState| &mut s.overlays.alias_draft)
         .on_input_key(|s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.handle_alias_key(ev, tx)
         })

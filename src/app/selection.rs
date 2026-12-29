@@ -205,9 +205,9 @@ impl AppState {
     }
 
     pub fn hover_index(&mut self, index: usize) {
-        if !self.modal.is_open()
-            && self.subview.is_none()
-            && !self.panel_open
+        if !self.overlays.modal.is_open()
+            && self.overlays.subview.is_none()
+            && !self.overlays.panel_open
             && index < self.search.results.len()
             && self.search.selected != index
         {
@@ -218,8 +218,11 @@ impl AppState {
     }
 
     pub fn hover_panel(&mut self, index: usize) {
-        if self.panel_open && index < self.panel_actions.len() && self.panel_selected != index {
-            self.panel_selected = index;
+        if self.overlays.panel_open
+            && index < self.overlays.panel_actions.len()
+            && self.overlays.panel_selected != index
+        {
+            self.overlays.panel_selected = index;
         }
     }
 
@@ -227,7 +230,10 @@ impl AppState {
     /// ends. Returns `false` when there are fewer than two section groups (for example inside a
     /// dedicated scope or a single-section result list).
     pub fn move_section_selection(&mut self, delta: isize, tx: &mut Tx) -> bool {
-        if self.subview.is_some() || self.modal.is_open() || self.panel_open {
+        if self.overlays.subview.is_some()
+            || self.overlays.modal.is_open()
+            || self.overlays.panel_open
+        {
             return false;
         }
         let mut starts = Vec::new();
@@ -392,10 +398,10 @@ impl AppState {
     }
 
     pub fn move_selection(&mut self, delta: isize, tx: &mut Tx) {
-        if self.subview.is_some() || self.modal.is_open() {
+        if self.overlays.subview.is_some() || self.overlays.modal.is_open() {
             return;
         }
-        if self.panel_open {
+        if self.overlays.panel_open {
             self.move_panel(delta, tx);
             return;
         }
@@ -416,7 +422,7 @@ impl AppState {
         if self.plugins.view.is_some() {
             self.plugins.view = None;
         }
-        self.subview = None;
+        self.overlays.subview = None;
         if self.search.scope == scope {
             self.rebuild_entries();
             tx.focus("query", false);
@@ -425,7 +431,7 @@ impl AppState {
         self.search.scope = scope;
         self.search.tab_switch_anim = true;
         self.search.selected = 0;
-        self.notice = None;
+        self.overlays.notice = None;
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
@@ -455,7 +461,7 @@ impl AppState {
         self.search.clip_filter = filter;
         self.search.tab_switch_anim = true;
         self.search.selected = 0;
-        self.notice = None;
+        self.overlays.notice = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.invalidate_snapshot();
@@ -474,7 +480,10 @@ impl AppState {
     }
 
     pub fn delete_selected_clip(&mut self, tx: &mut Tx) -> bool {
-        if self.search.scope != Scope::Clipboard || self.panel_open || self.subview.is_some() {
+        if self.search.scope != Scope::Clipboard
+            || self.overlays.panel_open
+            || self.overlays.subview.is_some()
+        {
             return false;
         }
         let Some(row) = self.search.results.get(self.search.selected) else {
@@ -488,10 +497,10 @@ impl AppState {
             return false;
         }
         self.evict_clip_icon(&id);
-        self.panel_open = false;
+        self.overlays.panel_open = false;
         self.reset_list_scroll();
         self.host.clipboard_command(ClipboardCommand::Persist);
-        self.notice = Some(Notice::success("Removed clipboard entry"));
+        self.overlays.notice = Some(Notice::success("Removed clipboard entry"));
         self.invalidate_snapshot();
         self.recompute(false);
         tx.scroll_into_view(self.anchor_key(self.search.selected));
