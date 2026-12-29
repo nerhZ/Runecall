@@ -85,9 +85,9 @@ pub fn demo_weather_snapshot(
 
 pub fn install_demo_weather(state: &mut AppState) {
     let snapshot = demo_weather_snapshot(state.now, None);
-    state.weather_cache.auto_location = Some(snapshot.place.clone());
-    state.weather_cache.auto_location_at = state.now;
-    state.weather_cache.upsert(snapshot);
+    state.weather.cache.auto_location = Some(snapshot.place.clone());
+    state.weather.cache.auto_location_at = state.now;
+    state.weather.cache.upsert(snapshot);
 }
 
 pub fn scene_weather_card(state: &mut AppState) {
@@ -100,43 +100,43 @@ pub fn scene_weather_card(state: &mut AppState) {
 pub fn scene_weather_view(state: &mut AppState) {
     apply_demo(state);
     let snapshot = demo_weather_snapshot(state.now, Some(("London", "GB", 51.5072, -0.1276)));
-    state.weather_cache.auto_location = Some(snapshot.place.clone());
-    state.weather_cache.auto_location_at = state.now;
-    state.weather_cache.upsert(snapshot);
+    state.weather.cache.auto_location = Some(snapshot.place.clone());
+    state.weather.cache.auto_location_at = state.now;
+    state.weather.cache.upsert(snapshot);
     state.set_query_text("weather");
     state.subview = Some(SubView::Weather);
-    state.weather_return_query = "weather".to_owned();
-    state.weather_hero_prev = None;
-    state.weather_hero_seen = Some(9);
-    state.weather_retained_snapshot = None;
-    state.weather_stationary = false;
-    state.weather_city_query = rune::TextEdit::new("");
-    state.weather_search_results.clear();
-    state.weather_search_pending = false;
-    state.weather_error = None;
+    state.weather.return_query = "weather".to_owned();
+    state.weather.hero_prev = None;
+    state.weather.hero_seen = Some(9);
+    state.weather.retained_snapshot = None;
+    state.weather.stationary = false;
+    state.weather.city_query = rune::TextEdit::new("");
+    state.weather.search_results.clear();
+    state.weather.search_pending = false;
+    state.weather.error = None;
     state.refresh_overlays();
 }
 
 /// Exercises the rolling two-digit temperature transition (9 -> 11).
 pub fn scene_weather_roll(state: &mut AppState) {
     scene_weather_view(state);
-    if let Some(snapshot) = state.weather_cache.snapshots.first_mut() {
+    if let Some(snapshot) = state.weather.cache.snapshots.first_mut() {
         snapshot.current.temp_c = 11.0;
         if let Some(day) = snapshot.daily.first_mut() {
             day.high_c = 11.0;
             day.low_c = 9.0;
         }
     }
-    state.weather_hero_prev = Some(9);
-    state.weather_hero_seen = Some(11);
-    state.weather_hero_token = 1;
+    state.weather.hero_prev = Some(9);
+    state.weather.hero_seen = Some(11);
+    state.weather.hero_token = 1;
     state.refresh_overlays();
 }
 
 pub fn scene_weather_city_search(state: &mut AppState) {
     scene_weather_view(state);
-    state.weather_city_query = rune::TextEdit::new("London");
-    state.weather_search_results = vec![
+    state.weather.city_query = rune::TextEdit::new("London");
+    state.weather.search_results = vec![
         crate::eval::live::weather::WeatherPlace {
             name: "London".to_owned(),
             admin1: Some("England".to_owned()),
@@ -162,8 +162,8 @@ pub fn scene_weather_city_search(state: &mut AppState) {
             longitude: -83.4483,
         },
     ];
-    state.weather_search_selected = 0;
-    state.weather_search_pending = false;
+    state.weather.search_selected = 0;
+    state.weather.search_pending = false;
     state.refresh_overlays();
 }
 

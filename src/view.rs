@@ -162,7 +162,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     } else {
         0.0
     };
-    let stationary_weather = s.subview == Some(SubView::Weather) && s.weather_stationary;
+    let stationary_weather = s.subview == Some(SubView::Weather) && s.weather.stationary;
     let card_motion = if stationary_weather {
         Spring::NONE
     } else {

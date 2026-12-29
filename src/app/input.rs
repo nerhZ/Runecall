@@ -93,7 +93,7 @@ impl AppState {
             }
             if !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
                 && matches!(ev.key, Key::Up | Key::Down)
-                && !self.weather_search_results.is_empty()
+                && !self.weather.search_results.is_empty()
             {
                 self.move_weather_search(if ev.key == Key::Up { -1 } else { 1 }, tx);
                 return true;

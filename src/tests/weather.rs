@@ -10,7 +10,7 @@ fn install_london_weather(state: &mut AppState) {
     snapshot.current.wind_dir_deg = 225;
     snapshot.daily[0].high_c = 11.0;
     snapshot.daily[0].low_c = 9.0;
-    state.weather_cache.upsert(snapshot);
+    state.weather.cache.upsert(snapshot);
 }
 
 fn force_metric_locale(state: &mut AppState) {
@@ -35,7 +35,7 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
     assert_eq!(weather.module, crate::eval::EvalModule::Weather);
     assert!(!weather.is_loading(), "cached weather must render at once");
     assert_eq!(weather.formatted_output, "9°C · Overcast");
-    assert!(rt.state.weather_inflight.is_empty());
+    assert!(rt.state.weather.inflight.is_empty());
 
     paste(&mut rt, "o");
     assert_eq!(rt.state.query.text, "wo");
@@ -56,12 +56,12 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
         rt.state.query.text, "w",
         "root query stays intact behind the view"
     );
-    assert!(rt.state.weather_city_query.text.is_empty());
+    assert!(rt.state.weather.city_query.text.is_empty());
     assert_eq!(
-        rt.state.weather_hero_prev, None,
+        rt.state.weather.hero_prev, None,
         "opening does not roll the temperature"
     );
-    assert_eq!(rt.state.weather_hero_seen, Some(9));
+    assert_eq!(rt.state.weather.hero_seen, Some(9));
 
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
@@ -105,7 +105,8 @@ fn weather_city_selection_rolls_temperature_and_unit_toggle_converts_instantly()
 
     rt.update(|s, tx| {
         let place = s
-            .weather_cache
+            .weather
+            .cache
             .snapshot_for_city("London")
             .expect("London snapshot")
             .place
@@ -114,7 +115,8 @@ fn weather_city_selection_rolls_temperature_and_unit_toggle_converts_instantly()
     });
     assert_eq!(
         rt.state
-            .weather_selected
+            .weather
+            .selected
             .as_ref()
             .map(|place| place.name.as_str()),
         Some("London")
@@ -125,18 +127,18 @@ fn weather_city_selection_rolls_temperature_and_unit_toggle_converts_instantly()
             .map(|snapshot| snapshot.place.name),
         Some("London".to_owned())
     );
-    assert_eq!(rt.state.weather_hero_prev, Some(9));
-    assert_eq!(rt.state.weather_hero_seen, Some(11));
-    assert_eq!(rt.state.weather_hero_token, 1);
+    assert_eq!(rt.state.weather.hero_prev, Some(9));
+    assert_eq!(rt.state.weather.hero_seen, Some(11));
+    assert_eq!(rt.state.weather.hero_token, 1);
 
     rt.update(|s, tx| s.set_weather_unit(WeatherUnit::Fahrenheit, tx));
     assert_eq!(
         rt.state.settings.evaluation.weather_unit,
         WeatherUnit::Fahrenheit
     );
-    assert_eq!(rt.state.weather_hero_prev, Some(11));
-    assert_eq!(rt.state.weather_hero_seen, Some(52));
-    assert_eq!(rt.state.weather_hero_token, 2);
+    assert_eq!(rt.state.weather.hero_prev, Some(11));
+    assert_eq!(rt.state.weather.hero_seen, Some(52));
+    assert_eq!(rt.state.weather.hero_token, 2);
     assert!(
         rt.state
             .eval
@@ -147,20 +149,21 @@ fn weather_city_selection_rolls_temperature_and_unit_toggle_converts_instantly()
 
     // Esc clears an active city search first, leaving the weather view open.
     rt.update(|s, _| {
-        s.weather_city_query = rune::TextEdit::new("London");
-        s.weather_search_results = vec![
-            s.weather_cache
+        s.weather.city_query = rune::TextEdit::new("London");
+        s.weather.search_results = vec![
+            s.weather
+                .cache
                 .snapshot_for_city("London")
                 .expect("London snapshot")
                 .place
                 .clone(),
         ];
-        s.weather_search_selected = 0;
+        s.weather.search_selected = 0;
     });
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, Some(SubView::Weather));
-    assert!(rt.state.weather_city_query.text.is_empty());
-    assert!(rt.state.weather_search_results.is_empty());
+    assert!(rt.state.weather.city_query.text.is_empty());
+    assert!(rt.state.weather.search_results.is_empty());
 
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
@@ -197,7 +200,7 @@ fn weather_tab_toggles_units_even_during_city_search() {
         "Weather unit switches must not show a success banner"
     );
     assert!(rt.state.weather_search_active());
-    assert_eq!(rt.state.weather_city_query.text, "London");
+    assert_eq!(rt.state.weather.city_query.text, "London");
 
     send(&mut rt, key(Key::Tab));
     assert_eq!(
@@ -247,7 +250,8 @@ fn weather_refresh_success_and_failure_update_cache_without_blanking() {
         );
         let snapshot = fixtures::demo_weather_snapshot(s.now, None);
         let place = snapshot.place.clone();
-        s.weather_inflight
+        s.weather
+            .inflight
             .insert(crate::eval::live::weather::AUTO_INFLIGHT_KEY.to_owned());
         s.finish_weather_refresh(
             crate::eval::live::weather::WeatherRefreshOutcome {
@@ -259,9 +263,9 @@ fn weather_refresh_success_and_failure_update_cache_without_blanking() {
             },
             tx,
         );
-        assert!(s.weather_inflight.is_empty());
-        assert!(s.weather_error.is_none());
-        assert!(s.weather_cache.auto_snapshot().is_some());
+        assert!(s.weather.inflight.is_empty());
+        assert!(s.weather.error.is_none());
+        assert!(s.weather.cache.auto_snapshot().is_some());
         assert_eq!(
             s.eval
                 .live
@@ -271,15 +275,16 @@ fn weather_refresh_success_and_failure_update_cache_without_blanking() {
         );
 
         // A later refresh failure keeps the cached card and records the error.
-        s.weather_inflight
+        s.weather
+            .inflight
             .insert(crate::eval::live::weather::AUTO_INFLIGHT_KEY.to_owned());
         s.finish_weather_error(
             crate::eval::live::weather::AUTO_INFLIGHT_KEY.to_owned(),
             "offline".to_owned(),
             tx,
         );
-        assert!(s.weather_inflight.is_empty());
-        assert_eq!(s.weather_error.as_deref(), Some("offline"));
+        assert!(s.weather.inflight.is_empty());
+        assert_eq!(s.weather.error.as_deref(), Some("offline"));
         assert_eq!(
             s.eval
                 .live
@@ -301,14 +306,15 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
         fixtures::scene_weather_view(s);
         install_london_weather(s);
         let place = s
-            .weather_cache
+            .weather
+            .cache
             .snapshot_for_city("London")
             .expect("London snapshot")
             .place
             .clone();
-        s.weather_selected = Some(place.clone());
-        s.weather_cache.selected_location = Some(place);
-        s.weather_hero_seen = Some(11);
+        s.weather.selected = Some(place.clone());
+        s.weather.cache.selected_location = Some(place);
+        s.weather.hero_seen = Some(11);
         s.refresh_overlays();
     });
     rt.frame(1.0 / 60.0);
@@ -316,7 +322,8 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
 
     let london = rt
         .state
-        .weather_cache
+        .weather
+        .cache
         .snapshot_for_city("London")
         .expect("London snapshot")
         .place
@@ -347,14 +354,15 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
     };
     rt.update(|s, tx| {
         s.select_weather_place(paris.clone(), tx);
-        s.weather_inflight.insert(place_inflight_key(&paris));
+        s.weather.inflight.insert(place_inflight_key(&paris));
         s.invalidate_snapshot();
     });
     rt.frame(1.0 / 60.0);
 
     assert_eq!(
         rt.state
-            .weather_selected
+            .weather
+            .selected
             .as_ref()
             .map(|place| place.name.as_str()),
         Some("Paris")
@@ -365,7 +373,7 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
             .map(|snapshot| snapshot.place.name),
         Some("London".to_owned())
     );
-    assert!(rt.state.weather_stationary);
+    assert!(rt.state.weather.stationary);
     assert!(rt.find("weather-hero").is_some());
     assert!(rt.find("weather-placeholder").is_none());
     assert_eq!(
@@ -399,8 +407,8 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
             .map(|snapshot| snapshot.current.temp_c),
         Some(11.0)
     );
-    assert_eq!(rt.state.weather_hero_seen, Some(11));
-    assert_eq!(rt.state.weather_hero_token, 0);
+    assert_eq!(rt.state.weather.hero_seen, Some(11));
+    assert_eq!(rt.state.weather.hero_token, 0);
     assert_rect(&rt, "weather-hero", initial_hero);
     assert_rect(&rt, "weather-hourly", initial_hourly);
 
@@ -408,7 +416,7 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
         s.finish_weather_error(place_inflight_key(&paris), "offline".to_owned(), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.weather_error.as_deref(), Some("offline"));
+    assert_eq!(rt.state.weather.error.as_deref(), Some("offline"));
     assert_eq!(
         rt.state
             .displayed_weather_snapshot()
@@ -426,7 +434,7 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
     );
 
     rt.update(|s, tx| {
-        s.weather_inflight.insert(place_inflight_key(&paris));
+        s.weather.inflight.insert(place_inflight_key(&paris));
         let mut snapshot =
             fixtures::demo_weather_snapshot(s.now, Some(("Paris", "FR", 48.8566, 2.3522)));
         snapshot.place = paris.clone();
@@ -446,18 +454,18 @@ fn weather_location_changes_keep_the_old_view_until_the_new_snapshot_arrives() {
     });
     rt.frame(1.0 / 60.0);
 
-    assert_eq!(rt.state.weather_error, None);
-    assert!(rt.state.weather_retained_snapshot.is_none());
+    assert_eq!(rt.state.weather.error, None);
+    assert!(rt.state.weather.retained_snapshot.is_none());
     assert_eq!(
         rt.state
             .displayed_weather_snapshot()
             .map(|snapshot| snapshot.place.name),
         Some("Paris".to_owned())
     );
-    assert_eq!(rt.state.weather_hero_prev, Some(11));
-    assert_eq!(rt.state.weather_hero_seen, Some(18));
-    assert_eq!(rt.state.weather_hero_token, 1);
-    assert!(rt.state.weather_stationary);
+    assert_eq!(rt.state.weather.hero_prev, Some(11));
+    assert_eq!(rt.state.weather.hero_seen, Some(18));
+    assert_eq!(rt.state.weather.hero_token, 1);
+    assert!(rt.state.weather.stationary);
     assert!(rt.find("weather-placeholder").is_none());
     assert_eq!(
         element_paths_for_key(&rt, "weather-content"),
@@ -484,14 +492,15 @@ fn weather_unit_toggle_rolls_retained_temperature_while_city_loads() {
         fixtures::scene_weather_view(s);
         install_london_weather(s);
         let place = s
-            .weather_cache
+            .weather
+            .cache
             .snapshot_for_city("London")
             .expect("London snapshot")
             .place
             .clone();
-        s.weather_selected = Some(place.clone());
-        s.weather_cache.selected_location = Some(place);
-        s.weather_hero_seen = Some(11);
+        s.weather.selected = Some(place.clone());
+        s.weather.cache.selected_location = Some(place);
+        s.weather.hero_seen = Some(11);
         s.refresh_overlays();
     });
     rt.frame(1.0 / 60.0);
@@ -500,7 +509,7 @@ fn weather_unit_toggle_rolls_retained_temperature_while_city_loads() {
         let paris =
             fixtures::demo_weather_snapshot(s.now, Some(("Paris", "FR", 48.8566, 2.3522))).place;
         s.select_weather_place(paris.clone(), tx);
-        s.weather_inflight.insert(place_inflight_key(&paris));
+        s.weather.inflight.insert(place_inflight_key(&paris));
         s.invalidate_snapshot();
     });
     rt.frame(1.0 / 60.0);
@@ -516,9 +525,9 @@ fn weather_unit_toggle_rolls_retained_temperature_while_city_loads() {
             .map(|snapshot| snapshot.place.name),
         Some("London".to_owned())
     );
-    assert_eq!(rt.state.weather_hero_prev, Some(11));
-    assert_eq!(rt.state.weather_hero_seen, Some(52));
-    assert_eq!(rt.state.weather_hero_token, 1);
+    assert_eq!(rt.state.weather.hero_prev, Some(11));
+    assert_eq!(rt.state.weather.hero_seen, Some(52));
+    assert_eq!(rt.state.weather.hero_token, 1);
     assert!(rt.state.notice.is_none());
     assert!(rt.find("weather-hero").is_some());
     assert!(rt.find("weather-placeholder").is_none());
@@ -560,7 +569,7 @@ fn weather_default_location_reaches_local_requests() {
     let (service, rx) = WeatherService::channel_for_test();
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.weather_service = Some(service);
+        s.weather.service = Some(service);
         fixtures::install_demo_weather(s);
         s.settings.evaluation.default_location = "Paris".to_owned();
         s.start_weather_prewarm();
@@ -579,13 +588,13 @@ fn weather_default_location_reaches_local_requests() {
     let (service, rx) = WeatherService::channel_for_test();
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.weather_service = Some(service);
+        s.weather.service = Some(service);
         let snapshot =
             fixtures::demo_weather_snapshot(s.now, Some(("Paris", "FR", 48.8566, 2.3522)));
-        s.weather_cache.auto_location = Some(snapshot.place.clone());
-        s.weather_cache.auto_location_at = s.now;
-        s.weather_cache.auto_source = Some("paris".to_owned());
-        s.weather_cache.upsert(snapshot);
+        s.weather.cache.auto_location = Some(snapshot.place.clone());
+        s.weather.cache.auto_location_at = s.now;
+        s.weather.cache.auto_source = Some("paris".to_owned());
+        s.weather.cache.upsert(snapshot);
         s.settings.evaluation.default_location = "Old".to_owned();
         s.eval.live_intent = Some(crate::eval::live::LiveIntent::Weather {
             city: String::new(),
@@ -612,12 +621,12 @@ fn clearing_default_location_requests_ip_geolocation() {
     let (service, rx) = WeatherService::channel_for_test();
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.weather_service = Some(service);
+        s.weather.service = Some(service);
         let paris = fixtures::demo_weather_snapshot(s.now, Some(("Paris", "FR", 48.8566, 2.3522)));
-        s.weather_cache.auto_location = Some(paris.place.clone());
-        s.weather_cache.auto_location_at = s.now;
-        s.weather_cache.auto_source = Some("paris".to_owned());
-        s.weather_cache.upsert(paris);
+        s.weather.cache.auto_location = Some(paris.place.clone());
+        s.weather.cache.auto_location_at = s.now;
+        s.weather.cache.auto_source = Some("paris".to_owned());
+        s.weather.cache.upsert(paris);
         s.settings.evaluation.default_location = "Paris".to_owned();
         s.eval.location_draft = rune::TextEdit::new("");
         s.apply_eval_settings();
@@ -647,15 +656,15 @@ fn default_location_prewarm_replaces_different_auto_place() {
     let (service, rx) = WeatherService::channel_for_test();
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.weather_service = Some(service);
+        s.weather.service = Some(service);
         let london =
             fixtures::demo_weather_snapshot(s.now, Some(("London", "GB", 51.5072, -0.1276)));
         let paris = fixtures::demo_weather_snapshot(s.now, Some(("Paris", "FR", 48.8566, 2.3522)));
-        s.weather_cache.auto_location = Some(london.place.clone());
-        s.weather_cache.auto_location_at = s.now;
-        s.weather_cache.auto_source = None;
-        s.weather_cache.upsert(london);
-        s.weather_cache.upsert(paris);
+        s.weather.cache.auto_location = Some(london.place.clone());
+        s.weather.cache.auto_location_at = s.now;
+        s.weather.cache.auto_source = None;
+        s.weather.cache.upsert(london);
+        s.weather.cache.upsert(paris);
         s.settings.evaluation.default_location = "Paris".to_owned();
         s.start_weather_prewarm();
     });
@@ -678,7 +687,7 @@ fn forced_default_location_change_replaces_inflight_and_rejects_stale_outcome() 
     let (service, rx) = WeatherService::channel_for_test();
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.weather_service = Some(service);
+        s.weather.service = Some(service);
         s.settings.evaluation.default_location = "Paris".to_owned();
         s.start_weather_prewarm();
     });
@@ -698,7 +707,7 @@ fn forced_default_location_change_replaces_inflight_and_rejects_stale_outcome() 
         } => assert_eq!(default_location, "London"),
         _ => panic!("expected Local request"),
     }
-    assert!(rt.state.weather_inflight.contains("auto"));
+    assert!(rt.state.weather.inflight.contains("auto"));
     rt.update(|s, tx| {
         let paris = fixtures::demo_weather_snapshot(s.now, Some(("Paris", "FR", 48.8566, 2.3522)));
         let place = paris.place.clone();
@@ -714,7 +723,7 @@ fn forced_default_location_change_replaces_inflight_and_rejects_stale_outcome() 
         );
         assert!(s.displayed_weather_snapshot().is_none());
         assert!(
-            s.weather_inflight.contains("auto"),
+            s.weather.inflight.contains("auto"),
             "stale Paris outcome must not clear the London in-flight marker"
         );
 
@@ -736,7 +745,7 @@ fn forced_default_location_change_replaces_inflight_and_rejects_stale_outcome() 
                 .map(|snapshot| snapshot.place.name),
             Some("London".to_owned())
         );
-        assert!(!s.weather_inflight.contains("auto"));
+        assert!(!s.weather.inflight.contains("auto"));
     });
 }
 
@@ -771,7 +780,7 @@ fn stale_compact_city_weather_results_are_discarded() {
             },
             tx,
         );
-        assert!(s.weather_cache.snapshot_for_city("tokyo").is_none());
+        assert!(s.weather.cache.snapshot_for_city("tokyo").is_none());
         assert!(s.eval.live.as_ref().is_some_and(|eval| eval.is_loading()));
         s.finish_weather_error(
             city_inflight_key("tokyo"),
@@ -794,7 +803,7 @@ fn stale_compact_city_weather_results_are_discarded() {
             },
             tx,
         );
-        assert!(s.weather_cache.snapshot_for_city("london").is_some());
+        assert!(s.weather.cache.snapshot_for_city("london").is_some());
         assert!(s.eval.live.as_ref().is_some_and(|eval| !eval.is_loading()));
     });
 }

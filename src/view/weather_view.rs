@@ -243,13 +243,13 @@ fn weather_temperature_el(s: &AppState, snapshot: &weather::WeatherSnapshot, imp
     let previous = if reduced_motion() {
         None
     } else {
-        s.weather_hero_prev
+        s.weather.hero_prev
     };
     let old_val = previous.unwrap_or(current_val);
     let animate = previous.is_some_and(|old| old != current_val);
     let new_places = current_val.abs().to_string().len().max(1);
     let font = theme::style(FONT_SIZE, 480.0).lh(LINE_H);
-    let token = s.weather_hero_token;
+    let token = s.weather.hero_token;
     let up = current_val > old_val;
     let mut digits = row().key("weather-temperature-digits").gap(0.0).center_y();
     if current_val < 0 {
@@ -615,8 +615,8 @@ fn weather_details(snapshot: &weather::WeatherSnapshot, imperial: bool) -> El {
 }
 
 fn weather_search_overlay(s: &AppState) -> El {
-    let result_rows = s.weather_search_results.len().min(6);
-    let pending_rows = usize::from(s.weather_search_pending && result_rows > 0);
+    let result_rows = s.weather.search_results.len().min(6);
+    let pending_rows = usize::from(s.weather.search_pending && result_rows > 0);
     let panel_height = if result_rows == 0 {
         52.0
     } else {
@@ -630,10 +630,10 @@ fn weather_search_overlay(s: &AppState) -> El {
         .radius(12.0)
         .fill(theme::dialog_fill())
         .border(1.0, theme::border_soft());
-    if s.weather_search_results.is_empty() {
-        let (message, color) = if s.weather_search_pending {
+    if s.weather.search_results.is_empty() {
+        let (message, color) = if s.weather.search_pending {
             ("Searching cities…", theme::muted())
-        } else if let Some(err) = &s.weather_search_error {
+        } else if let Some(err) = &s.weather.search_error {
             (err.as_str(), theme::rose())
         } else {
             ("No cities found", theme::muted())
@@ -653,9 +653,10 @@ fn weather_search_overlay(s: &AppState) -> El {
         );
     } else {
         let selected_index = s
-            .weather_search_selected
-            .min(s.weather_search_results.len().saturating_sub(1));
-        for (index, place) in s.weather_search_results.iter().take(6).enumerate() {
+            .weather
+            .search_selected
+            .min(s.weather.search_results.len().saturating_sub(1));
+        for (index, place) in s.weather.search_results.iter().take(6).enumerate() {
             let selected = index == selected_index;
             let subtitle = place.search_subtitle();
             let place_on_press = place.clone();
@@ -724,7 +725,7 @@ fn weather_search_overlay(s: &AppState) -> El {
                     ),
             );
         }
-        if s.weather_search_pending {
+        if s.weather.search_pending {
             panel = panel.child(
                 row()
                     .key("weather-search-more")
@@ -791,10 +792,11 @@ pub(super) fn weather_view(s: &AppState) -> El {
     let snapshot = s.displayed_weather_snapshot();
     let imperial = s.weather_display_imperial();
     let loading = s
-        .weather_inflight
+        .weather
+        .inflight
         .contains(&s.weather_inflight_key_selected());
     let mut content = col().key("weather-content").w_full().gap(12.0);
-    if let Some(error) = s.weather_error.as_deref() {
+    if let Some(error) = s.weather.error.as_deref() {
         content = content.child(weather_error_banner(s, error, snapshot.is_some()));
     }
     match snapshot.as_ref() {
@@ -827,7 +829,7 @@ pub(super) fn weather_view(s: &AppState) -> El {
         .key("weather-view")
         .w_full()
         .h_full()
-        .transition(if s.weather_stationary {
+        .transition(if s.weather.stationary {
             Transition::none()
         } else {
             enter_anim(0.0, 8.0)

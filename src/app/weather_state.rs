@@ -22,20 +22,20 @@ impl AppState {
     }
 
     pub(crate) fn selected_weather_snapshot(&self) -> Option<weather::WeatherSnapshot> {
-        if let Some(place) = &self.weather_selected {
-            self.weather_cache.snapshot_at(place).cloned()
+        if let Some(place) = &self.weather.selected {
+            self.weather.cache.snapshot_at(place).cloned()
         } else {
-            self.weather_cache.auto_snapshot().cloned()
+            self.weather.cache.auto_snapshot().cloned()
         }
     }
 
     pub(crate) fn displayed_weather_snapshot(&self) -> Option<weather::WeatherSnapshot> {
         self.selected_weather_snapshot()
-            .or_else(|| self.weather_retained_snapshot.clone())
+            .or_else(|| self.weather.retained_snapshot.clone())
     }
 
     pub(crate) fn weather_inflight_key_selected(&self) -> String {
-        if let Some(place) = &self.weather_selected {
+        if let Some(place) = &self.weather.selected {
             weather::place_inflight_key(place)
         } else {
             weather::AUTO_INFLIGHT_KEY.to_owned()
@@ -55,8 +55,8 @@ impl AppState {
     }
 
     pub fn retry_selected_weather(&mut self, tx: &mut Tx) {
-        self.weather_error = None;
-        self.weather_stationary = true;
+        self.weather.error = None;
+        self.weather.stationary = true;
         self.ensure_selected_weather(true);
         self.invalidate_snapshot();
         if self.visible {
@@ -74,7 +74,7 @@ impl AppState {
     }
 
     pub(super) fn ensure_local_weather(&mut self, force: bool) {
-        if let Some(place) = self.weather_selected.clone() {
+        if let Some(place) = self.weather.selected.clone() {
             self.ensure_place_weather(&place, force);
         } else {
             self.ensure_auto_weather(force);
@@ -91,31 +91,32 @@ impl AppState {
             return;
         }
         let key = weather::AUTO_INFLIGHT_KEY.to_owned();
-        if self.weather_inflight.contains(&key) && !force {
+        if self.weather.inflight.contains(&key) && !force {
             return;
         }
         let default_location = self.settings.evaluation.default_location.trim().to_owned();
         let desired_source = self.desired_auto_source();
-        let fresh = self.weather_cache.auto_source == desired_source
+        let fresh = self.weather.cache.auto_source == desired_source
             && self
-                .weather_cache
+                .weather
+                .cache
                 .auto_snapshot()
                 .is_some_and(|snapshot| !snapshot.is_stale(self.now));
         if !force && fresh {
             return;
         }
-        let Some(service) = self.weather_service.clone() else {
+        let Some(service) = self.weather.service.clone() else {
             return;
         };
         let now = self.now;
-        let place_hint = if desired_source.is_none() && self.weather_cache.auto_source.is_none() {
-            self.weather_cache.auto_location.clone().filter(|_| {
-                now.saturating_sub(self.weather_cache.auto_location_at) < weather::GEO_TTL_SECS
+        let place_hint = if desired_source.is_none() && self.weather.cache.auto_source.is_none() {
+            self.weather.cache.auto_location.clone().filter(|_| {
+                now.saturating_sub(self.weather.cache.auto_location_at) < weather::GEO_TTL_SECS
             })
         } else {
             None
         };
-        self.weather_inflight.insert(key);
+        self.weather.inflight.insert(key);
         service.local(place_hint, default_location);
     }
 
@@ -124,21 +125,22 @@ impl AppState {
             return;
         }
         let key = weather::place_inflight_key(place);
-        if self.weather_inflight.contains(&key) {
+        if self.weather.inflight.contains(&key) {
             return;
         }
         if !force
             && self
-                .weather_cache
+                .weather
+                .cache
                 .snapshot_at(place)
                 .is_some_and(|snapshot| !snapshot.is_stale(self.now))
         {
             return;
         }
-        let Some(service) = self.weather_service.clone() else {
+        let Some(service) = self.weather.service.clone() else {
             return;
         };
-        self.weather_inflight.insert(key);
+        self.weather.inflight.insert(key);
         service.place(place.clone());
     }
 
@@ -152,23 +154,25 @@ impl AppState {
             return;
         }
         let key = weather::city_inflight_key(city);
-        if self.weather_inflight.contains(&key) {
+        if self.weather.inflight.contains(&key) {
             return;
         }
         if !force
             && self
-                .weather_cache
+                .weather
+                .cache
                 .snapshot_for_city(city)
                 .is_some_and(|snapshot| !snapshot.is_stale(self.now))
         {
             return;
         }
-        let Some(service) = self.weather_service.clone() else {
+        let Some(service) = self.weather.service.clone() else {
             return;
         };
-        self.weather_inflight
+        self.weather
+            .inflight
             .retain(|key| !key.starts_with("city:"));
-        self.weather_inflight.insert(key);
+        self.weather.inflight.insert(key);
         service.city(city.to_owned());
     }
 
@@ -191,13 +195,13 @@ impl AppState {
         let cached = if city.is_empty() {
             self.displayed_weather_snapshot()
         } else {
-            self.weather_cache.snapshot_for_city(city).cloned()
+            self.weather.cache.snapshot_for_city(city).cloned()
         };
         if let Some(snapshot) = cached {
             let result = self.weather_result(&snapshot, &q);
             self.eval.live_intent = Some(intent);
             self.eval.live = Some(result);
-            self.weather_error = None;
+            self.weather.error = None;
             self.invalidate_snapshot();
             if city.is_empty() {
                 self.ensure_local_weather(force);
@@ -237,7 +241,7 @@ impl AppState {
         let snapshot = if city.is_empty() {
             self.displayed_weather_snapshot()
         } else {
-            self.weather_cache.snapshot_for_city(&city).cloned()
+            self.weather.cache.snapshot_for_city(&city).cloned()
         };
         let Some(snapshot) = snapshot else {
             return;
@@ -254,7 +258,7 @@ impl AppState {
 
     pub(super) fn persist_weather_cache(&self) {
         if let Some(path) = self.paths.weather_cache.as_deref() {
-            let _ = weather::save_cache(path, &self.weather_cache);
+            let _ = weather::save_cache(path, &self.weather.cache);
         }
     }
 
@@ -268,12 +272,12 @@ impl AppState {
         };
         let current =
             weather::display_temp_rounded(snapshot.current.temp_c, self.weather_display_imperial());
-        match self.weather_hero_seen {
-            None => self.weather_hero_seen = Some(current),
+        match self.weather.hero_seen {
+            None => self.weather.hero_seen = Some(current),
             Some(seen) if seen != current => {
-                self.weather_hero_prev = Some(seen);
-                self.weather_hero_seen = Some(current);
-                self.weather_hero_token = self.weather_hero_token.wrapping_add(1);
+                self.weather.hero_prev = Some(seen);
+                self.weather.hero_seen = Some(current);
+                self.weather.hero_token = self.weather.hero_token.wrapping_add(1);
             }
             Some(_) => {}
         }
@@ -283,7 +287,7 @@ impl AppState {
         if outcome.is_auto && outcome.auto_source != self.desired_auto_source() {
             return;
         }
-        self.weather_inflight.remove(&outcome.inflight_key);
+        self.weather.inflight.remove(&outcome.inflight_key);
         if !self.settings.evaluation.enable_weather {
             self.invalidate_snapshot();
             return;
@@ -295,26 +299,27 @@ impl AppState {
         }
         let now = self.now.max(outcome.snapshot.fetched_at);
         if outcome.is_auto {
-            self.weather_cache.auto_location = Some(outcome.place.clone());
-            self.weather_cache.auto_location_at = now;
-            self.weather_cache.auto_source = outcome.auto_source.clone();
+            self.weather.cache.auto_location = Some(outcome.place.clone());
+            self.weather.cache.auto_location_at = now;
+            self.weather.cache.auto_source = outcome.auto_source.clone();
         }
-        self.weather_cache.upsert(outcome.snapshot);
+        self.weather.cache.upsert(outcome.snapshot);
         self.persist_weather_cache();
         if self.selected_weather_snapshot().is_some() {
-            self.weather_retained_snapshot = None;
+            self.weather.retained_snapshot = None;
         }
-        self.weather_stationary = true;
-        if self.weather_error.is_some() {
+        self.weather.stationary = true;
+        if self.weather.error.is_some() {
             let clears_selected_error = if outcome.is_auto {
-                self.weather_selected.is_none()
+                self.weather.selected.is_none()
             } else {
-                self.weather_selected
+                self.weather
+                    .selected
                     .as_ref()
                     .is_some_and(|selected| selected.key() == outcome.place.key())
             };
             if clears_selected_error {
-                self.weather_error = None;
+                self.weather.error = None;
             }
         }
         self.refresh_live_eval_from_weather();
@@ -328,9 +333,9 @@ impl AppState {
 
     pub fn finish_weather_error(&mut self, inflight_key: String, err: String, tx: &mut Tx) {
         if inflight_key.is_empty() {
-            self.weather_inflight.clear();
+            self.weather.inflight.clear();
         } else {
-            self.weather_inflight.remove(&inflight_key);
+            self.weather.inflight.remove(&inflight_key);
         }
         if !self.settings.evaluation.enable_weather {
             return;
@@ -342,7 +347,7 @@ impl AppState {
         }
         let selected_key = self.weather_inflight_key_selected();
         if inflight_key.is_empty() || inflight_key == selected_key {
-            self.weather_error = Some(err.clone());
+            self.weather.error = Some(err.clone());
         }
         let current_weather_intent =
             crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation).or_else(
@@ -363,7 +368,7 @@ impl AppState {
         );
         let has_snapshot = match current_weather_intent {
             Some(crate::eval::live::LiveIntent::Weather { city }) if !city.is_empty() => {
-                self.weather_cache.snapshot_for_city(&city).is_some()
+                self.weather.cache.snapshot_for_city(&city).is_some()
             }
             Some(crate::eval::live::LiveIntent::Weather { .. }) => {
                 self.displayed_weather_snapshot().is_some()
@@ -383,7 +388,7 @@ impl AppState {
         if current_weather_query && self.subview != Some(SubView::Weather) {
             self.notice = Some(Notice::error(err));
         }
-        self.weather_stationary = true;
+        self.weather.stationary = true;
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -398,21 +403,22 @@ impl AppState {
         result: Result<Vec<weather::WeatherPlace>, String>,
         tx: &mut Tx,
     ) {
-        if generation != self.weather_search_generation || self.subview != Some(SubView::Weather) {
+        if generation != self.weather.search_generation || self.subview != Some(SubView::Weather) {
             return;
         }
-        self.weather_search_pending = false;
+        self.weather.search_pending = false;
         match result {
             Ok(places) => {
-                self.weather_search_cache
+                self.weather
+                    .search_cache
                     .insert(query.trim().to_ascii_lowercase(), places.clone());
-                self.weather_search_results = places;
-                self.weather_search_selected = 0;
-                self.weather_search_error = None;
+                self.weather.search_results = places;
+                self.weather.search_selected = 0;
+                self.weather.search_error = None;
             }
             Err(err) => {
-                self.weather_search_results.clear();
-                self.weather_search_error = Some(err);
+                self.weather.search_results.clear();
+                self.weather.search_error = Some(err);
             }
         }
         self.invalidate_snapshot();
@@ -423,14 +429,14 @@ impl AppState {
     }
 
     pub fn on_weather_city_query_changed(&mut self, tx: &mut Tx) {
-        let query = self.weather_city_query.text.trim().to_owned();
-        let generation = self.weather_search_generation.wrapping_add(1);
-        self.weather_search_generation = generation;
-        self.weather_search_selected = 0;
-        self.weather_search_error = None;
+        let query = self.weather.city_query.text.trim().to_owned();
+        let generation = self.weather.search_generation.wrapping_add(1);
+        self.weather.search_generation = generation;
+        self.weather.search_selected = 0;
+        self.weather.search_error = None;
         if query.is_empty() {
-            self.weather_search_results.clear();
-            self.weather_search_pending = false;
+            self.weather.search_results.clear();
+            self.weather.search_pending = false;
             self.invalidate_snapshot();
             if self.visible {
                 self.animate_if_enabled(tx);
@@ -439,9 +445,9 @@ impl AppState {
             return;
         }
         let key = query.to_ascii_lowercase();
-        if let Some(cached) = self.weather_search_cache.get(&key).cloned() {
-            self.weather_search_results = cached;
-            self.weather_search_pending = false;
+        if let Some(cached) = self.weather.search_cache.get(&key).cloned() {
+            self.weather.search_results = cached;
+            self.weather.search_pending = false;
             self.invalidate_snapshot();
             if self.visible {
                 self.recompute(false);
@@ -451,7 +457,7 @@ impl AppState {
         // Show matching recent places immediately while the network search runs.
         let mut local: Vec<weather::WeatherPlace> = Vec::new();
         if key.chars().count() >= 2 {
-            for snapshot in &self.weather_cache.snapshots {
+            for snapshot in &self.weather.cache.snapshots {
                 if snapshot.place.name.to_ascii_lowercase().contains(&key)
                     && !local.iter().any(|p| p.key() == snapshot.place.key())
                 {
@@ -460,10 +466,10 @@ impl AppState {
             }
         }
         local.truncate(6);
-        self.weather_search_results = local;
-        self.weather_search_pending = query.chars().count() >= 2;
-        if let Some(service) = &self.weather_service
-            && self.weather_search_pending
+        self.weather.search_results = local;
+        self.weather.search_pending = query.chars().count() >= 2;
+        if let Some(service) = &self.weather.service
+            && self.weather.search_pending
         {
             service.search(generation, query);
         }
@@ -475,12 +481,12 @@ impl AppState {
     }
 
     pub fn move_weather_search(&mut self, delta: isize, tx: &mut Tx) {
-        let len = self.weather_search_results.len();
+        let len = self.weather.search_results.len();
         if len == 0 {
             return;
         }
-        self.weather_search_selected =
-            (self.weather_search_selected as isize + delta).clamp(0, len as isize - 1) as usize;
+        self.weather.search_selected =
+            (self.weather.search_selected as isize + delta).clamp(0, len as isize - 1) as usize;
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -489,12 +495,12 @@ impl AppState {
     }
 
     pub fn clear_weather_city_search(&mut self, tx: &mut Tx) {
-        self.weather_city_query = TextEdit::new("");
-        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
-        self.weather_search_results.clear();
-        self.weather_search_selected = 0;
-        self.weather_search_pending = false;
-        self.weather_search_error = None;
+        self.weather.city_query = TextEdit::new("");
+        self.weather.search_generation = self.weather.search_generation.wrapping_add(1);
+        self.weather.search_results.clear();
+        self.weather.search_selected = 0;
+        self.weather.search_pending = false;
+        self.weather.search_error = None;
         self.invalidate_snapshot();
         if self.visible {
             self.recompute(false);
@@ -504,22 +510,22 @@ impl AppState {
 
     pub fn select_weather_place(&mut self, place: weather::WeatherPlace, tx: &mut Tx) {
         let retained = self.displayed_weather_snapshot();
-        self.weather_selected = Some(place.clone());
-        self.weather_cache.selected_location = Some(place.clone());
+        self.weather.selected = Some(place.clone());
+        self.weather.cache.selected_location = Some(place.clone());
         self.persist_weather_cache();
-        self.weather_error = None;
-        self.weather_city_query = TextEdit::new("");
-        self.weather_search_results.clear();
-        self.weather_search_selected = 0;
-        self.weather_search_pending = false;
-        self.weather_search_error = None;
-        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
-        self.weather_retained_snapshot = if self.selected_weather_snapshot().is_some() {
+        self.weather.error = None;
+        self.weather.city_query = TextEdit::new("");
+        self.weather.search_results.clear();
+        self.weather.search_selected = 0;
+        self.weather.search_pending = false;
+        self.weather.search_error = None;
+        self.weather.search_generation = self.weather.search_generation.wrapping_add(1);
+        self.weather.retained_snapshot = if self.selected_weather_snapshot().is_some() {
             None
         } else {
             retained
         };
-        self.weather_stationary = true;
+        self.weather.stationary = true;
         self.ensure_place_weather(&place, false);
         self.refresh_live_eval_from_weather();
         self.sync_weather_hero();
@@ -532,10 +538,12 @@ impl AppState {
 
     pub fn select_weather_search_result(&mut self, tx: &mut Tx) {
         let Some(place) = self
-            .weather_search_results
+            .weather
+            .search_results
             .get(
-                self.weather_search_selected
-                    .min(self.weather_search_results.len().saturating_sub(1)),
+                self.weather
+                    .search_selected
+                    .min(self.weather.search_results.len().saturating_sub(1)),
             )
             .cloned()
         else {
@@ -554,7 +562,7 @@ impl AppState {
             self.settings.evaluation.weather_unit = previous;
             self.notice = Some(Notice::error(format!("Could not save Weather unit: {err}")));
         } else {
-            self.weather_stationary = true;
+            self.weather.stationary = true;
             self.refresh_live_eval_from_weather();
             self.sync_weather_hero();
         }
@@ -583,29 +591,30 @@ impl AppState {
         };
         if !city.is_empty() {
             let Some(place) = self
-                .weather_cache
+                .weather
+                .cache
                 .snapshot_for_city(&city)
                 .map(|snapshot| snapshot.place.clone())
             else {
                 return;
             };
-            self.weather_selected = Some(place.clone());
-            self.weather_cache.selected_location = Some(place);
+            self.weather.selected = Some(place.clone());
+            self.weather.cache.selected_location = Some(place);
             self.persist_weather_cache();
         }
-        self.weather_return_query = query;
-        self.weather_city_query = TextEdit::new("");
-        self.weather_search_results.clear();
-        self.weather_search_selected = 0;
-        self.weather_search_pending = false;
-        self.weather_search_error = None;
-        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
-        self.weather_error = None;
-        self.weather_hero_prev = None;
-        self.weather_hero_seen = self.displayed_weather_snapshot().map(|snapshot| {
+        self.weather.return_query = query;
+        self.weather.city_query = TextEdit::new("");
+        self.weather.search_results.clear();
+        self.weather.search_selected = 0;
+        self.weather.search_pending = false;
+        self.weather.search_error = None;
+        self.weather.search_generation = self.weather.search_generation.wrapping_add(1);
+        self.weather.error = None;
+        self.weather.hero_prev = None;
+        self.weather.hero_seen = self.displayed_weather_snapshot().map(|snapshot| {
             weather::display_temp_rounded(snapshot.current.temp_c, self.weather_display_imperial())
         });
-        self.weather_stationary = false;
+        self.weather.stationary = false;
         self.open_subview(SubView::Weather, tx);
         self.ensure_selected_weather(false);
         self.invalidate_snapshot();
@@ -616,22 +625,22 @@ impl AppState {
             return;
         }
         self.subview = None;
-        self.weather_stationary = false;
-        self.query = TextEdit::new(self.weather_return_query.clone());
+        self.weather.stationary = false;
+        self.query = TextEdit::new(self.weather.return_query.clone());
         self.query.focused = true;
         let len = self.query.text.len();
         self.query.anchor = len;
         self.query.focus = len;
-        self.weather_return_query.clear();
-        self.weather_city_query = TextEdit::new("");
-        self.weather_search_results.clear();
-        self.weather_search_selected = 0;
-        self.weather_search_pending = false;
-        self.weather_search_error = None;
-        self.weather_search_generation = self.weather_search_generation.wrapping_add(1);
-        self.weather_error = None;
-        self.weather_hero_prev = None;
-        self.weather_hero_seen = None;
+        self.weather.return_query.clear();
+        self.weather.city_query = TextEdit::new("");
+        self.weather.search_results.clear();
+        self.weather.search_selected = 0;
+        self.weather.search_pending = false;
+        self.weather.search_error = None;
+        self.weather.search_generation = self.weather.search_generation.wrapping_add(1);
+        self.weather.error = None;
+        self.weather.hero_prev = None;
+        self.weather.hero_seen = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
         self.reset_panel_state();
@@ -642,7 +651,7 @@ impl AppState {
     }
 
     pub fn weather_search_active(&self) -> bool {
-        self.subview == Some(SubView::Weather) && !self.weather_city_query.text.trim().is_empty()
+        self.subview == Some(SubView::Weather) && !self.weather.city_query.text.trim().is_empty()
     }
 
     pub(crate) fn selected_weather_card(&self) -> bool {

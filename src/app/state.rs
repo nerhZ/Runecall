@@ -17,3 +17,5 @@ mod catalog;
 pub(crate) use catalog::CatalogState;
 mod eval;
 pub(crate) use eval::EvalState;
+mod weather;
+pub(crate) use weather::WeatherState;

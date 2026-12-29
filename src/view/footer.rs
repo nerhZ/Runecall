@@ -175,7 +175,8 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 .child(footer_hint_choices(&["Enter", "Space"], "Copy hex"));
         } else if s.subview == Some(SubView::Weather) {
             let loading = s
-                .weather_inflight
+                .weather
+                .inflight
                 .contains(&s.weather_inflight_key_selected());
             hints = hints
                 .child(weather_attribution(loading))

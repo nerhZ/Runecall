@@ -534,27 +534,7 @@ pub struct AppState {
     pub lib_name: TextEdit,
     pub lib_target: TextEdit,
     pub lib_extra: TextEdit,
-    pub weather_cache: crate::eval::live::weather::WeatherCache,
-    pub weather_inflight: HashSet<String>,
-    pub weather_search_cache: HashMap<String, Vec<crate::eval::live::weather::WeatherPlace>>,
-    pub weather_search_results: Vec<crate::eval::live::weather::WeatherPlace>,
-    pub weather_search_selected: usize,
-    pub weather_search_generation: u64,
-    pub weather_search_pending: bool,
-    pub weather_search_error: Option<String>,
-    pub weather_city_query: TextEdit,
-    /// `None` follows the auto-located place; `Some` is a city chosen in the weather view.
-    pub weather_selected: Option<crate::eval::live::weather::WeatherPlace>,
-    /// Previous rendered snapshot while the newly selected place has no cache entry.
-    pub weather_retained_snapshot: Option<crate::eval::live::weather::WeatherSnapshot>,
-    pub weather_return_query: String,
-    pub weather_error: Option<String>,
-    pub weather_hero_prev: Option<i64>,
-    pub weather_hero_seen: Option<i64>,
-    pub weather_hero_token: u64,
-    /// Keep Weather data updates stationary except for the temperature roll.
-    pub weather_stationary: bool,
-    pub(crate) weather_service: Option<crate::eval::live::weather::WeatherService>,
+    pub weather: WeatherState,
     pub appearance: AppearanceState,
 
     // Scroll metrics reported by Rune scroll viewports (points).

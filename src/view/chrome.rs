@@ -211,7 +211,7 @@ fn plugin_query_placeholder(s: &AppState) -> Option<String> {
 
 fn active_query_edit(s: &AppState) -> &TextEdit {
     if s.subview == Some(SubView::Weather) {
-        &s.weather_city_query
+        &s.weather.city_query
     } else {
         &s.query
     }
@@ -257,7 +257,7 @@ pub(super) fn header(s: &AppState) -> El {
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit(|s: &mut AppState| {
             if s.subview == Some(SubView::Weather) {
-                &mut s.weather_city_query
+                &mut s.weather.city_query
             } else {
                 &mut s.query
             }
