@@ -1,5 +1,13 @@
+use super::cache::*;
+use super::ignore::*;
+use super::paths::*;
+use super::ranking::*;
+use super::scan::*;
 use super::*;
+use crate::model::{FileEntry, Settings};
+use std::fs;
 use std::path::Path;
+use std::path::PathBuf;
 
 fn touch(path: &Path) {
     if let Some(parent) = path.parent() {
