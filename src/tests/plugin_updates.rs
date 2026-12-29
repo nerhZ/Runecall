@@ -40,10 +40,11 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
         s.query = rune::TextEdit::new("a");
         s.on_plugin_query_changed(tx);
     });
-    let gen1 = rt.state.plugin_view.as_ref().unwrap().generation;
+    let gen1 = rt.state.plugins.view.as_ref().unwrap().generation;
     assert!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -52,7 +53,8 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
     );
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -67,7 +69,7 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
         s.query = rune::TextEdit::new("ab");
         s.on_plugin_query_changed(tx);
     });
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().generation, gen1);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().generation, gen1);
     assert_eq!(host.plugin_requests()[before..].len(), 1);
 
     // Stale search_text in the returning frame must not overwrite "ab", and has_more: true
@@ -99,10 +101,10 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
     );
     assert_eq!(rt.state.query.text, "ab");
     assert_eq!(
-        rt.state.plugin_view.as_ref().unwrap().top().unwrap().query,
+        rt.state.plugins.view.as_ref().unwrap().top().unwrap().query,
         "ab"
     );
-    let gen2 = rt.state.plugin_view.as_ref().unwrap().generation;
+    let gen2 = rt.state.plugins.view.as_ref().unwrap().generation;
     assert_eq!(gen2, gen1 + 1);
     let reqs = host.plugin_requests();
     assert_eq!(reqs[before..].len(), 2);
@@ -144,13 +146,14 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
     );
     assert_eq!(rt.state.query.text, "abc");
     assert_eq!(
-        rt.state.plugin_view.as_ref().unwrap().top().unwrap().query,
+        rt.state.plugins.view.as_ref().unwrap().top().unwrap().query,
         "abc"
     );
     assert_eq!(host.plugin_requests()[before..].len(), 2);
     assert!(
         !rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -159,7 +162,8 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
     );
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -227,7 +231,8 @@ fn plugin_ctrl_up_down_jumps_between_sections() {
     );
     let selected = |rt: &Runtime<AppState>| {
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -244,7 +249,8 @@ fn plugin_ctrl_up_down_jumps_between_sections() {
 
     // From the second item of the last section, Ctrl+Down does not jump backward.
     rt.update(|s, _tx| {
-        s.plugin_view
+        s.plugins
+            .view
             .as_mut()
             .unwrap()
             .top_mut()
@@ -281,7 +287,7 @@ fn plugin_toast_auto_dismiss_clears_matching_seq_only() {
             ..RenderFrame::default()
         },
     );
-    assert!(rt.state.plugin_view.as_ref().unwrap().toast.is_some());
+    assert!(rt.state.plugins.view.as_ref().unwrap().toast.is_some());
 
     // Simulate a second toast replacing the first; stale sequence clears nothing.
     send_demo_frame(
@@ -300,7 +306,8 @@ fn plugin_toast_auto_dismiss_clears_matching_seq_only() {
     rt.update(|s, tx| s.clear_plugin_toast_if_seq(1, tx));
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .toast
@@ -311,7 +318,7 @@ fn plugin_toast_auto_dismiss_clears_matching_seq_only() {
 
     // Clearing with seq 2 removes the second toast.
     rt.update(|s, tx| s.clear_plugin_toast_if_seq(2, tx));
-    assert!(rt.state.plugin_view.as_ref().unwrap().toast.is_none());
+    assert!(rt.state.plugins.view.as_ref().unwrap().toast.is_none());
 }
 
 #[test]
@@ -362,7 +369,7 @@ fn plugin_auto_update_installs_same_permission_update_and_skips_dev() {
     rt.update(|s, _tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = true;
-        s.plugins = vec![
+        s.plugins.installed = vec![
             test_installed_plugin(
                 "demo-auto",
                 "Demo Auto",
@@ -378,7 +385,7 @@ fn plugin_auto_update_installs_same_permission_update_and_skips_dev() {
         ];
         s.start_plugin_auto_update_check();
     });
-    assert!(rt.state.plugin_auto_update_check_active);
+    assert!(rt.state.plugins.updates.auto_update_check_active);
     assert_eq!(host.marketplace_registry_requests().len(), 1);
 
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
@@ -387,16 +394,16 @@ fn plugin_auto_update_installs_same_permission_update_and_skips_dev() {
     assert_eq!(install_reqs[0].plugin_id, "demo-auto");
     assert_eq!(install_reqs[0].expected_version.as_deref(), Some("1.1.0"));
     assert_eq!(
-        rt.state.plugin_auto_update_active.as_deref(),
+        rt.state.plugins.updates.auto_update_active.as_deref(),
         Some("demo-auto")
     );
-    assert!(rt.state.plugin_permission_updates.is_empty());
+    assert!(rt.state.plugins.updates.permission_updates.is_empty());
 
     rt.update(|s, tx| {
         s.finish_marketplace_install("demo-auto".into(), Ok(plugins_dir.join("demo-auto")), tx);
     });
-    assert!(rt.state.plugin_auto_update_active.is_none());
-    assert!(rt.state.marketplace_busy_plugin.is_none());
+    assert!(rt.state.plugins.updates.auto_update_active.is_none());
+    assert!(rt.state.plugins.marketplace.busy_plugin.is_none());
 }
 
 #[test]
@@ -432,7 +439,7 @@ fn plugin_auto_update_blocks_new_permissions_and_shows_review_banner() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = true;
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-perm",
             "Demo Perm",
             "1.0.0",
@@ -450,9 +457,9 @@ fn plugin_auto_update_blocks_new_permissions_and_shows_review_banner() {
 
     // Must not auto-install when a new permission is requested.
     assert!(host.marketplace_install_requests().is_empty());
-    assert_eq!(rt.state.plugin_permission_updates.len(), 1);
+    assert_eq!(rt.state.plugins.updates.permission_updates.len(), 1);
     assert_eq!(
-        rt.state.plugin_permission_updates[0].added_permissions,
+        rt.state.plugins.updates.permission_updates[0].added_permissions,
         vec!["Files read (~/Documents)"]
     );
     assert!(rt.find("plugin-permission-update-banner").is_some());
@@ -464,11 +471,11 @@ fn plugin_auto_update_blocks_new_permissions_and_shows_review_banner() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Plugins);
     assert_eq!(
-        rt.state.plugin_settings_subtab,
+        rt.state.plugins.settings.subtab,
         crate::model::PluginSettingsSubTab::Marketplace
     );
     assert_eq!(
-        rt.state.marketplace_confirm_install.as_deref(),
+        rt.state.plugins.marketplace.confirm_install.as_deref(),
         Some("demo-perm")
     );
 }
@@ -515,7 +522,7 @@ fn plugin_auto_update_blocks_directory_preference_kind_change() {
         installed.manifest.preferences[0].kind =
             runecall_plugin_proto::manifest::PreferenceKind::Text;
         installed.manifest.preferences[0].default = None;
-        s.plugins = vec![installed];
+        s.plugins.installed = vec![installed];
         s.show(tx);
         s.start_plugin_auto_update_check();
     });
@@ -527,8 +534,8 @@ fn plugin_auto_update_blocks_directory_preference_kind_change() {
         host.marketplace_install_requests().is_empty(),
         "directory-preference kind change must not auto-install"
     );
-    assert_eq!(rt.state.plugin_permission_updates.len(), 1);
-    let labels = &rt.state.plugin_permission_updates[0].added_permissions;
+    assert_eq!(rt.state.plugins.updates.permission_updates.len(), 1);
+    let labels = &rt.state.plugins.updates.permission_updates[0].added_permissions;
     assert!(
         labels.iter().any(|label| label.contains("Files read")),
         "{labels:?}"
@@ -545,7 +552,7 @@ fn plugin_auto_update_respects_disabled_setting() {
     let (mut rt, host) = runtime();
     rt.update(|s, _tx| {
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-off",
             "Demo Off",
             "1.0.0",
@@ -554,7 +561,7 @@ fn plugin_auto_update_respects_disabled_setting() {
         )];
         s.start_plugin_auto_update_check();
     });
-    assert!(!rt.state.plugin_auto_update_check_active);
+    assert!(!rt.state.plugins.updates.auto_update_check_active);
     assert!(host.marketplace_registry_requests().is_empty());
 }
 
@@ -589,7 +596,7 @@ fn plugin_auto_update_skips_unverified_and_custom_registry() {
     rt.update(|s, _tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = true;
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-unverified",
             "Demo Unverified",
             "1.0.0",
@@ -627,7 +634,7 @@ fn plugin_auto_update_skips_unverified_and_custom_registry() {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = true;
         s.settings.plugin_registry_url = "https://example.com/custom-index.json".into();
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-custom",
             "Demo Custom",
             "1.0.0",
@@ -649,7 +656,7 @@ fn plugin_auto_update_revalidates_before_pumping_queued_install() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = true;
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-recheck",
             "Demo Recheck",
             "1.0.0",
@@ -657,8 +664,11 @@ fn plugin_auto_update_revalidates_before_pumping_queued_install() {
             Default::default(),
         )];
         // Simulate an already-queued ID whose registry metadata now adds a new permission.
-        s.plugin_auto_update_queue.push_back("demo-recheck".into());
-        s.marketplace_plugins = vec![crate::plugins::marketplace::MarketplacePlugin {
+        s.plugins
+            .updates
+            .auto_update_queue
+            .push_back("demo-recheck".into());
+        s.plugins.marketplace.plugins = vec![crate::plugins::marketplace::MarketplacePlugin {
             id: "demo-recheck".into(),
             name: "Demo Recheck".into(),
             version: "1.1.0".into(),
@@ -679,12 +689,12 @@ fn plugin_auto_update_revalidates_before_pumping_queued_install() {
             )]),
             ..Default::default()
         }];
-        s.marketplace_busy_plugin = Some("other".into());
+        s.plugins.marketplace.busy_plugin = Some("other".into());
         s.finish_marketplace_install("other".into(), Ok(plugins_dir.join("other")), tx);
     });
-    assert!(rt.state.plugin_auto_update_queue.is_empty());
+    assert!(rt.state.plugins.updates.auto_update_queue.is_empty());
     assert!(host.marketplace_install_requests().is_empty());
-    assert!(rt.state.plugin_auto_update_active.is_none());
+    assert!(rt.state.plugins.updates.auto_update_active.is_none());
 }
 
 #[test]
@@ -720,7 +730,7 @@ fn plugin_auto_update_offline_startup_uses_cache_and_retries_marketplace() {
     rt.update(|s, _tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = true;
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-cached",
             "Demo Cached",
             "1.0.0",
@@ -734,12 +744,12 @@ fn plugin_auto_update_offline_startup_uses_cache_and_retries_marketplace() {
 
     // Permission update from cache surfaces, nothing auto-installs, and Marketplace stays unloaded so it retries.
     assert!(host.marketplace_install_requests().is_empty());
-    assert_eq!(rt.state.plugin_permission_updates.len(), 1);
+    assert_eq!(rt.state.plugins.updates.permission_updates.len(), 1);
     assert_eq!(
-        rt.state.plugin_permission_updates[0].plugin_id,
+        rt.state.plugins.updates.permission_updates[0].plugin_id,
         "demo-cached"
     );
-    assert!(rt.state.marketplace_error.is_none());
+    assert!(rt.state.plugins.marketplace.error.is_none());
 
     // Opening Settings -> Plugins -> Marketplace triggers a fresh fetch.
     rt.update(|s, tx| {
@@ -763,7 +773,7 @@ fn manual_update_check_overrides_disabled_auto_update_for_verified_plugins() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-manual",
             "Demo Manual",
             "1.0.0",
@@ -774,7 +784,7 @@ fn manual_update_check_overrides_disabled_auto_update_for_verified_plugins() {
         // Repeating the explicit action must not issue another registry request.
         s.check_for_updates(tx);
     });
-    assert!(rt.state.plugin_manual_update_check_active);
+    assert!(rt.state.plugins.updates.manual_update_check_active);
     assert_eq!(host.marketplace_registry_requests().len(), 1);
 
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
@@ -785,10 +795,10 @@ fn manual_update_check_overrides_disabled_auto_update_for_verified_plugins() {
     assert_eq!(allowed.permissions, permissions);
     assert_eq!(allowed.preferences, Some(Default::default()));
     assert_eq!(
-        rt.state.plugin_auto_update_active.as_deref(),
+        rt.state.plugins.updates.auto_update_active.as_deref(),
         Some("demo-manual")
     );
-    assert!(rt.state.plugin_permission_updates.is_empty());
+    assert!(rt.state.plugins.updates.permission_updates.is_empty());
 
     rt.update(|s, tx| {
         s.finish_marketplace_install(
@@ -797,9 +807,9 @@ fn manual_update_check_overrides_disabled_auto_update_for_verified_plugins() {
             tx,
         );
     });
-    assert!(rt.state.plugin_auto_update_active.is_none());
-    assert!(rt.state.plugin_manual_update_ids.is_empty());
-    assert!(rt.state.plugin_auto_update_queue.is_empty());
+    assert!(rt.state.plugins.updates.auto_update_active.is_none());
+    assert!(rt.state.plugins.updates.manual_update_ids.is_empty());
+    assert!(rt.state.plugins.updates.auto_update_queue.is_empty());
 }
 
 #[test]
@@ -817,7 +827,7 @@ fn manual_update_check_never_installs_permission_increases_or_unverified_plugins
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-permission",
             "Demo Permission",
             "1.0.0",
@@ -828,12 +838,12 @@ fn manual_update_check_never_installs_permission_increases_or_unverified_plugins
     });
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
     assert!(host.marketplace_install_requests().is_empty());
-    assert_eq!(rt.state.plugin_permission_updates.len(), 1);
+    assert_eq!(rt.state.plugins.updates.permission_updates.len(), 1);
     assert_eq!(
-        rt.state.plugin_permission_updates[0].added_permissions,
+        rt.state.plugins.updates.permission_updates[0].added_permissions,
         vec!["Files read (~/Documents)"]
     );
-    assert!(rt.state.plugin_manual_update_ids.is_empty());
+    assert!(rt.state.plugins.updates.manual_update_ids.is_empty());
     assert_eq!(
         host.huds().last().map(|(title, _)| title.as_str()),
         Some("Plugin review required")
@@ -844,7 +854,7 @@ fn manual_update_check_never_installs_permission_increases_or_unverified_plugins
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-unverified",
             "Demo Unverified",
             "1.0.0",
@@ -855,14 +865,16 @@ fn manual_update_check_never_installs_permission_increases_or_unverified_plugins
     });
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
     assert!(host.marketplace_install_requests().is_empty());
-    assert!(rt.state.plugin_manual_update_ids.is_empty());
+    assert!(rt.state.plugins.updates.manual_update_ids.is_empty());
     assert_eq!(
         host.huds().last().map(|(title, _)| title.as_str()),
         Some("Plugin update check complete")
     );
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("No verified plugin updates to install")
@@ -878,7 +890,7 @@ fn manual_update_check_attaches_to_an_in_flight_auto_fetch() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = true;
-        s.plugins = vec![test_installed_plugin(
+        s.plugins.installed = vec![test_installed_plugin(
             "demo-attached",
             "Demo Attached",
             "1.0.0",
@@ -890,7 +902,7 @@ fn manual_update_check_attaches_to_an_in_flight_auto_fetch() {
         s.check_for_updates(tx);
     });
     assert_eq!(host.marketplace_registry_requests().len(), 1);
-    assert!(rt.state.plugin_manual_update_check_active);
+    assert!(rt.state.plugins.updates.manual_update_check_active);
 
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
     assert_eq!(host.marketplace_install_requests().len(), 1);
@@ -917,19 +929,21 @@ fn manual_update_check_during_install_fetches_and_queues_until_completion() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![installed.clone(), other.clone()];
-        s.marketplace_busy_plugin = Some("other".into());
+        s.plugins.installed = vec![installed.clone(), other.clone()];
+        s.plugins.marketplace.busy_plugin = Some("other".into());
         s.check_for_updates(tx);
         // A repeated explicit action coalesces with the same in-flight manual check.
         s.check_for_updates(tx);
     });
 
-    assert!(rt.state.plugin_manual_update_check_active);
+    assert!(rt.state.plugins.updates.manual_update_check_active);
     assert_eq!(host.marketplace_registry_requests().len(), 1);
-    assert!(rt.state.marketplace_status.is_some());
+    assert!(rt.state.plugins.marketplace.status.is_some());
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Checking verified plugin updates...")
@@ -939,8 +953,14 @@ fn manual_update_check_during_install_fetches_and_queues_until_completion() {
     // retained, but the existing queue must not start a second install concurrently.
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
     assert!(host.marketplace_install_requests().is_empty());
-    assert!(rt.state.plugin_manual_update_ids.contains("demo-manual"));
-    assert_eq!(rt.state.plugin_auto_update_queue.len(), 1);
+    assert!(
+        rt.state
+            .plugins
+            .updates
+            .manual_update_ids
+            .contains("demo-manual")
+    );
+    assert_eq!(rt.state.plugins.updates.auto_update_queue.len(), 1);
 
     host.set_discovered_plugins(vec![installed.clone(), other.clone()], Vec::new());
     rt.update(|s, tx| {
@@ -948,7 +968,9 @@ fn manual_update_check_during_install_fetches_and_queues_until_completion() {
     });
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Checking verified plugin updates...")
@@ -957,7 +979,7 @@ fn manual_update_check_during_install_fetches_and_queues_until_completion() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].plugin_id, "demo-manual");
     assert_eq!(
-        rt.state.marketplace_busy_plugin.as_deref(),
+        rt.state.plugins.marketplace.busy_plugin.as_deref(),
         Some("demo-manual")
     );
 
@@ -976,14 +998,14 @@ fn manual_update_check_during_install_fetches_and_queues_until_completion() {
             tx,
         );
     });
-    assert!(rt.state.plugin_auto_update_active.is_none());
-    assert!(rt.state.marketplace_busy_plugin.is_none());
-    assert!(rt.state.plugin_manual_update_ids.is_empty());
-    assert!(rt.state.plugin_auto_update_queue.is_empty());
-    assert!(rt.state.plugins.iter().any(|plugin| {
+    assert!(rt.state.plugins.updates.auto_update_active.is_none());
+    assert!(rt.state.plugins.marketplace.busy_plugin.is_none());
+    assert!(rt.state.plugins.updates.manual_update_ids.is_empty());
+    assert!(rt.state.plugins.updates.auto_update_queue.is_empty());
+    assert!(rt.state.plugins.installed.iter().any(|plugin| {
         plugin.manifest.id == "demo-manual" && plugin.manifest.version == "1.1.0"
     }));
-    assert!(rt.state.marketplace_status.is_none());
+    assert!(rt.state.plugins.marketplace.status.is_none());
 }
 
 #[test]
@@ -1003,17 +1025,19 @@ fn manual_update_check_completes_when_install_finishes_before_registry() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![installed.clone(), other.clone()];
-        s.marketplace_busy_plugin = Some("other".into());
+        s.plugins.installed = vec![installed.clone(), other.clone()];
+        s.plugins.marketplace.busy_plugin = Some("other".into());
         s.check_for_updates(tx);
     });
 
-    assert!(rt.state.plugin_manual_update_check_active);
+    assert!(rt.state.plugins.updates.manual_update_check_active);
     assert_eq!(host.marketplace_registry_requests().len(), 1);
-    assert!(rt.state.marketplace_status.is_some());
+    assert!(rt.state.plugins.marketplace.status.is_some());
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Checking verified plugin updates...")
@@ -1026,21 +1050,23 @@ fn manual_update_check_completes_when_install_finishes_before_registry() {
     });
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Checking verified plugin updates...")
     );
     assert!(host.marketplace_install_requests().is_empty());
-    assert!(rt.state.plugin_manual_update_check_active);
-    assert!(rt.state.marketplace_busy_plugin.is_none());
+    assert!(rt.state.plugins.updates.manual_update_check_active);
+    assert!(rt.state.plugins.marketplace.busy_plugin.is_none());
 
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
     let requests = host.marketplace_install_requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].plugin_id, "demo-manual");
     assert_eq!(
-        rt.state.marketplace_busy_plugin.as_deref(),
+        rt.state.plugins.marketplace.busy_plugin.as_deref(),
         Some("demo-manual")
     );
 
@@ -1059,11 +1085,11 @@ fn manual_update_check_completes_when_install_finishes_before_registry() {
             tx,
         );
     });
-    assert!(rt.state.plugin_auto_update_active.is_none());
-    assert!(rt.state.marketplace_busy_plugin.is_none());
-    assert!(rt.state.plugin_manual_update_ids.is_empty());
-    assert!(rt.state.plugin_auto_update_queue.is_empty());
-    assert!(rt.state.marketplace_status.is_none());
+    assert!(rt.state.plugins.updates.auto_update_active.is_none());
+    assert!(rt.state.plugins.marketplace.busy_plugin.is_none());
+    assert!(rt.state.plugins.updates.manual_update_ids.is_empty());
+    assert!(rt.state.plugins.updates.auto_update_queue.is_empty());
+    assert!(rt.state.plugins.marketplace.status.is_none());
 }
 
 #[test]
@@ -1079,33 +1105,52 @@ fn manual_update_status_drains_after_auto_queue_completion() {
     rt.update(|s, _tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = true;
-        s.plugins = vec![first.clone(), second.clone()];
+        s.plugins.installed = vec![first.clone(), second.clone()];
         s.start_plugin_auto_update_check();
     });
     assert_eq!(host.marketplace_registry_requests().len(), 1);
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry.clone()), tx));
-    assert_eq!(rt.state.marketplace_busy_plugin.as_deref(), Some("demo-a"));
-    assert_eq!(rt.state.plugin_auto_update_queue.len(), 1);
+    assert_eq!(
+        rt.state.plugins.marketplace.busy_plugin.as_deref(),
+        Some("demo-a")
+    );
+    assert_eq!(rt.state.plugins.updates.auto_update_queue.len(), 1);
     assert_eq!(host.marketplace_install_requests().len(), 1);
 
     // The explicit check overlaps A and attaches a second registry fetch.
     rt.update(|s, tx| s.check_for_updates(tx));
-    assert!(rt.state.plugin_manual_update_check_active);
+    assert!(rt.state.plugins.updates.manual_update_check_active);
     assert_eq!(host.marketplace_registry_requests().len(), 2);
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Checking verified plugin updates...")
     );
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
     assert_eq!(host.marketplace_install_requests().len(), 1);
-    assert!(rt.state.plugin_manual_update_ids.contains("demo-a"));
-    assert!(rt.state.plugin_manual_update_ids.contains("demo-b"));
+    assert!(
+        rt.state
+            .plugins
+            .updates
+            .manual_update_ids
+            .contains("demo-a")
+    );
+    assert!(
+        rt.state
+            .plugins
+            .updates
+            .manual_update_ids
+            .contains("demo-b")
+    );
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Checking verified plugin updates...")
@@ -1120,10 +1165,15 @@ fn manual_update_status_drains_after_auto_queue_completion() {
         s.finish_marketplace_install("demo-a".into(), Ok(plugins_dir.join("demo-a")), tx);
     });
     assert_eq!(host.marketplace_install_requests().len(), 2);
-    assert_eq!(rt.state.marketplace_busy_plugin.as_deref(), Some("demo-b"));
+    assert_eq!(
+        rt.state.plugins.marketplace.busy_plugin.as_deref(),
+        Some("demo-b")
+    );
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Checking verified plugin updates...")
@@ -1135,11 +1185,11 @@ fn manual_update_status_drains_after_auto_queue_completion() {
     rt.update(|s, tx| {
         s.finish_marketplace_install("demo-b".into(), Ok(plugins_dir.join("demo-b")), tx);
     });
-    assert!(rt.state.plugin_auto_update_active.is_none());
-    assert!(rt.state.marketplace_busy_plugin.is_none());
-    assert!(rt.state.plugin_manual_update_ids.is_empty());
-    assert!(rt.state.plugin_auto_update_queue.is_empty());
-    assert!(rt.state.marketplace_status.is_none());
+    assert!(rt.state.plugins.updates.auto_update_active.is_none());
+    assert!(rt.state.plugins.marketplace.busy_plugin.is_none());
+    assert!(rt.state.plugins.updates.manual_update_ids.is_empty());
+    assert!(rt.state.plugins.updates.auto_update_queue.is_empty());
+    assert!(rt.state.plugins.marketplace.status.is_none());
 }
 
 #[test]
@@ -1158,21 +1208,23 @@ fn manual_update_check_error_clears_busy_status() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![installed, other];
-        s.marketplace_busy_plugin = Some("other".into());
+        s.plugins.installed = vec![installed, other];
+        s.plugins.marketplace.busy_plugin = Some("other".into());
         s.check_for_updates(tx);
     });
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Checking verified plugin updates...")
     );
 
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Err("offline".into()), tx));
-    assert!(rt.state.marketplace_error.is_some());
-    assert!(rt.state.marketplace_status.is_none());
+    assert!(rt.state.plugins.marketplace.error.is_some());
+    assert!(rt.state.plugins.marketplace.status.is_none());
     assert!(host.marketplace_install_requests().is_empty());
 }
 
@@ -1193,14 +1245,16 @@ fn manual_update_check_no_updates_replaces_busy_status() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![installed, other];
-        s.marketplace_busy_plugin = Some("other".into());
+        s.plugins.installed = vec![installed, other];
+        s.plugins.marketplace.busy_plugin = Some("other".into());
         s.check_for_updates(tx);
     });
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("No verified plugin updates to install")
@@ -1225,13 +1279,15 @@ fn no_update_notice_does_not_survive_into_a_later_check_that_installs() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![installed];
+        s.plugins.installed = vec![installed];
         s.check_for_updates(tx);
     });
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(no_updates), tx));
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("No verified plugin updates to install")
@@ -1240,11 +1296,11 @@ fn no_update_notice_does_not_survive_into_a_later_check_that_installs() {
     // Start a later check and capture each status before asserting the whole sequence. This
     // keeps the before-fix evidence for the start, registry, and final install states together.
     rt.update(|s, tx| s.check_for_updates(tx));
-    let after_start = rt.state.marketplace_status.clone();
-    assert!(rt.state.plugin_manual_update_check_active);
+    let after_start = rt.state.plugins.marketplace.status.clone();
+    assert!(rt.state.plugins.updates.manual_update_check_active);
     assert_eq!(host.marketplace_registry_requests().len(), 2);
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(found_update), tx));
-    let after_registry = rt.state.marketplace_status.clone();
+    let after_registry = rt.state.plugins.marketplace.status.clone();
     assert_eq!(host.marketplace_install_requests().len(), 1);
     assert_eq!(
         host.marketplace_install_requests()[0].plugin_id,
@@ -1266,11 +1322,11 @@ fn no_update_notice_does_not_survive_into_a_later_check_that_installs() {
             tx,
         );
     });
-    let after_install = rt.state.marketplace_status.clone();
-    assert!(rt.state.plugin_auto_update_active.is_none());
-    assert!(rt.state.marketplace_busy_plugin.is_none());
-    assert!(rt.state.plugin_manual_update_ids.is_empty());
-    assert!(rt.state.plugin_auto_update_queue.is_empty());
+    let after_install = rt.state.plugins.marketplace.status.clone();
+    assert!(rt.state.plugins.updates.auto_update_active.is_none());
+    assert!(rt.state.plugins.marketplace.busy_plugin.is_none());
+    assert!(rt.state.plugins.updates.manual_update_ids.is_empty());
+    assert!(rt.state.plugins.updates.auto_update_queue.is_empty());
     assert_eq!(
         (after_start, after_registry, after_install),
         (None, None, None),
@@ -1295,7 +1351,7 @@ fn manual_terminal_error_is_retired_by_a_later_check() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![installed];
+        s.plugins.installed = vec![installed];
         s.check_for_updates(tx);
     });
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(found_update), tx));
@@ -1305,17 +1361,19 @@ fn manual_terminal_error_is_retired_by_a_later_check() {
     });
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("Could not install demo-manual: boom")
     );
 
     rt.update(|s, tx| s.check_for_updates(tx));
-    let after_start = rt.state.marketplace_status.clone();
-    assert!(rt.state.plugin_manual_update_check_active);
+    let after_start = rt.state.plugins.marketplace.status.clone();
+    assert!(rt.state.plugins.updates.manual_update_check_active);
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(no_updates), tx));
-    let after_no_update = rt.state.marketplace_status.clone();
+    let after_no_update = rt.state.plugins.marketplace.status.clone();
     assert_eq!(host.marketplace_install_requests().len(), 1);
     assert_eq!(after_start, None, "the prior manual error must be retired");
     assert_eq!(
@@ -1341,23 +1399,25 @@ fn new_manual_check_preserves_newer_unrelated_notice() {
     rt.update(|s, tx| {
         s.paths.plugins_dir = Some(plugins_dir.clone());
         s.settings.auto_update_plugins = false;
-        s.plugins = vec![installed];
+        s.plugins.installed = vec![installed];
         s.check_for_updates(tx);
     });
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(no_updates), tx));
     assert_eq!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .map(|notice| notice.text.as_str()),
         Some("No verified plugin updates to install")
     );
 
     let unrelated = crate::model::Notice::info("Unrelated Marketplace notice");
-    rt.update(|s, _tx| s.marketplace_status = Some(unrelated.clone()));
+    rt.update(|s, _tx| s.plugins.marketplace.status = Some(unrelated.clone()));
     rt.update(|s, tx| s.check_for_updates(tx));
     assert_eq!(
-        rt.state.marketplace_status,
+        rt.state.plugins.marketplace.status,
         Some(unrelated),
         "retiring an older manual notice must not erase a newer unrelated notice"
     );

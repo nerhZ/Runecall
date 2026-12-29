@@ -100,7 +100,7 @@ fn idle_tools_and_views_keeps_keyword_view_commands_and_query_finds_secondary_vi
 fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
     let (mut rt, host) = runtime_with_discovered(vec![settings_plugin_discovered()]);
     rt.update(|s, _tx| {
-        s.plugin_indices.insert(
+        s.plugins.indices.insert(
             "demo-ui".into(),
             vec![runecall_plugin_proto::rpc::IndexEntry {
                 id: "hidden-index".into(),
@@ -149,7 +149,7 @@ fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
     rt.frame(1.0 / 60.0);
     paste(&mut rt, "sp daft punk");
     assert_eq!(rt.state.subview, None);
-    assert!(rt.state.plugin_view.is_none());
+    assert!(rt.state.plugins.view.is_none());
     assert_eq!(rt.state.query.text, "sp daft punk");
     assert!(!host.hotkey_updates().iter().any(|(target, chord)| {
         *target == crate::model::HotkeyTarget::Entry("plugin:demo-ui:search".into())
@@ -224,7 +224,8 @@ fn plugin_and_tool_hotkeys_sync_conflict_and_toggle_views() {
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
     let view = rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .expect("plugin view should open");
     assert_eq!(view.plugin_id, "demo-ui");
@@ -304,7 +305,7 @@ fn plugin_view_swallows_conflicting_app_hotkey_and_routes_to_status_bar() {
             )),
             ..Default::default()
         });
-        s.plugin_view = Some(view);
+        s.plugins.view = Some(view);
         s.subview = Some(SubView::Plugin);
     });
     let launches_before = host.launches().len();

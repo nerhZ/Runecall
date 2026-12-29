@@ -59,7 +59,7 @@ fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
             status_bar: None,
         },
     );
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 2);
     send(&mut rt, key(Key::Backspace));
     assert_eq!(
         rt.state.subview,
@@ -67,11 +67,11 @@ fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
         "deeper plugin stacks do not exit on Backspace"
     );
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 1);
     assert_eq!(rt.state.query.text, "");
     send(&mut rt, key(Key::Backspace));
     assert_eq!(rt.state.subview, None);
-    assert!(rt.state.plugin_view.is_none());
+    assert!(rt.state.plugins.view.is_none());
     assert_eq!(rt.state.query.text, "");
     assert!(rt.find("query-slot").is_some());
 }
@@ -105,7 +105,7 @@ fn plugin_breadcrumb_shows_title_and_keyword_and_pops_or_exits() {
             status_bar: None,
         },
     );
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 1);
 
     finish_plugin_frame_for(
         &mut rt,
@@ -124,7 +124,7 @@ fn plugin_breadcrumb_shows_title_and_keyword_and_pops_or_exits() {
             status_bar: None,
         },
     );
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 2);
 
     tap_key(&mut rt, "plugin-breadcrumb");
     rt.frame(1.0 / 60.0);
@@ -133,7 +133,7 @@ fn plugin_breadcrumb_shows_title_and_keyword_and_pops_or_exits() {
         Some(SubView::Plugin),
         "breadcrumb click pops one level when stack depth > 1"
     );
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 1);
 
     tap_key(&mut rt, "plugin-breadcrumb");
     rt.frame(1.0 / 60.0);
@@ -141,7 +141,7 @@ fn plugin_breadcrumb_shows_title_and_keyword_and_pops_or_exits() {
         rt.state.subview, None,
         "breadcrumb click exits to All at stack depth 1"
     );
-    assert!(rt.state.plugin_view.is_none());
+    assert!(rt.state.plugins.view.is_none());
     assert!(rt.find("plugin-breadcrumb").is_none());
     assert!(rt.find("query-slot").is_some());
 }
@@ -300,7 +300,8 @@ fn plugin_tab_and_shift_tab_cycle_filter_tabs_without_stealing_query_focus() {
     send(&mut rt, key(Key::Tab));
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -317,7 +318,8 @@ fn plugin_tab_and_shift_tab_cycle_filter_tabs_without_stealing_query_focus() {
     send(&mut rt, key(Key::Tab));
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -340,7 +342,8 @@ fn plugin_tab_and_shift_tab_cycle_filter_tabs_without_stealing_query_focus() {
     );
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -388,7 +391,8 @@ fn plugin_grid_down_arrow_scrolls_viewport_to_keep_selection_visible() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -401,7 +405,7 @@ fn plugin_grid_down_arrow_scrolls_viewport_to_keep_selection_visible() {
         send(&mut rt, key(Key::Down));
         rt.frame(1.0 / 60.0);
     }
-    let entry_after_down = rt.state.plugin_view.as_ref().unwrap().top().unwrap();
+    let entry_after_down = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
     assert_eq!(entry_after_down.selected_index, 20);
     let bottom_offset = entry_after_down.scroll_offset;
     assert!(
@@ -413,7 +417,7 @@ fn plugin_grid_down_arrow_scrolls_viewport_to_keep_selection_visible() {
         send(&mut rt, key(Key::Up));
         rt.frame(1.0 / 60.0);
     }
-    let entry_after_up = rt.state.plugin_view.as_ref().unwrap().top().unwrap();
+    let entry_after_up = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
     assert_eq!(entry_after_up.selected_index, 0);
     assert!(
         entry_after_up.scroll_offset < bottom_offset,
@@ -483,12 +487,12 @@ fn plugin_footer_actions_button_toggles_action_drawer() {
 
     tap_key(&mut rt, "footer-actions-button");
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert!(rt.find("plugin-action-drawer").is_some());
 
     tap_key(&mut rt, "footer-actions-button");
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 }
 
 #[test]
@@ -566,7 +570,8 @@ fn plugin_grid_artwork_prefetches_beyond_first_24_items_on_navigation_and_scroll
     let after_nav = requested_files(&host);
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -633,7 +638,7 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
     rt.frame(1.0 / 60.0);
 
     {
-        let entry = rt.state.plugin_view.as_ref().unwrap().top().unwrap();
+        let entry = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
         assert!(!entry.detail_meta_focused);
         assert!(entry.scroll_max > 0.0, "left detail pane should overflow");
         assert!(
@@ -650,7 +655,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
     }
     let left_offset = rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .top()
@@ -662,7 +668,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
     );
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -675,7 +682,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
     rt.frame(1.0 / 60.0);
     assert!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -691,7 +699,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
     }
     let meta_offset = rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .top()
@@ -706,7 +715,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
     rt.frame(1.0 / 60.0);
     assert!(
         !rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -720,7 +730,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
     }
     let home_offset = rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .top()
@@ -816,8 +827,8 @@ fn plugin_selection_move_does_not_drop_inflight_frame_and_noview_error_is_isolat
 
     let (mut rt, _host) = runtime();
     open_demo_plugin(&mut rt);
-    let initial_session = rt.state.plugin_view.as_ref().unwrap().session_id;
-    let initial_gen = rt.state.plugin_view.as_ref().unwrap().generation;
+    let initial_session = rt.state.plugins.view.as_ref().unwrap().session_id;
+    let initial_gen = rt.state.plugins.view.as_ref().unwrap().generation;
     assert!(initial_session >= 1 && initial_gen >= 1);
 
     // Seed a list, trigger LoadMore, then press Down before the response arrives.
@@ -852,17 +863,17 @@ fn plugin_selection_move_does_not_drop_inflight_frame_and_noview_error_is_isolat
             status_bar: None,
         },
     );
-    let load_more_gen = rt.state.plugin_view.as_ref().unwrap().generation;
+    let load_more_gen = rt.state.plugins.view.as_ref().unwrap().generation;
     send(&mut rt, key(Key::Down));
     assert_eq!(
-        rt.state.plugin_view.as_ref().unwrap().generation,
+        rt.state.plugins.view.as_ref().unwrap().generation,
         load_more_gen,
         "arrow movement must not bump the navigation/action generation"
     );
 
     // A NoView/IndexSync error (session_id: None) must not clobber the open plugin view.
     rt.update(|s, tx| {
-        s.plugin_view.as_mut().unwrap().loading = true;
+        s.plugins.view.as_mut().unwrap().loading = true;
         s.finish_plugin_event(
             crate::plugins::PluginHostEvent::Error {
                 plugin_id: "demo".into(),
@@ -873,8 +884,8 @@ fn plugin_selection_move_does_not_drop_inflight_frame_and_noview_error_is_isolat
             tx,
         );
     });
-    assert!(rt.state.plugin_view.as_ref().unwrap().loading);
-    assert!(rt.state.plugin_view.as_ref().unwrap().error.is_none());
+    assert!(rt.state.plugins.view.as_ref().unwrap().loading);
+    assert!(rt.state.plugins.view.as_ref().unwrap().error.is_none());
 
     // Duplicate NavDirective::Push with the same view_id must not create 2 deep.
     send_demo_frame(
@@ -892,7 +903,7 @@ fn plugin_selection_move_does_not_drop_inflight_frame_and_noview_error_is_isolat
             status_bar: None,
         },
     );
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 1);
 }
 
 #[test]
@@ -908,7 +919,7 @@ fn plugin_oauth_in_flight_prevents_focus_loss_teardown() {
         s.on_window_focus(false, tx);
     });
     assert!(rt.state.visible);
-    assert!(rt.state.plugin_view.is_some());
+    assert!(rt.state.plugins.view.is_some());
 
     rt.update(|s, tx| {
         s.set_plugin_oauth_in_flight(false, tx);
@@ -966,12 +977,13 @@ fn plugin_concealed_copy_omits_secret_from_toast_message() {
         let mut p = settings_plugin_discovered();
         p.manifest.id = "demo".into();
         p.manifest.permissions.clipboard = true;
-        s.plugins.push(p);
+        s.plugins.installed.push(p);
     });
     send(&mut rt, key(Key::Enter));
     let toast = rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .toast

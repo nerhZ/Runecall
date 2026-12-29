@@ -3,7 +3,7 @@ use super::*;
 impl AppState {
     /// Request bounded artwork for the icons visible in the active plugin view.
     pub(crate) fn queue_plugin_view_artwork(&mut self) {
-        let Some(view) = self.plugin_view.as_ref() else {
+        let Some(view) = self.plugins.view.as_ref() else {
             return;
         };
         let plugin_id = view.plugin_id.clone();
@@ -19,7 +19,7 @@ impl AppState {
                 requests.push((icon.source.clone(), width, height, priority));
             }
         };
-        if let Some(view) = self.plugin_view.as_ref()
+        if let Some(view) = self.plugins.view.as_ref()
             && let Some(bar) = &view.status_bar
         {
             push_icon(&mut requests, &bar.icon, 64, 64, true);
@@ -121,6 +121,7 @@ impl AppState {
         }
         let Some((permissions, plugin_dir, preferences)) = self
             .plugins
+            .installed
             .iter()
             .find(|plugin| plugin.manifest.id == plugin_id)
             .map(|plugin| {
@@ -143,16 +144,16 @@ impl AppState {
         let plugin_paths = PluginPaths::from_state_paths(&self.paths);
         let store = PluginStore::new(plugin_paths.clone());
         crate::plugins::merge_preference_fs_vars(&mut fs_vars, &store, &plugin_id, &preferences);
-        let generation = self.plugin_artwork_generation;
+        let generation = self.plugins.artwork_generation;
         for (source, max_width, max_height, priority) in requests {
             let key = artwork_cache_key(&plugin_id, &source, max_width, max_height);
-            if self.plugin_artwork.contains_key(&key)
-                || self.plugin_artwork_pending.contains(&key)
-                || self.plugin_artwork_failed.contains(&key)
+            if self.plugins.artwork.contains_key(&key)
+                || self.plugins.artwork_pending.contains(&key)
+                || self.plugins.artwork_failed.contains(&key)
             {
                 continue;
             }
-            self.plugin_artwork_pending.insert(key.clone());
+            self.plugins.artwork_pending.insert(key.clone());
             self.host.load_plugin_artwork(PluginArtworkRequest {
                 generation,
                 lifecycle: ArtworkLifecycle::Plugin,
@@ -173,14 +174,14 @@ impl AppState {
     }
 
     pub(super) fn remember_marketplace_icon_failure(&mut self, key: String) {
-        if self.marketplace_icons.contains_key(&key) {
+        if self.plugins.marketplace.icons.contains_key(&key) {
             return;
         }
         const MAX_FAILED_MARKETPLACE_ICONS: usize = 512;
-        if self.marketplace_icon_failed.len() >= MAX_FAILED_MARKETPLACE_ICONS {
-            self.marketplace_icon_failed.clear();
+        if self.plugins.marketplace.icon_failed.len() >= MAX_FAILED_MARKETPLACE_ICONS {
+            self.plugins.marketplace.icon_failed.clear();
         }
-        self.marketplace_icon_failed.insert(key);
+        self.plugins.marketplace.icon_failed.insert(key);
     }
 
     /// Resolve Marketplace artwork in display order: registry icon, installed icon, then None
@@ -193,8 +194,11 @@ impl AppState {
     ) -> Option<(&Pixels, bool)> {
         if let Some(icon_url) = icon_url {
             let key = marketplace_icon_cache_key(plugin_id, icon_url);
-            if let Some(pixels) = self.marketplace_icons.get(&key) {
-                return Some((pixels, self.marketplace_icon_monochrome.contains(&key)));
+            if let Some(pixels) = self.plugins.marketplace.icons.get(&key) {
+                return Some((
+                    pixels,
+                    self.plugins.marketplace.icon_monochrome.contains(&key),
+                ));
             }
         }
         if installed {
@@ -207,7 +211,9 @@ impl AppState {
     /// request's entire network allowlist; no installed manifest permissions are inherited.
     pub fn queue_marketplace_icon(&mut self, plugin_id: &str) {
         let Some(icon_url) = self
-            .marketplace_plugins
+            .plugins
+            .marketplace
+            .plugins
             .iter()
             .find(|plugin| plugin.id == plugin_id)
             .and_then(|plugin| plugin.icon_url.clone())
@@ -215,9 +221,9 @@ impl AppState {
             return;
         };
         let key = marketplace_icon_cache_key(plugin_id, &icon_url);
-        if self.marketplace_icons.contains_key(&key)
-            || self.marketplace_icon_pending.contains(&key)
-            || self.marketplace_icon_failed.contains(&key)
+        if self.plugins.marketplace.icons.contains_key(&key)
+            || self.plugins.marketplace.icon_pending.contains(&key)
+            || self.plugins.marketplace.icon_failed.contains(&key)
         {
             return;
         }
@@ -250,37 +256,47 @@ impl AppState {
             plugin_paths: PluginPaths::from_state_paths(&self.paths),
             priority: false,
         };
-        self.marketplace_icon_pending.insert(key);
+        self.plugins.marketplace.icon_pending.insert(key);
         self.host.load_plugin_artwork(request);
     }
 
     pub(super) fn finish_marketplace_icon(&mut self, result: PluginArtworkResult, tx: &mut Tx) {
-        self.marketplace_icon_pending.remove(&result.key);
+        self.plugins.marketplace.icon_pending.remove(&result.key);
         let Some((width, height, mut rgba)) = result.pixels else {
             self.remember_marketplace_icon_failure(result.key);
             return;
         };
         let monochrome = crate::plugins::artwork::normalize_monochrome_light_icon(&mut rgba);
         const MAX_CACHED_MARKETPLACE_ICONS: usize = 128;
-        self.marketplace_icon_order
+        self.plugins
+            .marketplace
+            .icon_order
             .retain(|existing| existing != &result.key);
-        self.marketplace_icons.remove(&result.key);
-        self.marketplace_icon_monochrome.remove(&result.key);
-        while self.marketplace_icons.len() >= MAX_CACHED_MARKETPLACE_ICONS {
-            let Some(oldest) = self.marketplace_icon_order.pop_front() else {
+        self.plugins.marketplace.icons.remove(&result.key);
+        self.plugins.marketplace.icon_monochrome.remove(&result.key);
+        while self.plugins.marketplace.icons.len() >= MAX_CACHED_MARKETPLACE_ICONS {
+            let Some(oldest) = self.plugins.marketplace.icon_order.pop_front() else {
                 break;
             };
-            self.marketplace_icons.remove(&oldest);
-            self.marketplace_icon_monochrome.remove(&oldest);
+            self.plugins.marketplace.icons.remove(&oldest);
+            self.plugins.marketplace.icon_monochrome.remove(&oldest);
         }
-        self.marketplace_icon_order.push_back(result.key.clone());
+        self.plugins
+            .marketplace
+            .icon_order
+            .push_back(result.key.clone());
         if monochrome {
-            self.marketplace_icon_monochrome.insert(result.key.clone());
+            self.plugins
+                .marketplace
+                .icon_monochrome
+                .insert(result.key.clone());
         } else {
-            self.marketplace_icon_monochrome.remove(&result.key);
+            self.plugins.marketplace.icon_monochrome.remove(&result.key);
         }
-        self.marketplace_icon_failed.remove(&result.key);
-        self.marketplace_icons
+        self.plugins.marketplace.icon_failed.remove(&result.key);
+        self.plugins
+            .marketplace
+            .icons
             .insert(result.key, Pixels::from_rgba(width, height, rgba));
         self.animate_if_enabled(tx);
     }
@@ -290,29 +306,31 @@ impl AppState {
             self.finish_marketplace_icon(result, tx);
             return;
         }
-        if result.generation != self.plugin_artwork_generation {
+        if result.generation != self.plugins.artwork_generation {
             return;
         }
-        self.plugin_artwork_pending.remove(&result.key);
+        self.plugins.artwork_pending.remove(&result.key);
         let Some((width, height, rgba)) = result.pixels else {
             const MAX_FAILED_ARTWORK: usize = 512;
-            if self.plugin_artwork_failed.len() >= MAX_FAILED_ARTWORK {
-                self.plugin_artwork_failed.clear();
+            if self.plugins.artwork_failed.len() >= MAX_FAILED_ARTWORK {
+                self.plugins.artwork_failed.clear();
             }
-            self.plugin_artwork_failed.insert(result.key);
+            self.plugins.artwork_failed.insert(result.key);
             return;
         };
         const MAX_CACHED_ARTWORK: usize = 256;
-        self.plugin_artwork_order
+        self.plugins
+            .artwork_order
             .retain(|existing| existing != &result.key);
-        while self.plugin_artwork.len() >= MAX_CACHED_ARTWORK {
-            let Some(oldest) = self.plugin_artwork_order.pop_front() else {
+        while self.plugins.artwork.len() >= MAX_CACHED_ARTWORK {
+            let Some(oldest) = self.plugins.artwork_order.pop_front() else {
                 break;
             };
-            self.plugin_artwork.remove(&oldest);
+            self.plugins.artwork.remove(&oldest);
         }
-        self.plugin_artwork_order.push_back(result.key.clone());
-        self.plugin_artwork
+        self.plugins.artwork_order.push_back(result.key.clone());
+        self.plugins
+            .artwork
             .insert(result.key, Pixels::from_rgba(width, height, rgba));
         self.animate_if_enabled(tx);
     }
@@ -325,10 +343,11 @@ impl AppState {
     }
 
     pub(super) fn schedule_active_plugin_toast_dismiss(&mut self) {
-        self.plugin_toast_seq = self.plugin_toast_seq.wrapping_add(1);
-        let seq = self.plugin_toast_seq;
+        self.plugins.toast_seq = self.plugins.toast_seq.wrapping_add(1);
+        let seq = self.plugins.toast_seq;
         let delay = self
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .and_then(|view| view.toast.as_ref())
             .and_then(|toast| match toast.style {
@@ -347,10 +366,10 @@ impl AppState {
     }
 
     pub fn clear_plugin_toast_if_seq(&mut self, seq: u64, tx: &mut Tx) {
-        if self.plugin_toast_seq != seq {
+        if self.plugins.toast_seq != seq {
             return;
         }
-        if let Some(view) = self.plugin_view.as_mut()
+        if let Some(view) = self.plugins.view.as_mut()
             && view.toast.is_some()
         {
             view.toast = None;
@@ -364,7 +383,7 @@ impl AppState {
             message: None,
             style: ToastStyle::Error,
         };
-        if let Some(view) = self.plugin_view.as_mut() {
+        if let Some(view) = self.plugins.view.as_mut() {
             view.toast = Some(toast);
             self.schedule_active_plugin_toast_dismiss();
         } else {
@@ -384,7 +403,7 @@ impl AppState {
             message,
             style: ToastStyle::Success,
         };
-        if let Some(view) = self.plugin_view.as_mut() {
+        if let Some(view) = self.plugins.view.as_mut() {
             view.toast = Some(toast);
             self.schedule_active_plugin_toast_dismiss();
         } else {
@@ -427,8 +446,8 @@ impl AppState {
     }
 
     pub(super) fn alloc_plugin_session_id(&mut self) -> u64 {
-        let session_id = self.next_plugin_session_id;
-        self.next_plugin_session_id = self.next_plugin_session_id.wrapping_add(1).max(1);
+        let session_id = self.plugins.next_session_id;
+        self.plugins.next_session_id = self.plugins.next_session_id.wrapping_add(1).max(1);
         session_id
     }
 
@@ -441,6 +460,7 @@ impl AppState {
         self.record_usage(&format!("plugin:{plugin_id}:{command_id}"));
         let plugin_name = self
             .plugins
+            .installed
             .iter()
             .find(|plugin| plugin.manifest.id == plugin_id)
             .map(|plugin| plugin.manifest.name.clone())
@@ -450,7 +470,7 @@ impl AppState {
         view.generation = 1;
         view.loading = true;
         view.initial_query = (!query.is_empty()).then_some(query.clone());
-        self.plugin_view = Some(view);
+        self.plugins.view = Some(view);
         self.sync_plugin_status_ticker();
         self.query = TextEdit::new(&query);
         self.query.focused = true;
@@ -479,7 +499,8 @@ impl AppState {
         query: String,
     ) {
         let (session_id, generation) = self
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .map(|view| (view.session_id, view.generation))
             .unwrap_or((0, 1));
@@ -559,6 +580,7 @@ impl AppState {
     pub(super) fn check_plugin_clipboard_allowed(&self, plugin_id: &str) -> bool {
         let Some(plugin) = self
             .plugins
+            .installed
             .iter()
             .find(|plugin| plugin.manifest.id == plugin_id)
         else {
@@ -610,6 +632,7 @@ impl AppState {
                 };
                 let Some(plugin) = self
                     .plugins
+                    .installed
                     .iter()
                     .find(|plugin| plugin.manifest.id == plugin_id)
                     .cloned()
@@ -647,7 +670,7 @@ impl AppState {
                         view.initial_query = (!query.is_empty()).then_some(query.clone());
                         let session_id = view.session_id;
                         let generation = view.generation;
-                        self.plugin_view = Some(view);
+                        self.plugins.view = Some(view);
                         self.query = TextEdit::new(query.clone());
                         self.query.focused = true;
                         self.open_subview(SubView::Plugin, tx);

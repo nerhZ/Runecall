@@ -193,7 +193,7 @@ fn plugin_query_placeholder(s: &AppState) -> Option<String> {
     if s.subview != Some(SubView::Plugin) {
         return None;
     }
-    let plugin = s.plugin_view.as_ref()?;
+    let plugin = s.plugins.view.as_ref()?;
     let entry = plugin.top()?;
     let explicit = match &entry.view {
         runecall_plugin_proto::ui::View::List(view) => view.search_placeholder.clone(),
@@ -380,7 +380,7 @@ pub(super) fn header(s: &AppState) -> El {
         view_breadcrumb(s)
     } else if s.subview == Some(SubView::Weather) {
         weather_breadcrumb(s)
-    } else if s.subview == Some(SubView::Plugin) && s.plugin_view.is_some() {
+    } else if s.subview == Some(SubView::Plugin) && s.plugins.view.is_some() {
         plugin_breadcrumb(s)
     } else {
         brand_mark(s)
@@ -495,11 +495,12 @@ fn weather_breadcrumb(_s: &AppState) -> El {
 
 /// Header back pill shown inside a plugin view; pops one stack level or returns to All.
 fn plugin_breadcrumb(s: &AppState) -> El {
-    let Some(plugin) = s.plugin_view.as_ref() else {
+    let Some(plugin) = s.plugins.view.as_ref() else {
         return brand_mark(s);
     };
     let command = s
         .plugins
+        .installed
         .iter()
         .find(|discovered| discovered.manifest.id == plugin.plugin_id)
         .and_then(|discovered| {
@@ -809,14 +810,14 @@ pub(super) fn issue_banners(s: &AppState) -> Vec<El> {
 
 pub(super) fn plugin_permission_update_banner(s: &AppState) -> Vec<El> {
     if s.subview.is_some()
-        || s.plugin_permission_updates.is_empty()
-        || s.plugin_permission_banner_dismissed
+        || s.plugins.updates.permission_updates.is_empty()
+        || s.plugins.updates.permission_banner_dismissed
     {
         return Vec::new();
     }
-    let first = &s.plugin_permission_updates[0];
+    let first = &s.plugins.updates.permission_updates[0];
     let first_id = first.plugin_id.clone();
-    let count = s.plugin_permission_updates.len();
+    let count = s.plugins.updates.permission_updates.len();
     let message = if count == 1 {
         format!(
             "{} v{} needs new permissions before updating",

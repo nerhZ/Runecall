@@ -42,7 +42,7 @@ fn plugin_query_syncs_across_push_pop_and_prefix_open() {
     );
     assert_eq!(rt.state.query.text, "portal");
     assert_eq!(
-        rt.state.plugin_view.as_ref().unwrap().top().unwrap().query,
+        rt.state.plugins.view.as_ref().unwrap().top().unwrap().query,
         "portal"
     );
 
@@ -65,7 +65,7 @@ fn plugin_query_syncs_across_push_pop_and_prefix_open() {
     assert_eq!(rt.state.esc_layer(), EscLayer::PluginPop);
 
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 1);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 1);
     assert_eq!(rt.state.query.text, "portal");
 }
 
@@ -81,7 +81,7 @@ fn plugin_form_keys_and_validation_focus() {
         let mut p = settings_plugin_discovered();
         p.manifest.id = "demo".into();
         p.manifest.permissions.clipboard = true;
-        s.plugins.push(p);
+        s.plugins.installed.push(p);
     });
     send_demo_frame(
         &mut rt,
@@ -146,7 +146,8 @@ fn plugin_form_keys_and_validation_focus() {
     rt.update(|s, tx| s.submit_plugin_form_ui(tx));
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -166,7 +167,8 @@ fn plugin_form_keys_and_validation_focus() {
     });
     let values = &rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .top()
@@ -236,7 +238,8 @@ fn plugin_custom_action_shortcut_dispatches_and_respects_confirm() {
     send(&mut rt, ev);
     let pending = rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .pending_confirm
@@ -297,7 +300,8 @@ fn plugin_confirm_modal_tab_switches_to_cancel() {
     send(&mut rt, key(Key::Enter));
     assert!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .pending_confirm
@@ -307,7 +311,8 @@ fn plugin_confirm_modal_tab_switches_to_cancel() {
     send(&mut rt, key(Key::Tab));
     assert!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .pending_confirm
@@ -318,12 +323,13 @@ fn plugin_confirm_modal_tab_switches_to_cancel() {
 
     send(&mut rt, key(Key::Enter));
     assert!(
-        rt.state.plugin_view.is_some(),
+        rt.state.plugins.view.is_some(),
         "cancel must not execute pop"
     );
     assert!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .pending_confirm
@@ -378,16 +384,16 @@ fn plugin_action_drawer_locks_keys_and_closes_on_local_action() {
         },
     );
     rt.update(|s, tx| s.toggle_plugin_action_panel(tx));
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 
     // Unhandled typing must stay locked while the action drawer is open.
     send(&mut rt, key(Key::Text("x".into())));
     assert_eq!(rt.state.query.text, "");
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 
     // Local CopyText activation closes the drawer.
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 }
 
 #[test]
@@ -440,15 +446,15 @@ fn plugin_list_right_arrow_opens_action_drawer_without_grid_capability() {
     // Empty query, no grid capability declared: Right opens the drawer,
     // mirroring built-in rows.
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 
     // While the drawer is open it keeps key routing: Right must not toggle
     // it closed behind the filter input.
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 }
 
 #[test]
@@ -506,12 +512,12 @@ fn plugin_list_right_arrow_preserves_caret_movement_mid_query() {
 
     // Right with the caret mid-text must move the caret, not open the drawer.
     send(&mut rt, key(Key::Right));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(rt.state.query.focus, 2);
 
     // Caret back at the end: Right now opens the drawer.
     send(&mut rt, key(Key::Right));
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 }
 
 #[test]
@@ -573,11 +579,11 @@ fn plugin_grid_capability_reserves_right_arrow_plugin_wide() {
     );
 
     send(&mut rt, key(Key::Right));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 
     // Ctrl+K remains the drawer shortcut for grid-capable plugins.
     send(&mut rt, with_mods(Key::Text("k".into()), ctrl()));
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 }
 
 #[test]
@@ -633,14 +639,16 @@ fn plugin_split_detail_pane_right_arrow_focus_scroll_and_left_return() {
 
     let focused = |rt: &Runtime<AppState>| {
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .and_then(|view| view.top())
             .is_some_and(|entry| entry.split_detail_focused)
     };
     let scroll_offset = |rt: &Runtime<AppState>| {
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .and_then(|view| view.top())
             .map(|entry| entry.split_detail_scroll_offset)
@@ -650,7 +658,8 @@ fn plugin_split_detail_pane_right_arrow_focus_scroll_and_left_return() {
     // The pane measured its scroll range during the renders above.
     assert!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -739,7 +748,7 @@ fn plugin_action_drawer_draws_focus_and_restores_query_on_close() {
 
     // Ctrl+K from the query draws focus into the drawer.
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(
         rt.presented_focus_key(),
         Some("plugin-action-drawer"),
@@ -748,15 +757,15 @@ fn plugin_action_drawer_draws_focus_and_restores_query_on_close() {
 
     // Escape closes the drawer and returns focus to the query.
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 
     // Footer button opens the drawer; Ctrl+K closes it and restores query focus.
     tap_key(&mut rt, "footer-actions-button");
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 
@@ -773,7 +782,7 @@ fn plugin_action_drawer_restores_exact_form_field_and_blocks_typing() {
         let mut p = settings_plugin_discovered();
         p.manifest.id = "demo".into();
         p.manifest.permissions.clipboard = true;
-        s.plugins.push(p);
+        s.plugins.installed.push(p);
     });
     send_demo_frame(
         &mut rt,
@@ -832,7 +841,8 @@ fn plugin_action_drawer_restores_exact_form_field_and_blocks_typing() {
     paste(&mut rt, "hi");
     let value = |rt: &Runtime<AppState>| {
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -846,7 +856,7 @@ fn plugin_action_drawer_restores_exact_form_field_and_blocks_typing() {
 
     // Ctrl+K from the focused field opens the drawer and moves focus into it.
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(
         rt.presented_focus_key(),
         Some("plugin-action-drawer"),
@@ -859,11 +869,12 @@ fn plugin_action_drawer_restores_exact_form_field_and_blocks_typing() {
 
     // Escape restores focus to the exact field that held it, not the first field.
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-note"));
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -944,7 +955,7 @@ fn plugin_action_drawer_preserves_oauth_in_flight() {
 
     // Opening the drawer mid-flow must not disturb the flow or the form.
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
 
     // Focus loss mid-flow (browser window) must not tear the app down.
@@ -953,16 +964,17 @@ fn plugin_action_drawer_preserves_oauth_in_flight() {
         rt.state.visible,
         "OAuth in flight suppresses focus-loss hide"
     );
-    assert!(rt.state.plugin_view.is_some());
-    assert!(rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(rt.state.plugins.view.is_some());
+    assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 
     // Closing the drawer mid-flow restores the exact field and keeps the flow alive.
     send(&mut rt, key(Key::Escape));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(rt.presented_focus_key(), Some("plugin-form-input-token"));
     let values = &rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .top()
@@ -1035,7 +1047,7 @@ fn plugin_action_drawer_activation_restores_focus_only_when_view_unchanged() {
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(
         rt.presented_focus_key(),
         Some("query"),
@@ -1078,7 +1090,7 @@ fn plugin_action_drawer_activation_restores_focus_only_when_view_unchanged() {
         },
     );
     assert_eq!(
-        rt.state.plugin_view.as_ref().unwrap().stack.len(),
+        rt.state.plugins.view.as_ref().unwrap().stack.len(),
         2,
         "push should stack a second level"
     );
@@ -1087,9 +1099,9 @@ fn plugin_action_drawer_activation_restores_focus_only_when_view_unchanged() {
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
     send(&mut rt, key(Key::Enter));
-    assert!(!rt.state.plugin_view.as_ref().unwrap().action_panel_open);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
     assert_eq!(
-        rt.state.plugin_view.as_ref().unwrap().stack.len(),
+        rt.state.plugins.view.as_ref().unwrap().stack.len(),
         1,
         "Pop should return to the first level"
     );
@@ -1142,7 +1154,8 @@ fn plugin_grid_left_right_navigates_with_non_empty_query() {
     send(&mut rt, key(Key::Right));
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -1154,7 +1167,8 @@ fn plugin_grid_left_right_navigates_with_non_empty_query() {
     send(&mut rt, key(Key::Left));
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -1175,7 +1189,8 @@ fn plugin_grid_left_right_navigates_with_non_empty_query() {
     );
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()

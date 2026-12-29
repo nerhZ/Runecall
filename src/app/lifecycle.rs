@@ -44,26 +44,26 @@ impl AppState {
         if preserve_form {
             // Track the exact edited field so re-show restores it, not just the first field.
             if let Some(index) = self.focused_plugin_form_field_index()
-                && let Some(entry) = self.plugin_view.as_mut().and_then(|view| view.top_mut())
+                && let Some(entry) = self.plugins.view.as_mut().and_then(|view| view.top_mut())
             {
                 entry.form_focus_index = index;
             }
-            if let Some(view) = self.plugin_view.as_mut() {
+            if let Some(view) = self.plugins.view.as_mut() {
                 view.action_panel_open = false;
                 view.action_panel_index = 0;
                 view.action_panel_return_focus = None;
                 view.pending_confirm = None;
             }
         } else {
-            self.plugin_view = None;
+            self.plugins.view = None;
             self.subview = None;
-            self.plugin_artwork.clear();
-            self.plugin_artwork_order.clear();
-            self.plugin_artwork_pending.clear();
-            self.plugin_artwork_failed.clear();
-            self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
+            self.plugins.artwork.clear();
+            self.plugins.artwork_order.clear();
+            self.plugins.artwork_pending.clear();
+            self.plugins.artwork_failed.clear();
+            self.plugins.artwork_generation = self.plugins.artwork_generation.wrapping_add(1);
             self.host
-                .cancel_plugin_artwork(self.plugin_artwork_generation);
+                .cancel_plugin_artwork(self.plugins.artwork_generation);
             self.host.plugin_request(PluginHostRequest::ReapIdle);
         }
         self.tab_switch_anim = false;
@@ -121,7 +121,7 @@ impl AppState {
         } else if self.visible
             && self.focused_once
             && self.settings.close_on_focus_loss
-            && !self.plugin_oauth_in_flight
+            && !self.plugins.oauth_in_flight
             && !self.preview_window_open
         {
             self.hide(tx);
@@ -158,15 +158,15 @@ impl AppState {
         self.panel_filter = TextEdit::new("");
         self.reset_panel_scroll();
         self.abort_script_view();
-        self.plugin_view = None;
+        self.plugins.view = None;
         self.subview = None;
-        self.plugin_artwork.clear();
-        self.plugin_artwork_order.clear();
-        self.plugin_artwork_pending.clear();
-        self.plugin_artwork_failed.clear();
-        self.plugin_artwork_generation = self.plugin_artwork_generation.wrapping_add(1);
+        self.plugins.artwork.clear();
+        self.plugins.artwork_order.clear();
+        self.plugins.artwork_pending.clear();
+        self.plugins.artwork_failed.clear();
+        self.plugins.artwork_generation = self.plugins.artwork_generation.wrapping_add(1);
         self.host
-            .cancel_plugin_artwork(self.plugin_artwork_generation);
+            .cancel_plugin_artwork(self.plugins.artwork_generation);
         self.tab_switch_anim = false;
         self.multi_selected.clear();
         self.path_back.clear();

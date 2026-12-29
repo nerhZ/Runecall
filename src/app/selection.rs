@@ -405,8 +405,8 @@ impl AppState {
     pub fn set_scope(&mut self, scope: Scope, tx: &mut Tx) {
         self.reset_panel_state();
         self.abort_script_view();
-        if self.plugin_view.is_some() {
-            self.plugin_view = None;
+        if self.plugins.view.is_some() {
+            self.plugins.view = None;
         }
         self.subview = None;
         if self.scope == scope {

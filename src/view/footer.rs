@@ -191,7 +191,7 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
             }
             right = right.child(weather_data_attribution());
         } else if s.subview == Some(SubView::Plugin) {
-            let plugin = s.plugin_view.as_ref();
+            let plugin = s.plugins.view.as_ref();
             let top = plugin.and_then(|view| view.top());
             let is_grid = top.is_some_and(|entry| {
                 matches!(entry.view, runecall_plugin_proto::ui::View::Grid(_))

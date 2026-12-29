@@ -33,7 +33,8 @@ impl AppState {
         }
         let enabled_plugins: Vec<DiscoveredPlugin> = self.enabled_plugins();
         let plugin_indices: HashMap<_, _> = self
-            .plugin_indices
+            .plugins
+            .indices
             .iter()
             .filter(|(plugin_id, _)| {
                 crate::plugins::plugin_enabled(plugin_id, &self.local.disabled_plugins)
@@ -235,7 +236,8 @@ impl AppState {
         if !matches!(self.modal, Modal::Onboarding) {
             if preserve_form {
                 let focus_idx = self
-                    .plugin_view
+                    .plugins
+                    .view
                     .as_ref()
                     .and_then(|view| view.top())
                     .map(|entry| entry.form_focus_index)

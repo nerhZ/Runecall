@@ -106,7 +106,8 @@ pub(super) fn send_demo_frame(
 ) {
     rt.update(|s, tx| {
         let (session_id, effective_gen) = s
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .map(|view| {
                 let effective = if generation == 0 {
@@ -196,7 +197,8 @@ pub(super) fn finish_plugin_frame_for(
 ) {
     rt.update(|s, tx| {
         let (session_id, effective_gen) = s
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .map(|view| {
                 let effective = if generation == 0 {

@@ -170,7 +170,7 @@ pub(super) fn settings_plugin_subtabs(s: &AppState) -> El {
         PluginSettingsSubTab::Installed,
         PluginSettingsSubTab::Marketplace,
     ] {
-        let selected = s.plugin_settings_subtab == tab;
+        let selected = s.plugins.settings.subtab == tab;
         strip = strip.child(
             row()
                 .key(format!("settings-plugin-subtab-{}", tab.key()))
@@ -272,7 +272,7 @@ fn settings_plugin_keyword_row(
                 )
                 .child(el().grow(1.0)),
         );
-    if let Some(edit) = s.plugin_keyword_edits.get(&map_key) {
+    if let Some(edit) = s.plugins.settings.keyword_edits.get(&map_key) {
         let edit_map_key = map_key.clone();
         let submit_id = plugin_id.to_owned();
         let submit_cmd = command.id.clone();
@@ -310,7 +310,7 @@ fn settings_plugin_keyword_row(
                                 .placeholder("e.g. sp", theme::faint())
                                 .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
                                 .on_edit_opt(move |s: &mut AppState| {
-                                    s.plugin_keyword_edits.get_mut(&edit_map_key)
+                                    s.plugins.settings.keyword_edits.get_mut(&edit_map_key)
                                 })
                                 .on_submit(move |s: &mut AppState, tx: &mut Tx| {
                                     s.save_plugin_keyword(&submit_id, &submit_cmd, tx);
@@ -412,7 +412,9 @@ fn settings_plugin_preference_row(
 ) -> El {
     use runecall_plugin_proto::manifest::PreferenceKind;
     let checked = s
-        .plugin_pref_edits
+        .plugins
+        .settings
+        .pref_edits
         .get(plugin_id)
         .and_then(|draft| draft.checked.get(&preference.key))
         .copied()
@@ -437,7 +439,9 @@ fn settings_plugin_preference_row(
         );
     }
     let text_value = s
-        .plugin_pref_edits
+        .plugins
+        .settings
+        .pref_edits
         .get(plugin_id)
         .and_then(|draft| draft.text.get(&preference.key))
         .map(|edit| edit.text.clone())
@@ -521,7 +525,9 @@ fn settings_plugin_preference_row(
         | PreferenceKind::File
         | PreferenceKind::Directory => {
             if let Some(edit) = s
-                .plugin_pref_edits
+                .plugins
+                .settings
+                .pref_edits
                 .get(plugin_id)
                 .and_then(|draft| draft.text.get(&preference.key))
             {
@@ -544,7 +550,9 @@ fn settings_plugin_preference_row(
                     .placeholder(placeholder, theme::faint())
                     .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
                     .on_edit_opt(move |s: &mut AppState| {
-                        s.plugin_pref_edits
+                        s.plugins
+                            .settings
+                            .pref_edits
                             .get_mut(&edit_id)
                             .and_then(|draft| draft.text.get_mut(&edit_key))
                     });
@@ -568,7 +576,7 @@ fn settings_plugin_preference_row(
                 // default: it confirms a value the user already has stored.
                 if preference.kind == PreferenceKind::Directory {
                     let awaiting_confirmation = s
-                        .plugin_fs_root_statuses
+                        .plugins.settings.fs_root_statuses
                         .get(plugin_id)
                         .is_some_and(|statuses| {
                             statuses.iter().any(|status| {
@@ -616,7 +624,7 @@ fn settings_plugin_permissions(s: &AppState, plugin: &crate::plugins::Discovered
     // Show each declared $PREF_... root with its current resolution status so the
     // user-selected directory grant is transparent (configured path, unset, awaiting
     // confirmation, or invalid).
-    if let Some(statuses) = s.plugin_fs_root_statuses.get(plugin_id) {
+    if let Some(statuses) = s.plugins.settings.fs_root_statuses.get(plugin_id) {
         for status in statuses {
             let (detail, color) = match &status.status {
                 crate::plugins::PluginFsRootStatusKind::Configured(path) => (
@@ -672,7 +680,7 @@ fn settings_plugin_permissions(s: &AppState, plugin: &crate::plugins::Discovered
 fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin) -> El {
     let plugin_id = plugin.manifest.id.clone();
     let enabled = s.plugin_is_enabled(&plugin_id);
-    let expanded = s.expanded_plugin_cards.contains(&plugin_id);
+    let expanded = s.plugins.settings.expanded_cards.contains(&plugin_id);
     let verified = crate::plugins::marketplace::is_verified_plugin_author(&plugin.manifest.author);
     let source_label = if plugin.is_dev { "DEV" } else { "INSTALLED" };
     let source_pill = if plugin.is_dev {
@@ -699,7 +707,8 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
     ));
     if !plugin.is_dev {
         let uninstall_id = plugin_id.clone();
-        let confirming = s.plugin_uninstall_confirm.as_deref() == Some(plugin_id.as_str());
+        let confirming =
+            s.plugins.settings.uninstall_confirm.as_deref() == Some(plugin_id.as_str());
         top_actions = top_actions.child(settings_action_button(
             format!("plugin-uninstall-{plugin_id}"),
             if confirming {
@@ -715,7 +724,8 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
     }
     let expand_id = plugin_id.clone();
     let hover_id = plugin_id.clone();
-    let is_expand_hovered = s.hovered_plugin_expand.as_deref() == Some(plugin_id.as_str());
+    let is_expand_hovered =
+        s.plugins.settings.hovered_expand.as_deref() == Some(plugin_id.as_str());
     let expand_strip = row()
         .key(format!("plugin-expand-{plugin_id}"))
         .role("button")
@@ -732,9 +742,9 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
         .preserve_focus_on_press(true)
         .on_hover_change(move |s: &mut AppState, hovered: bool, tx: &mut Tx| {
             if hovered {
-                s.hovered_plugin_expand = Some(hover_id.clone());
-            } else if s.hovered_plugin_expand.as_deref() == Some(hover_id.as_str()) {
-                s.hovered_plugin_expand = None;
+                s.plugins.settings.hovered_expand = Some(hover_id.clone());
+            } else if s.plugins.settings.hovered_expand.as_deref() == Some(hover_id.as_str()) {
+                s.plugins.settings.hovered_expand = None;
             }
             s.animate_if_enabled(tx);
         })
@@ -905,7 +915,7 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
                     .pt(10.0)
                     .pb(2.0),
             );
-            if let Some(error) = s.plugin_pref_errors.get(&plugin_id) {
+            if let Some(error) = s.plugins.settings.pref_errors.get(&plugin_id) {
                 blocks.push(
                     text(format!("Could not load saved preferences: {error}"))
                         .font(theme::style(11.0, 500.0))
@@ -952,9 +962,10 @@ fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::DiscoveredPlugin)
 }
 
 fn settings_plugins_installed_tab(s: &AppState) -> El {
-    let count = s.plugins.len();
+    let count = s.plugins.installed.len();
     let enabled = s
         .plugins
+        .installed
         .iter()
         .filter(|plugin| s.plugin_is_enabled(&plugin.manifest.id))
         .count();
@@ -1015,9 +1026,9 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
         .growth(GrowthSpec::default())
         .child(section_label("Installed plugins").key("plugins-label-installed"))
         .child(summary);
-    if !s.plugin_permission_updates.is_empty() {
+    if !s.plugins.updates.permission_updates.is_empty() {
         let mut rows = Vec::new();
-        for update in &s.plugin_permission_updates {
+        for update in &s.plugins.updates.permission_updates {
             let review_id = update.plugin_id.clone();
             let added = update.added_permissions.join(", ");
             rows.push(
@@ -1073,9 +1084,9 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
                 .children(rows),
         );
     }
-    if !s.plugin_issues.is_empty() {
+    if !s.plugins.issues.is_empty() {
         let mut issues = col().w_full().gap(4.0).px(16.0).py(10.0);
-        for issue in &s.plugin_issues {
+        for issue in &s.plugins.issues {
             issues = issues.child(
                 text(format!("{}: {}", issue.path.display(), issue.message))
                     .font(theme::style(11.5, 470.0).lh(16.0))
@@ -1094,7 +1105,7 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
                 .child(issues),
         );
     }
-    if s.plugins.is_empty() {
+    if s.plugins.installed.is_empty() {
         body = body.child(el().h(14.0)).child(settings_card(
             "plugins-empty-card",
             vec![
@@ -1117,7 +1128,7 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
             ],
         ));
     } else {
-        for plugin in &s.plugins {
+        for plugin in &s.plugins.installed {
             body = body
                 .child(el().h(14.0))
                 .child(settings_plugin_card(s, plugin));
@@ -1181,18 +1192,21 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
                 .fill(theme::surface_raised())
                 .border(1.0, theme::selection_border())
                 .child(
-                    text_input(&s.plugin_dev_path_draft, theme::style(12.5, 460.0))
-                        .key("plugin-dev-path-input")
-                        .label("Add dev folder path")
-                        .single_line()
-                        .grow(1.0)
-                        .color(theme::ink())
-                        .placeholder("C:\\dev\\my-plugin", theme::faint())
-                        .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-                        .on_edit(|s: &mut AppState| &mut s.plugin_dev_path_draft)
-                        .on_submit(|s: &mut AppState, tx: &mut Tx| {
-                            s.add_plugin_dev_folder(tx);
-                        }),
+                    text_input(
+                        &s.plugins.settings.dev_path_draft,
+                        theme::style(12.5, 460.0),
+                    )
+                    .key("plugin-dev-path-input")
+                    .label("Add dev folder path")
+                    .single_line()
+                    .grow(1.0)
+                    .color(theme::ink())
+                    .placeholder("C:\\dev\\my-plugin", theme::faint())
+                    .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
+                    .on_edit(|s: &mut AppState| &mut s.plugins.settings.dev_path_draft)
+                    .on_submit(|s: &mut AppState, tx: &mut Tx| {
+                        s.add_plugin_dev_folder(tx);
+                    }),
                 ),
         )
         .child(settings_action_button(
@@ -1206,7 +1220,7 @@ fn settings_plugins_installed_tab(s: &AppState) -> El {
 }
 
 fn marketplace_status_banner(s: &AppState) -> Option<El> {
-    let notice = s.marketplace_status.as_ref()?;
+    let notice = s.plugins.marketplace.status.as_ref()?;
     let (fg, bg, border) = match notice.tone {
         NoticeTone::Info => (
             theme::iris_soft(),
@@ -1310,10 +1324,11 @@ fn settings_marketplace_card(
     use crate::plugins::marketplace::{is_verified_marketplace_plugin, version_is_newer};
     let installed = s
         .plugins
+        .installed
         .iter()
         .find(|installed| installed.manifest.id == plugin.id);
     let is_dev = installed.is_some_and(|installed| installed.is_dev);
-    let is_busy = s.marketplace_busy_plugin.as_deref() == Some(plugin.id.as_str());
+    let is_busy = s.plugins.marketplace.busy_plugin.as_deref() == Some(plugin.id.as_str());
     let verified = is_verified_marketplace_plugin(&s.settings.plugin_registry_url, plugin);
     let has_tags = plugin.default_keyword.is_some() || plugin.default_hotkey.is_some();
     let installed_pill = |plugin_id: &str| {
@@ -1452,7 +1467,7 @@ fn settings_marketplace_card(
         .child(info)
         .child(action_col);
     let mut blocks = vec![header];
-    if s.marketplace_confirm_install.as_deref() == Some(plugin.id.as_str()) {
+    if s.plugins.marketplace.confirm_install.as_deref() == Some(plugin.id.as_str()) {
         let artifact = plugin.artifact_for_current_platform();
         let permission_summary = settings_permission_summary(&plugin.permissions);
         let sha_summary = artifact
@@ -1487,7 +1502,9 @@ fn settings_marketplace_card(
                         .wrap()
                 }))
                 .children(
-                    s.plugin_permission_updates
+                    s.plugins
+                        .updates
+                        .permission_updates
                         .iter()
                         .find(|update| update.plugin_id == plugin.id)
                         .map(|update| {
@@ -1538,9 +1555,17 @@ fn settings_marketplace_card(
 }
 
 fn settings_plugins_marketplace_tab(s: &AppState) -> El {
-    let query = s.marketplace_search.text.trim().to_ascii_lowercase();
+    let query = s
+        .plugins
+        .marketplace
+        .search
+        .text
+        .trim()
+        .to_ascii_lowercase();
     let filtered: Vec<_> = s
-        .marketplace_plugins
+        .plugins
+        .marketplace
+        .plugins
         .iter()
         .filter(|plugin| {
             query.is_empty()
@@ -1553,13 +1578,13 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
                     .is_some_and(|keyword| keyword.to_ascii_lowercase().contains(&query))
         })
         .collect();
-    let count_label = if s.marketplace_loading {
+    let count_label = if s.plugins.marketplace.loading {
         "Loading marketplace...".to_owned()
     } else if query.is_empty() {
         format!(
             "{} available {}",
-            s.marketplace_plugins.len(),
-            if s.marketplace_plugins.len() == 1 {
+            s.plugins.marketplace.plugins.len(),
+            if s.plugins.marketplace.plugins.len() == 1 {
                 "plugin"
             } else {
                 "plugins"
@@ -1569,7 +1594,7 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
         format!(
             "{} of {} plugins match",
             filtered.len(),
-            s.marketplace_plugins.len()
+            s.plugins.marketplace.plugins.len()
         )
     };
     let topbar = col()
@@ -1598,7 +1623,7 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
                         .fill(theme::surface_raised())
                         .border(1.0, theme::selection_border())
                         .child(
-                            text_input(&s.marketplace_search, theme::style(12.5, 460.0))
+                            text_input(&s.plugins.marketplace.search, theme::style(12.5, 460.0))
                                 .key("marketplace-search-input")
                                 .label("Search marketplace")
                                 .single_line()
@@ -1609,12 +1634,12 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
                                     theme::faint(),
                                 )
                                 .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
-                                .on_edit(|s: &mut AppState| &mut s.marketplace_search),
+                                .on_edit(|s: &mut AppState| &mut s.plugins.marketplace.search),
                         ),
                 )
                 .child(settings_action_button(
                     "marketplace-refresh",
-                    if s.marketplace_loading {
+                    if s.plugins.marketplace.loading {
                         "Refreshing..."
                     } else {
                         "Refresh"
@@ -1638,7 +1663,7 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
         .virtualize(180.0)
         .child(section_label("Plugin Marketplace").key("plugins-label-marketplace"))
         .child(topbar);
-    if let Some(error) = &s.marketplace_error {
+    if let Some(error) = &s.plugins.marketplace.error {
         body = body.child(
             col()
                 .key("marketplace-error")
@@ -1660,7 +1685,7 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
     if let Some(banner) = marketplace_status_banner(s) {
         body = body.child(banner);
     }
-    if s.marketplace_loading && s.marketplace_plugins.is_empty() {
+    if s.plugins.marketplace.loading && s.plugins.marketplace.plugins.is_empty() {
         body = body
             .child(el().key("marketplace-loading-spacer").h(14.0))
             .child(settings_card(
@@ -1712,7 +1737,7 @@ fn settings_plugins_marketplace_tab(s: &AppState) -> El {
 }
 
 pub(super) fn settings_plugins_tab(s: &AppState) -> El {
-    match s.plugin_settings_subtab {
+    match s.plugins.settings.subtab {
         crate::model::PluginSettingsSubTab::Installed => settings_plugins_installed_tab(s),
         crate::model::PluginSettingsSubTab::Marketplace => settings_plugins_marketplace_tab(s),
     }

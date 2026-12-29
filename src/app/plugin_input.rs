@@ -2,10 +2,10 @@ use super::*;
 
 impl AppState {
     pub fn exit_plugin_view(&mut self, tx: &mut Tx) {
-        if self.plugin_view.is_none() && self.subview != Some(SubView::Plugin) {
+        if self.plugins.view.is_none() && self.subview != Some(SubView::Plugin) {
             return;
         }
-        self.plugin_view = None;
+        self.plugins.view = None;
         self.sync_plugin_status_ticker();
         self.query = TextEdit::new("");
         self.query.focused = true;
@@ -22,7 +22,7 @@ impl AppState {
     pub fn set_plugin_filter(&mut self, filter_id: String, tx: &mut Tx) {
         let query = self.query.text.clone();
         let request = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let Some(entry) = view.top_mut() else {
@@ -68,7 +68,7 @@ impl AppState {
 
     pub(super) fn cycle_plugin_filter(&mut self, delta: isize, tx: &mut Tx) -> bool {
         let next_id = {
-            let Some(view) = self.plugin_view.as_ref() else {
+            let Some(view) = self.plugins.view.as_ref() else {
                 return false;
             };
             let Some(entry) = view.top() else {
@@ -100,14 +100,15 @@ impl AppState {
 
     pub fn activate_plugin_list_index(&mut self, index: usize, tx: &mut Tx) {
         let total = self
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .map(PluginViewState::current_item_count)
             .unwrap_or(0);
         if total == 0 {
             return;
         }
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         let target = index.min(total - 1);
@@ -120,7 +121,7 @@ impl AppState {
                 return;
             }
         }
-        let Some(view) = self.plugin_view.as_ref() else {
+        let Some(view) = self.plugins.view.as_ref() else {
             return;
         };
         let Some(action) = view.primary_action() else {
@@ -140,21 +141,21 @@ impl AppState {
     }
 
     pub fn activate_plugin_drawer_index(&mut self, index: usize, tx: &mut Tx) {
-        if let Some(view) = self.plugin_view.as_mut() {
+        if let Some(view) = self.plugins.view.as_mut() {
             view.action_panel_index = index;
         }
         self.activate_plugin_drawer(tx);
     }
 
     pub fn toggle_plugin_form_checkbox(&mut self, field_id: &str, tx: &mut Tx) {
-        if let Some(view) = self.plugin_view.as_mut() {
+        if let Some(view) = self.plugins.view.as_mut() {
             view.toggle_form_checkbox(field_id);
         }
         self.animate_if_enabled(tx);
     }
 
     pub fn cycle_plugin_form_dropdown(&mut self, field_id: &str, delta: isize, tx: &mut Tx) {
-        if let Some(view) = self.plugin_view.as_mut() {
+        if let Some(view) = self.plugins.view.as_mut() {
             view.cycle_form_dropdown(field_id, delta);
         }
         self.animate_if_enabled(tx);
@@ -172,7 +173,7 @@ impl AppState {
     pub fn update_plugin_scroll(&mut self, offset: f32, max: f32) -> bool {
         let max = max.max(0.0);
         let offset = offset.clamp(0.0, max);
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return false;
         };
         let Some(entry) = view.top_mut() else {
@@ -206,7 +207,7 @@ impl AppState {
     pub fn update_plugin_action_scroll(&mut self, offset: f32, max: f32) -> bool {
         let max = max.max(0.0);
         let offset = offset.clamp(0.0, max);
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return false;
         };
         let next = ScrollFades {
@@ -224,7 +225,7 @@ impl AppState {
     pub fn update_plugin_split_detail_scroll(&mut self, offset: f32, max: f32) -> bool {
         let max = max.max(0.0);
         let offset = offset.clamp(0.0, max);
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return false;
         };
         let Some(entry) = view.top_mut() else {
@@ -249,7 +250,7 @@ impl AppState {
 
     pub(super) fn scroll_plugin_split_detail(&mut self, delta: f32, tx: &mut Tx) {
         let next = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let Some(entry) = view.top_mut() else {
@@ -273,7 +274,7 @@ impl AppState {
     /// returns to the list.
     pub fn set_plugin_split_detail_focus(&mut self, focused: bool, tx: &mut Tx) {
         let changed = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let Some(entry) = view.top_mut() else {
@@ -299,7 +300,7 @@ impl AppState {
 
     pub(super) fn scroll_plugin_split_detail_edge(&mut self, to_end: bool, tx: &mut Tx) {
         let next = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let Some(entry) = view.top_mut() else {
@@ -325,7 +326,7 @@ impl AppState {
     pub fn update_plugin_detail_meta_scroll(&mut self, offset: f32, max: f32) -> bool {
         let max = max.max(0.0);
         let offset = offset.clamp(0.0, max);
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return false;
         };
         let Some(entry) = view.top_mut() else {
@@ -353,7 +354,7 @@ impl AppState {
     /// Switch keyboard scrolling focus between the DetailView main pane and metadata rail.
     pub fn set_plugin_detail_pane(&mut self, meta_focused: bool, tx: &mut Tx) {
         let changed = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let Some(entry) = view.top_mut() else {
@@ -377,7 +378,7 @@ impl AppState {
 
     pub(super) fn scroll_plugin_detail(&mut self, delta: f32, tx: &mut Tx) {
         let target = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let Some(entry) = view.top_mut() else {
@@ -405,7 +406,7 @@ impl AppState {
 
     pub(super) fn scroll_plugin_detail_edge(&mut self, to_end: bool, tx: &mut Tx) {
         let target = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let Some(entry) = view.top_mut() else {
@@ -441,7 +442,7 @@ impl AppState {
         if self.subview != Some(SubView::Plugin) {
             return false;
         }
-        let Some(view) = self.plugin_view.as_ref() else {
+        let Some(view) = self.plugins.view.as_ref() else {
             return false;
         };
         if view.pending_confirm.is_some() {
@@ -450,7 +451,8 @@ impl AppState {
                 Key::Tab | Key::Left | Key::Right => {
                     let focus_cancel = {
                         let Some(pending) = self
-                            .plugin_view
+                            .plugins
+                            .view
                             .as_mut()
                             .and_then(|view| view.pending_confirm.as_mut())
                         else {
@@ -471,7 +473,8 @@ impl AppState {
                 }
                 Key::Enter if !ev.mods.shift => {
                     let focus_cancel = self
-                        .plugin_view
+                        .plugins
+                        .view
                         .as_ref()
                         .and_then(|view| view.pending_confirm.as_ref())
                         .is_some_and(|pending| pending.focus_cancel);
@@ -525,7 +528,8 @@ impl AppState {
         }
         let text_input_active = (self.query.focused && !self.query.text.is_empty())
             || self
-                .plugin_view
+                .plugins
+                .view
                 .as_ref()
                 .is_some_and(|view| view.form_edits.values().any(|edit| edit.focused));
         if !(is_text_edit_shortcut(ev) && text_input_active) {

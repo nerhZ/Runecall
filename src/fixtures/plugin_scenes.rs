@@ -60,7 +60,7 @@ pub(super) fn register_plugin_art(
 ) -> IconRef {
     let source = IconSource::Url(url.to_owned());
     let pixels = plugin_gradient(seed, size.0, size.1, palette.0, palette.1);
-    state.plugin_artwork.insert(
+    state.plugins.artwork.insert(
         artwork_cache_key(plugin_id, &source, size.0, size.1),
         pixels,
     );
@@ -100,13 +100,13 @@ pub(super) fn plugin_demo_state(
     let mut plugin = PluginViewState::new(plugin_id, plugin_name, command_id);
     plugin.apply_frame(frame);
     plugin.loading = false;
-    state.plugin_view = Some(plugin);
+    state.plugins.view = Some(plugin);
     state.subview = Some(SubView::Plugin);
     state.query = rune::TextEdit::new("");
     state.query.focused = true;
     state.sync_plugin_form_edits();
     state.refresh_overlays();
-    state.plugin_view.clone().expect("plugin view")
+    state.plugins.view.clone().expect("plugin view")
 }
 
 pub(super) struct DemoTrack<'a> {
@@ -611,7 +611,8 @@ pub fn scene_plugin_grid(state: &mut AppState) {
         },
     );
     if let Some(entry) = state
-        .plugin_view
+        .plugins
+        .view
         .as_mut()
         .and_then(|plugin| plugin.top_mut())
     {
@@ -848,7 +849,7 @@ pub fn scene_plugin_form(state: &mut AppState) {
             status_bar: None,
         },
     );
-    if let Some(plugin) = state.plugin_view.as_mut() {
+    if let Some(plugin) = state.plugins.view.as_mut() {
         let _ = plugin.validate_form();
     }
 }

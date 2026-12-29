@@ -22,7 +22,7 @@ fn plugin_view_is_loading_preserved_on_noop_and_respected_on_replace() {
             status_bar: None,
         },
     );
-    assert!(rt.state.plugin_view.as_ref().unwrap().loading);
+    assert!(rt.state.plugins.view.as_ref().unwrap().loading);
     send_demo_frame(
         &mut rt,
         0,
@@ -37,7 +37,7 @@ fn plugin_view_is_loading_preserved_on_noop_and_respected_on_replace() {
             status_bar: None,
         },
     );
-    assert!(rt.state.plugin_view.as_ref().unwrap().loading);
+    assert!(rt.state.plugins.view.as_ref().unwrap().loading);
     send_demo_frame(
         &mut rt,
         0,
@@ -54,7 +54,7 @@ fn plugin_view_is_loading_preserved_on_noop_and_respected_on_replace() {
             status_bar: None,
         },
     );
-    assert!(!rt.state.plugin_view.as_ref().unwrap().loading);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().loading);
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn plugin_artwork_negative_cache_and_lru_eviction() {
     rt.update(|s, tx| {
         s.finish_plugin_artwork(
             PluginArtworkResult {
-                generation: s.plugin_artwork_generation,
+                generation: s.plugins.artwork_generation,
                 lifecycle: crate::plugins::artwork::ArtworkLifecycle::Plugin,
                 key: "missing-art".into(),
                 pixels: None,
@@ -77,7 +77,7 @@ fn plugin_artwork_negative_cache_and_lru_eviction() {
         for i in 0..260 {
             s.finish_plugin_artwork(
                 PluginArtworkResult {
-                    generation: s.plugin_artwork_generation,
+                    generation: s.plugins.artwork_generation,
                     lifecycle: crate::plugins::artwork::ArtworkLifecycle::Plugin,
                     key: format!("art-{i}"),
                     pixels: Some((1, 1, vec![255, 0, 0, 255])),
@@ -86,11 +86,11 @@ fn plugin_artwork_negative_cache_and_lru_eviction() {
             );
         }
     });
-    assert_eq!(rt.state.plugin_artwork.len(), 256);
-    assert!(!rt.state.plugin_artwork.contains_key("art-0"));
-    assert!(!rt.state.plugin_artwork.contains_key("art-3"));
-    assert!(rt.state.plugin_artwork.contains_key("art-4"));
-    assert!(rt.state.plugin_artwork.contains_key("art-259"));
+    assert_eq!(rt.state.plugins.artwork.len(), 256);
+    assert!(!rt.state.plugins.artwork.contains_key("art-0"));
+    assert!(!rt.state.plugins.artwork.contains_key("art-3"));
+    assert!(rt.state.plugins.artwork.contains_key("art-4"));
+    assert!(rt.state.plugins.artwork.contains_key("art-259"));
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn plugin_root_search_usage_boost_pinned_and_commands_scope() {
 
     let (mut rt, _host) = runtime();
     rt.state.usage = Usage::default();
-    rt.state.plugins = vec![plugin];
+    rt.state.plugins.installed = vec![plugin];
     rt.state.local.pinned.push("plugin:spotify:library".into());
     rt.state
         .usage
@@ -217,7 +217,7 @@ fn keyword_auto_entry_and_prompt_rows_record_canonical_usage_for_recents() {
 
     let (mut rt, _host) = runtime();
     rt.state.usage = Usage::default();
-    rt.state.plugins = vec![steam];
+    rt.state.plugins.installed = vec![steam];
     rt.state.invalidate_snapshot();
 
     // Auto-entering a plugin via keyword prefix records canonical plugin usage.
@@ -270,7 +270,7 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
         let mut p = settings_plugin_discovered();
         p.manifest.id = "demo".into();
         p.manifest.permissions.clipboard = true;
-        s.plugins.push(p);
+        s.plugins.installed.push(p);
     });
     send_demo_frame(
         &mut rt,
@@ -299,7 +299,8 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
     );
     rt.update(|s, tx| {
         if let Some(edit) = s
-            .plugin_view
+            .plugins
+            .view
             .as_mut()
             .and_then(|view| view.form_edits.get_mut("client_id"))
         {
@@ -311,7 +312,7 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
     assert!(!rt.state.visible);
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
     assert_eq!(
-        rt.state.plugin_view.as_ref().unwrap().form_edits["client_id"].text,
+        rt.state.plugins.view.as_ref().unwrap().form_edits["client_id"].text,
         "my-client-id"
     );
 
@@ -320,13 +321,13 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
     assert!(!rt.state.query.focused);
     assert_eq!(
-        rt.state.plugin_view.as_ref().unwrap().form_edits["client_id"].text,
+        rt.state.plugins.view.as_ref().unwrap().form_edits["client_id"].text,
         "my-client-id"
     );
 
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
-    assert!(rt.state.plugin_view.is_none());
+    assert!(rt.state.plugins.view.is_none());
 }
 
 #[test]
@@ -376,7 +377,7 @@ fn plugin_form_renders_inline_non_destructive_actions_and_hides_destructive_ones
         let mut p = settings_plugin_discovered();
         p.manifest.id = "demo".into();
         p.manifest.permissions.clipboard = true;
-        s.plugins.push(p);
+        s.plugins.installed.push(p);
     });
     send_demo_frame(
         &mut rt,
@@ -408,7 +409,8 @@ fn plugin_form_renders_inline_non_destructive_actions_and_hides_destructive_ones
     rt.update(|s, tx| s.invoke_plugin_form_action(copy_action, tx));
     let toast = rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .toast
@@ -515,21 +517,23 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
     assert!(rt.find("plugin-status-action-2").is_some());
 
     // Ticker advances equalizer phase and smooth progress offset.
-    let phase_before = rt.state.plugin_view.as_ref().unwrap().viz_phase;
+    let phase_before = rt.state.plugins.view.as_ref().unwrap().viz_phase;
     let offset_before = rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .status_bar_progress_offset;
     rt.update(|s, tx| s.tick_plugin_status_viz(tx));
     assert_eq!(
-        rt.state.plugin_view.as_ref().unwrap().viz_phase,
+        rt.state.plugins.view.as_ref().unwrap().viz_phase,
         phase_before.wrapping_add(1)
     );
     assert!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .status_bar_progress_offset
@@ -540,7 +544,8 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
     }
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .effective_status_time_label()
@@ -654,7 +659,7 @@ fn plugin_client_filtering_with_has_more_dispatches_search_changed() {
         s.query = rune::TextEdit::new("Alpha");
         s.on_plugin_query_changed(tx);
     });
-    let view = rt.state.plugin_view.as_ref().unwrap();
+    let view = rt.state.plugins.view.as_ref().unwrap();
     let matched_items: usize = view
         .filtered_list_items()
         .iter()
@@ -813,7 +818,7 @@ fn plugin_client_filter_auto_load_preserves_inflight_generation_across_keystroke
     );
     rt.frame(1.0 / 60.0);
 
-    let view = rt.state.plugin_view.as_ref().unwrap();
+    let view = rt.state.plugins.view.as_ref().unwrap();
     assert!(!view.top().unwrap().auto_loading);
     assert_eq!(view.current_item_count(), 1);
     let matched = view.selected_list_item().expect("matched Bixby item");
@@ -867,12 +872,12 @@ fn plugin_loading_spinner_replaces_no_results_and_status_bar_action() {
     assert!(rt.find("plugin-empty-state").is_none());
 
     // Triggering a StatusBar callback marks that button pending and suppresses header loading pill.
-    let generation = rt.state.plugin_view.as_ref().unwrap().generation;
+    let generation = rt.state.plugins.view.as_ref().unwrap().generation;
     rt.update(|s, tx| {
         s.execute_plugin_status_action(toggle_action.clone(), "", tx);
     });
     rt.frame(1.0 / 60.0);
-    let view = rt.state.plugin_view.as_ref().unwrap();
+    let view = rt.state.plugins.view.as_ref().unwrap();
     assert_eq!(
         view.pending_status_action_id.as_deref(),
         Some("status-toggle")
@@ -890,7 +895,8 @@ fn plugin_loading_spinner_replaces_no_results_and_status_bar_action() {
     );
     assert!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .pending_status_action_id

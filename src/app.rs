@@ -470,45 +470,7 @@ pub struct AppState {
     pub timers: TimersState,
     pub system: SystemControlsState,
     pub settings_tab: SettingsTab,
-    pub plugin_settings_subtab: crate::model::PluginSettingsSubTab,
-    pub plugin_settings_selected: Option<String>,
-    pub plugin_keyword_edits: BTreeMap<String, TextEdit>,
-    pub plugin_pref_edits: BTreeMap<String, PluginPreferenceDraft>,
-    pub plugin_pref_errors: BTreeMap<String, String>,
-    /// Resolved `$PREF_...` filesystem root statuses per plugin for Settings display.
-    pub plugin_fs_root_statuses: BTreeMap<String, Vec<crate::plugins::PluginFsRootStatus>>,
-    pub plugin_uninstall_confirm: Option<String>,
-    pub plugin_dev_path_draft: TextEdit,
-    pub expanded_plugin_cards: BTreeSet<String>,
-    pub hovered_plugin_expand: Option<String>,
-    pub marketplace_plugins: Vec<crate::plugins::marketplace::MarketplacePlugin>,
-    pub marketplace_loading: bool,
-    pub marketplace_error: Option<String>,
-    pub marketplace_search: TextEdit,
-    pub marketplace_confirm_install: Option<String>,
-    pub marketplace_busy_plugin: Option<String>,
-    pub marketplace_status: Option<Notice>,
-    marketplace_loaded: bool,
-    pub plugin_auto_update_check_active: bool,
-    /// A manual app-update check also checks the marketplace, even when automatic plugin
-    /// updates are disabled. This is set while that manual fetch is in flight or attached to
-    /// an already-running registry fetch.
-    pub plugin_manual_update_check_active: bool,
-    /// Whether the transient Marketplace status belongs to the explicit plugin-update lifecycle.
-    /// This keeps unrelated install completions from replacing its in-progress notice and lets
-    /// the final drain clear only that notice.
-    pub plugin_manual_update_status_active: bool,
-    /// Terminal notice owned by the most recent manual plugin-update lifecycle. A later explicit
-    /// check retires it only when it is still the displayed Marketplace notice.
-    pub plugin_manual_update_terminal_status: Option<Notice>,
-    /// Plugin IDs authorized by the current manual check. Keeping this per ID lets the existing
-    /// queue retain its automatic-update behavior without weakening the disabled setting for
-    /// unrelated entries.
-    pub plugin_manual_update_ids: HashSet<String>,
-    pub plugin_auto_update_queue: VecDeque<String>,
-    pub plugin_auto_update_active: Option<String>,
-    pub plugin_permission_updates: Vec<crate::plugins::marketplace::PendingPluginPermissionUpdate>,
-    pub plugin_permission_banner_dismissed: bool,
+    pub plugins: PluginsState,
     pub settings_window_open: bool,
     pub settings_window: Option<rune::WindowHandle>,
     pub preview_window_open: bool,
@@ -584,32 +546,6 @@ pub struct AppState {
     pub config_issues: Vec<String>,
     pub usage: Usage,
     pub paths: StatePaths,
-    pub plugins: Vec<DiscoveredPlugin>,
-    pub plugin_issues: Vec<PluginIssue>,
-    pub plugin_indices: HashMap<String, Vec<runecall_plugin_proto::rpc::IndexEntry>>,
-    pub plugin_view: Option<PluginViewState>,
-    /// Capabilities each plugin declared during its handshake, keyed by plugin
-    /// id. Used to reserve Right arrow for navigation plugin-wide when a
-    /// plugin declares `grid`.
-    pub plugin_capabilities: HashMap<String, Vec<String>>,
-    plugin_toast_seq: u64,
-    pub plugin_artwork: HashMap<String, Pixels>,
-    plugin_artwork_order: VecDeque<String>,
-    pub plugin_artwork_pending: HashSet<String>,
-    pub plugin_artwork_failed: HashSet<String>,
-    pub plugin_artwork_generation: u64,
-    /// Registry-provided Marketplace icons, independent of plugin-view artwork invalidation.
-    pub marketplace_icons: HashMap<String, Pixels>,
-    marketplace_icon_order: VecDeque<String>,
-    pub marketplace_icon_pending: HashSet<String>,
-    pub marketplace_icon_failed: HashSet<String>,
-    pub marketplace_icon_monochrome: HashSet<String>,
-    pub plugin_icons: HashMap<String, Pixels>,
-    pub plugin_icons_monochrome: HashSet<String>,
-    plugin_icon_mtimes: HashMap<String, (PathBuf, Option<std::time::SystemTime>)>,
-    next_plugin_session_id: u64,
-    plugin_oauth_in_flight: bool,
-    plugins_initialized: bool,
     pub settings: Settings,
     pub local: LocalPrefs,
     /// Background-built file index (searched through the `f ` keyword or direct paths). Shared

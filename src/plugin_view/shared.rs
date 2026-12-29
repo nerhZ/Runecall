@@ -146,12 +146,12 @@ pub(super) fn artwork_pixels<'a>(
         return None;
     }
     let key = artwork_cache_key(plugin_id, source, max_width, max_height);
-    if let Some(pixels) = s.plugin_artwork.get(&key) {
+    if let Some(pixels) = s.plugins.artwork.get(&key) {
         return Some(pixels);
     }
     for bucket in ["lg", "md", "sm"] {
         let fallback_key = artwork_cache_key_for_bucket(plugin_id, source, bucket);
-        if let Some(pixels) = s.plugin_artwork.get(&fallback_key) {
+        if let Some(pixels) = s.plugins.artwork.get(&fallback_key) {
             return Some(pixels);
         }
     }

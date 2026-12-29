@@ -8,7 +8,7 @@ impl AppState {
         } else if self.panel_open {
             EscLayer::ActionPanel
         } else if self.subview == Some(SubView::Plugin)
-            && let Some(view) = &self.plugin_view
+            && let Some(view) = &self.plugins.view
         {
             if view.pending_confirm.is_some() {
                 EscLayer::PluginConfirm

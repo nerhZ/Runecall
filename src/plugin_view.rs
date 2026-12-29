@@ -37,7 +37,7 @@ pub(crate) use shared::plugin_form_control_key;
 use shared::*;
 
 pub fn plugin_view(s: &AppState, gpu_spinner: bool) -> El {
-    let Some(plugin) = &s.plugin_view else {
+    let Some(plugin) = &s.plugins.view else {
         return col().key("plugin-view").w_full().h_full().center().child(
             text("No plugin view is active")
                 .font(theme::style(12.0, 520.0))

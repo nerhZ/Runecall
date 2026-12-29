@@ -139,7 +139,7 @@ pub(super) fn plugin_header(
 }
 
 fn plugin_viz_phase(s: &AppState) -> u8 {
-    s.plugin_view.as_ref().map_or(0, |view| view.viz_phase)
+    s.plugins.view.as_ref().map_or(0, |view| view.viz_phase)
 }
 
 pub(super) fn equalizer_bars(s: &AppState, active: bool) -> El {
@@ -429,7 +429,8 @@ pub(super) fn plugin_status_bar_widget(
                     .preserve_focus_on_press(true)
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
                         let item_id = s
-                            .plugin_view
+                            .plugins
+                            .view
                             .as_ref()
                             .map(PluginViewState::selected_item_id)
                             .unwrap_or_default();
@@ -516,7 +517,8 @@ pub(super) fn plugin_status_bar_widget(
                     .preserve_focus_on_press(true)
                     .on_press(move |s: &mut AppState, tx: &mut Tx| {
                         let item_id = s
-                            .plugin_view
+                            .plugins
+                            .view
                             .as_ref()
                             .map(PluginViewState::selected_item_id)
                             .unwrap_or_default();

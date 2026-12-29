@@ -21,7 +21,7 @@ fn settings_marketplace_loads_filters_and_installs_verified_zip() {
         "visiting Installed sub-tab must not trigger a marketplace fetch"
     );
     tap_key(&mut rt, "settings-plugin-subtab-marketplace");
-    assert!(rt.state.marketplace_loading);
+    assert!(rt.state.plugins.marketplace.loading);
     let url = host
         .marketplace_registry_requests()
         .pop()
@@ -30,29 +30,29 @@ fn settings_marketplace_loads_filters_and_installs_verified_zip() {
     let raw = host.fetch_plugin_registry(&url).unwrap();
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(raw), tx));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.marketplace_loading);
-    assert_eq!(rt.state.marketplace_plugins.len(), 2);
+    assert!(!rt.state.plugins.marketplace.loading);
+    assert_eq!(rt.state.plugins.marketplace.plugins.len(), 2);
     assert!(rt.find("marketplace-card-market-one").is_some());
     assert!(rt.find("marketplace-card-market-two").is_some());
     assert!(rt.find("plugin-verified-market-one").is_some());
     assert!(rt.find("marketplace-action-market-one").is_some());
     assert!(host.plugin_registry_fetches().contains(&url.to_owned()));
 
-    rt.update(|s, _tx| s.marketplace_search.text = "different".into());
+    rt.update(|s, _tx| s.plugins.marketplace.search.text = "different".into());
     rt.frame(1.0 / 60.0);
     assert!(rt.find("marketplace-card-market-one").is_none());
     assert!(rt.find("marketplace-card-market-two").is_some());
-    rt.update(|s, _tx| s.marketplace_search.text = "mkt".into());
+    rt.update(|s, _tx| s.plugins.marketplace.search.text = "mkt".into());
     rt.frame(1.0 / 60.0);
     assert!(rt.find("marketplace-card-market-one").is_some());
     assert!(rt.find("marketplace-card-market-two").is_none());
-    rt.update(|s, _tx| s.marketplace_search.text.clear());
+    rt.update(|s, _tx| s.plugins.marketplace.search.text.clear());
     rt.frame(1.0 / 60.0);
     rt.update(|_, tx| tx.focus("marketplace-action-market-one", true));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.marketplace_confirm_install.as_deref(),
+        rt.state.plugins.marketplace.confirm_install.as_deref(),
         Some("market-one")
     );
     assert!(rt.find("marketplace-confirm-market-one").is_some());
@@ -61,7 +61,7 @@ fn settings_marketplace_loads_filters_and_installs_verified_zip() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.marketplace_busy_plugin.as_deref(),
+        rt.state.plugins.marketplace.busy_plugin.as_deref(),
         Some("market-one")
     );
     let request = host
@@ -94,13 +94,15 @@ fn settings_marketplace_loads_filters_and_installs_verified_zip() {
         s.finish_marketplace_install("market-one".into(), installed_result, tx);
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.plugins.iter().any(|plugin| {
+    assert!(rt.state.plugins.installed.iter().any(|plugin| {
         plugin.manifest.id == "market-one" && plugin.manifest.version == "1.0.0"
     }));
-    assert!(rt.state.marketplace_busy_plugin.is_none());
+    assert!(rt.state.plugins.marketplace.busy_plugin.is_none());
     assert!(
         rt.state
-            .marketplace_status
+            .plugins
+            .marketplace
+            .status
             .as_ref()
             .is_some_and(|notice| notice.text.contains("Installed market-one"))
     );
@@ -171,7 +173,7 @@ fn settings_marketplace_update_replaces_existing_plugin_folder() {
     );
     rt.update(|s, tx| s.finish_marketplace_install("market-one".into(), result, tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.plugins.iter().any(|plugin| {
+    assert!(rt.state.plugins.installed.iter().any(|plugin| {
         plugin.manifest.id == "market-one" && plugin.manifest.version == "2.0.0"
     }));
     assert!(rt.find("marketplace-action-market-one").is_none());
@@ -202,10 +204,12 @@ fn settings_marketplace_offline_fetch_uses_cached_catalog() {
     let err = host.fetch_plugin_registry(&url).unwrap_err();
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Err(err), tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.marketplace_plugins.len(), 2);
+    assert_eq!(rt.state.plugins.marketplace.plugins.len(), 2);
     assert!(
         rt.state
-            .marketplace_error
+            .plugins
+            .marketplace
+            .error
             .as_deref()
             .is_some_and(|error| error.contains("Offline"))
     );
@@ -237,7 +241,7 @@ fn marketplace_icons_load_only_for_mounted_cards_and_deduplicate() {
     });
     rt.frame(1.0 / 60.0);
     rt.update(|s, tx| s.finish_marketplace_registry_fetch(Ok(registry), tx));
-    rt.update(|s, _tx| s.marketplace_search.text = "one".into());
+    rt.update(|s, _tx| s.plugins.marketplace.search.text = "one".into());
     tap_key(&mut rt, "settings-plugin-subtab-marketplace");
     rt.frame(1.0 / 60.0);
 
@@ -280,7 +284,7 @@ fn marketplace_icons_load_only_for_mounted_cards_and_deduplicate() {
         "pending cards must not enqueue duplicates"
     );
 
-    rt.update(|s, _tx| s.marketplace_search.text.clear());
+    rt.update(|s, _tx| s.plugins.marketplace.search.text.clear());
     rt.frame(1.0 / 60.0);
     assert!(rt.find("marketplace-card-market-two").is_some());
     let requests = host.plugin_artwork_requests();
@@ -325,8 +329,8 @@ fn marketplace_icons_mount_in_shared_settings_window() {
     rt.update(|s, _tx| {
         s.settings_window_open = true;
         s.settings_tab = crate::model::SettingsTab::Plugins;
-        s.plugin_settings_subtab = crate::model::PluginSettingsSubTab::Marketplace;
-        s.marketplace_plugins = vec![crate::plugins::marketplace::MarketplacePlugin {
+        s.plugins.settings.subtab = crate::model::PluginSettingsSubTab::Marketplace;
+        s.plugins.marketplace.plugins = vec![crate::plugins::marketplace::MarketplacePlugin {
             id: "market-one".into(),
             name: "Market One".into(),
             icon_url: Some("https://cdn.example.com/market-one.svg".into()),
@@ -362,8 +366,8 @@ fn marketplace_icons_are_limited_to_the_mounted_scroll_window() {
     rt.update(|s, _tx| {
         s.settings_window_open = true;
         s.settings_tab = crate::model::SettingsTab::Plugins;
-        s.plugin_settings_subtab = crate::model::PluginSettingsSubTab::Marketplace;
-        s.marketplace_plugins = (0..24)
+        s.plugins.settings.subtab = crate::model::PluginSettingsSubTab::Marketplace;
+        s.plugins.marketplace.plugins = (0..24)
             .map(|index| {
                 let id = format!("market-{index:02}");
                 crate::plugins::marketplace::MarketplacePlugin {
@@ -435,13 +439,13 @@ fn marketplace_icon_invalid_urls_fail_closed_without_host_requests() {
 
     assert!(host.plugin_artwork_requests().is_empty());
     let key = crate::plugins::artwork::marketplace_icon_cache_key("market-bad", invalid);
-    assert!(rt.state.marketplace_icon_failed.contains(&key));
-    assert!(!rt.state.marketplace_icon_pending.contains(&key));
-    assert_eq!(rt.state.marketplace_icon_failed.len(), 1);
+    assert!(rt.state.plugins.marketplace.icon_failed.contains(&key));
+    assert!(!rt.state.plugins.marketplace.icon_pending.contains(&key));
+    assert_eq!(rt.state.plugins.marketplace.icon_failed.len(), 1);
     rt.update(|s, _tx| s.queue_marketplace_icon("market-bad"));
     assert!(host.plugin_artwork_requests().is_empty());
     assert_eq!(
-        rt.state.marketplace_icon_failed.len(),
+        rt.state.plugins.marketplace.icon_failed.len(),
         1,
         "invalid URLs are negatively cached instead of retried on every mount"
     );
@@ -487,8 +491,8 @@ fn marketplace_icon_fallback_cache_and_launcher_hide_are_independent() {
     );
 
     rt.update(|s, tx| {
-        s.marketplace_icon_pending.insert(key.clone());
-        s.marketplace_icon_failed.insert(key.clone());
+        s.plugins.marketplace.icon_pending.insert(key.clone());
+        s.plugins.marketplace.icon_failed.insert(key.clone());
         s.finish_plugin_artwork(
             PluginArtworkResult {
                 generation: MARKETPLACE_ARTWORK_GENERATION,
@@ -499,34 +503,34 @@ fn marketplace_icon_fallback_cache_and_launcher_hide_are_independent() {
             tx,
         );
     });
-    assert!(rt.state.marketplace_icons.contains_key(&key));
-    assert!(!rt.state.marketplace_icon_pending.contains(&key));
-    assert!(!rt.state.marketplace_icon_failed.contains(&key));
-    assert!(!rt.state.plugin_artwork.contains_key(&key));
+    assert!(rt.state.plugins.marketplace.icons.contains_key(&key));
+    assert!(!rt.state.plugins.marketplace.icon_pending.contains(&key));
+    assert!(!rt.state.plugins.marketplace.icon_failed.contains(&key));
+    assert!(!rt.state.plugins.artwork.contains_key(&key));
     assert!(
         std::ptr::eq(
             rt.state
                 .marketplace_icon_for("market-one", Some(icon_url), true)
                 .expect("registry icon")
                 .0,
-            rt.state.marketplace_icons.get(&key).unwrap(),
+            rt.state.plugins.marketplace.icons.get(&key).unwrap(),
         ),
         "loaded registry artwork wins over the installed fallback"
     );
 
     rt.update(|s, _tx| {
-        s.plugin_artwork.insert(
+        s.plugins.artwork.insert(
             "plugin-view-art".into(),
             rune::Pixels::from_rgba(1, 1, vec![0, 0, 255, 255]),
         );
     });
     rt.update(|s, tx| s.hide(tx));
     assert!(
-        rt.state.plugin_artwork.is_empty(),
+        rt.state.plugins.artwork.is_empty(),
         "launcher hide still clears plugin-view artwork"
     );
     assert!(
-        rt.state.marketplace_icons.contains_key(&key),
+        rt.state.plugins.marketplace.icons.contains_key(&key),
         "launcher hide must not erase Marketplace icons while Settings remains open"
     );
 
@@ -543,7 +547,7 @@ fn marketplace_icon_fallback_cache_and_launcher_hide_are_independent() {
         );
     });
     assert!(
-        rt.state.marketplace_icons.contains_key(&later_key),
+        rt.state.plugins.marketplace.icons.contains_key(&later_key),
         "Marketplace completion remains valid after a plugin-view generation bump"
     );
 }

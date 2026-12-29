@@ -181,7 +181,7 @@ pub(super) fn action_drawer(s: &AppState, plugin: &PluginViewState, entry: &Plug
 }
 
 pub(crate) fn plugin_confirm_overlay(s: &AppState) -> Option<El> {
-    let plugin = s.plugin_view.as_ref()?;
+    let plugin = s.plugins.view.as_ref()?;
     let pending = plugin.pending_confirm.as_ref()?;
     let dialog = &pending.dialog;
     Some(confirm_modal(dialog, pending.focus_cancel))

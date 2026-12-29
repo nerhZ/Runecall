@@ -328,7 +328,8 @@ pub(super) fn plugin_form_text_input(
     secure: bool,
 ) -> El {
     let Some(edit) = s
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .and_then(|view| view.form_edits.get(&field.id))
     else {
@@ -360,7 +361,8 @@ pub(super) fn plugin_form_text_input(
         .placeholder(placeholder, theme::faint())
         .caret(theme::accent(), theme::alpha(theme::green(), 0.26))
         .on_edit_opt(move |s: &mut AppState| {
-            s.plugin_view
+            s.plugins
+                .view
                 .as_mut()
                 .and_then(|view| view.form_edits.get_mut(&edit_id))
         })

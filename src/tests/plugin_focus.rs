@@ -55,7 +55,7 @@ fn plugin_frame_arriving_while_drawer_open_restores_focus() {
     // An async frame arrives while the drawer is open (same form id, server refresh).
     send_demo_frame(&mut rt, 0, form_frame("server-value"));
     assert!(
-        !rt.state.plugin_view.as_ref().unwrap().action_panel_open,
+        !rt.state.plugins.view.as_ref().unwrap().action_panel_open,
         "the frame closes the drawer"
     );
     assert_eq!(
@@ -67,13 +67,14 @@ fn plugin_frame_arriving_while_drawer_open_restores_focus() {
     // The next keystroke must edit the field, not tear down the plugin session.
     send(&mut rt, key(Key::Text("x".into())));
     assert!(
-        rt.state.plugin_view.is_some(),
+        rt.state.plugins.view.is_some(),
         "typing after an async frame must not close the plugin"
     );
     assert_eq!(rt.state.query.text, "");
     let values = &rt
         .state
-        .plugin_view
+        .plugins
+        .view
         .as_ref()
         .unwrap()
         .top()
@@ -159,7 +160,8 @@ fn plugin_drawer_submit_action_keeps_validation_error_focus() {
     );
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -219,10 +221,10 @@ fn plugin_list_nav_frame_while_drawer_open_restores_query_focus() {
     assert_eq!(rt.presented_focus_key(), Some("plugin-action-drawer"));
     send_demo_frame(&mut rt, 0, list_frame(NavDirective::Push, "level-2"));
     assert!(
-        !rt.state.plugin_view.as_ref().unwrap().action_panel_open,
+        !rt.state.plugins.view.as_ref().unwrap().action_panel_open,
         "the navigation frame closes the drawer"
     );
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 2);
     assert_eq!(
         rt.presented_focus_key(),
         Some("query"),
@@ -232,5 +234,5 @@ fn plugin_list_nav_frame_while_drawer_open_restores_query_focus() {
     // Typing reaches the query, matching pre-drawer behavior.
     send(&mut rt, key(Key::Text("a".into())));
     assert_eq!(rt.state.query.text, "a");
-    assert!(rt.state.plugin_view.is_some());
+    assert!(rt.state.plugins.view.is_some());
 }

@@ -149,7 +149,7 @@ fn settings_mutation_created_draft_cannot_launder_author_default_into_grant() {
     // The explicit confirm action must also refuse without a refreshed baseline, even
     // when the root status says a confirmation is awaited.
     rt.update(|s, _tx| {
-        s.plugin_fs_root_statuses.insert(
+        s.plugins.settings.fs_root_statuses.insert(
             "dir-pref-multi".into(),
             vec![crate::plugins::PluginFsRootStatus {
                 variable: "PREF_VAULT_PATH".into(),
@@ -244,7 +244,7 @@ fn settings_confirm_access_completes_prefilled_value_reconsent() {
     // Once the root is configured, a second confirm click is a no-op rather than a
     // re-grant path.
     rt.update(|s, _tx| {
-        s.plugin_fs_root_statuses.insert(
+        s.plugins.settings.fs_root_statuses.insert(
             "dir-pref-demo".into(),
             vec![crate::plugins::PluginFsRootStatus {
                 variable: "PREF_VAULT_PATH".into(),
@@ -628,6 +628,7 @@ fn dev_folder_default_only_change_reload_honors_reconsent() {
     let current = rt
         .state
         .plugins
+        .installed
         .iter()
         .find(|plugin| plugin.manifest.id == plugin_id)
         .expect("plugin discovered")
@@ -669,51 +670,77 @@ fn settings_preference_save_invalidates_artwork_and_preserves_view_state() {
     rt.update(|s, tx| {
         s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
         // Simulate cached, pending, and failed artwork plus preserved view state.
-        s.plugin_artwork.insert(
+        s.plugins.artwork.insert(
             "cached".into(),
             rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]),
         );
-        s.plugin_artwork_pending.insert("pending".into());
-        s.plugin_artwork_failed.insert("failed".into());
-        s.marketplace_icons.insert(
+        s.plugins.artwork_pending.insert("pending".into());
+        s.plugins.artwork_failed.insert("failed".into());
+        s.plugins.marketplace.icons.insert(
             "market-cached".into(),
             rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]),
         );
-        s.marketplace_icon_pending.insert("market-pending".into());
-        s.marketplace_icon_failed.insert("market-failed".into());
-        s.marketplace_icon_monochrome.insert("market-cached".into());
-        s.plugin_view = Some(crate::plugins::ui_state::PluginViewState::default());
-        s.plugin_view
+        s.plugins
+            .marketplace
+            .icon_pending
+            .insert("market-pending".into());
+        s.plugins
+            .marketplace
+            .icon_failed
+            .insert("market-failed".into());
+        s.plugins
+            .marketplace
+            .icon_monochrome
+            .insert("market-cached".into());
+        s.plugins.view = Some(crate::plugins::ui_state::PluginViewState::default());
+        s.plugins
+            .view
             .as_mut()
             .unwrap()
             .form_edits
             .insert("field".into(), rune::TextEdit::new("draft text"));
     });
-    let generation_before = rt.state.plugin_artwork_generation;
+    let generation_before = rt.state.plugins.artwork_generation;
 
     rt.update(|s, _tx| s.save_plugin_preferences("dir-pref-demo"));
 
-    assert!(rt.state.plugin_artwork.is_empty(), "success cache cleared");
+    assert!(rt.state.plugins.artwork.is_empty(), "success cache cleared");
     assert!(
-        rt.state.plugin_artwork_pending.is_empty(),
+        rt.state.plugins.artwork_pending.is_empty(),
         "pending cleared"
     );
     assert!(
-        rt.state.plugin_artwork_failed.is_empty(),
+        rt.state.plugins.artwork_failed.is_empty(),
         "failure cache cleared"
     );
     assert!(
-        rt.state.marketplace_icons.contains_key("market-cached")
+        rt.state
+            .plugins
+            .marketplace
+            .icons
+            .contains_key("market-cached")
             && rt
                 .state
-                .marketplace_icon_monochrome
+                .plugins
+                .marketplace
+                .icon_monochrome
                 .contains("market-cached")
-            && rt.state.marketplace_icon_pending.contains("market-pending")
-            && rt.state.marketplace_icon_failed.contains("market-failed"),
+            && rt
+                .state
+                .plugins
+                .marketplace
+                .icon_pending
+                .contains("market-pending")
+            && rt
+                .state
+                .plugins
+                .marketplace
+                .icon_failed
+                .contains("market-failed"),
         "plugin preference invalidation must not erase independent Marketplace artwork"
     );
     assert_eq!(
-        rt.state.plugin_artwork_generation,
+        rt.state.plugins.artwork_generation,
         generation_before.wrapping_add(1),
         "generation bumped so in-flight results are discarded"
     );
@@ -725,7 +752,8 @@ fn settings_preference_save_invalidates_artwork_and_preserves_view_state() {
     // Preserved forms and view state survive the invalidation.
     assert_eq!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .and_then(|view| view.form_edits.get("field"))
             .map(|edit| edit.text.as_str()),
@@ -733,7 +761,7 @@ fn settings_preference_save_invalidates_artwork_and_preserves_view_state() {
         "form drafts are preserved across preference saves"
     );
     assert!(
-        rt.state.plugin_view.is_some(),
+        rt.state.plugins.view.is_some(),
         "plugin view state preserved"
     );
 }

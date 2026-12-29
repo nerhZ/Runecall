@@ -8,7 +8,7 @@ impl AppState {
                 plugin_id,
                 capabilities,
             } => {
-                self.plugin_capabilities.insert(plugin_id, capabilities);
+                self.plugins.capabilities.insert(plugin_id, capabilities);
             }
             PluginHostEvent::Frame {
                 plugin_id,
@@ -17,7 +17,7 @@ impl AppState {
                 generation,
                 frame,
             } => {
-                let matches = self.plugin_view.as_ref().is_some_and(|view| {
+                let matches = self.plugins.view.as_ref().is_some_and(|view| {
                     view.plugin_id == plugin_id
                         && view.command_id == command_id
                         && session_id == Some(view.session_id)
@@ -27,7 +27,8 @@ impl AppState {
                     return;
                 }
                 let (prev_top_is_form, prev_top_id, prev_auto_loading_query) = self
-                    .plugin_view
+                    .plugins
+                    .view
                     .as_ref()
                     .and_then(|view| view.top())
                     .map(|entry| {
@@ -41,7 +42,7 @@ impl AppState {
                 // A frame that arrives while the action drawer is open closes it via
                 // reset_transient_overlays; capture the pre-drawer focus so it can be
                 // restored instead of orphaning keyboard focus.
-                let drawer_return_focus = self.plugin_view.as_ref().and_then(|view| {
+                let drawer_return_focus = self.plugins.view.as_ref().and_then(|view| {
                     if view.action_panel_open {
                         view.action_panel_return_focus.clone()
                     } else {
@@ -50,7 +51,8 @@ impl AppState {
                 });
                 let drawer_before_identity = self.plugin_top_view_identity();
                 let effect = self
-                    .plugin_view
+                    .plugins
+                    .view
                     .as_mut()
                     .expect("checked above")
                     .apply_frame(*frame);
@@ -66,13 +68,14 @@ impl AppState {
                     return;
                 }
                 if effect.close_overlay {
-                    self.plugin_view = None;
+                    self.plugins.view = None;
                     self.subview = None;
                     self.hide(tx);
                     return;
                 }
                 let desired_query = self
-                    .plugin_view
+                    .plugins
+                    .view
                     .as_ref()
                     .and_then(|view| view.top())
                     .map(|entry| entry.query.clone())
@@ -82,7 +85,8 @@ impl AppState {
                 }
                 self.sync_plugin_form_edits();
                 let (new_top_is_form, new_top_id) = self
-                    .plugin_view
+                    .plugins
+                    .view
                     .as_ref()
                     .and_then(|view| view.top())
                     .map(|entry| {
@@ -107,14 +111,15 @@ impl AppState {
                 if let Some(key) = drawer_return_focus
                     && (!view_changed || nav_between_non_forms)
                     && self
-                        .plugin_view
+                        .plugins
+                        .view
                         .as_ref()
                         .is_some_and(|view| !view.action_panel_open)
                 {
                     self.restore_plugin_focus_key(&key, tx);
                 }
                 if let Some(sent_query) = prev_auto_loading_query {
-                    let redispatch = self.plugin_view.as_mut().and_then(|view| {
+                    let redispatch = self.plugins.view.as_mut().and_then(|view| {
                         let entry = view.top_mut()?;
                         if entry.view_id() == prev_top_id
                             && entry.client_filtering()
@@ -181,7 +186,7 @@ impl AppState {
                 outcome,
             } => {
                 let mut shown_in_view = false;
-                if let Some(view) = self.plugin_view.as_mut()
+                if let Some(view) = self.plugins.view.as_mut()
                     && view.plugin_id == plugin_id
                     && view.command_id == command_id
                     && let Some(toast) = &outcome.toast
@@ -210,7 +215,7 @@ impl AppState {
                 }
             }
             PluginHostEvent::IndexReplaced { plugin_id, entries } => {
-                self.plugin_indices.insert(plugin_id, entries);
+                self.plugins.indices.insert(plugin_id, entries);
                 self.invalidate_snapshot();
                 if self.visible && self.subview.is_none() {
                     self.recompute(false);
@@ -223,7 +228,7 @@ impl AppState {
                 message,
             } => {
                 if let Some(sid) = session_id {
-                    if let Some(view) = self.plugin_view.as_mut()
+                    if let Some(view) = self.plugins.view.as_mut()
                         && view.plugin_id == plugin_id
                         && view.session_id == sid
                         && view.generation == generation
@@ -253,7 +258,7 @@ impl AppState {
         let mut client_filtered = false;
         let mut debounce = true;
         let request = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let Some(entry) = view.top_mut() else {
@@ -324,7 +329,7 @@ impl AppState {
     }
 
     pub(super) fn bump_plugin_generation(&mut self) -> Option<(String, String, String, u64, u64)> {
-        let view = self.plugin_view.as_mut()?;
+        let view = self.plugins.view.as_mut()?;
         view.pending_status_action_id = None;
         if let Some(entry) = view.top_mut() {
             entry.auto_loading = false;
@@ -341,7 +346,7 @@ impl AppState {
     }
 
     pub(super) fn send_plugin_selection_changed(&mut self) {
-        let Some(view) = self.plugin_view.as_ref() else {
+        let Some(view) = self.plugins.view.as_ref() else {
             return;
         };
         let item_id = view.selected_item_id();
@@ -369,7 +374,7 @@ impl AppState {
     }
 
     pub(super) fn plugin_selected_anchor_key(&self) -> Option<String> {
-        let view = self.plugin_view.as_ref()?;
+        let view = self.plugins.view.as_ref()?;
         let entry = view.top()?;
         if view.selected_is_load_more() {
             return Some("plugin-load-more".to_owned());
@@ -392,7 +397,7 @@ impl AppState {
         delta_col: isize,
         tx: &mut Tx,
     ) {
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         let before = view.top().map(|entry| entry.selected_index);
@@ -420,7 +425,7 @@ impl AppState {
     }
 
     pub(super) fn jump_plugin_section(&mut self, delta: isize, tx: &mut Tx) {
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         let before = view.top().map(|entry| entry.selected_index);
@@ -443,7 +448,7 @@ impl AppState {
     }
 
     pub(super) fn request_plugin_load_more(&mut self, tx: &mut Tx) {
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         let Some(entry) = view.top() else {
@@ -474,7 +479,7 @@ impl AppState {
     }
 
     pub(super) fn activate_plugin_primary(&mut self, tx: &mut Tx) {
-        let Some(view) = self.plugin_view.as_ref() else {
+        let Some(view) = self.plugins.view.as_ref() else {
             return;
         };
         if view.selected_is_load_more() {
@@ -489,7 +494,8 @@ impl AppState {
     }
 
     pub(super) fn plugin_view_is_form(&self) -> bool {
-        self.plugin_view
+        self.plugins
+            .view
             .as_ref()
             .and_then(|view| view.top())
             .is_some_and(|entry| matches!(entry.view, runecall_plugin_proto::ui::View::Form(_)))
@@ -513,7 +519,8 @@ impl AppState {
         &self,
         index: usize,
     ) -> Option<(String, Option<String>)> {
-        self.plugin_view
+        self.plugins
+            .view
             .as_ref()
             .and_then(|view| view.top())
             .and_then(|entry| match &entry.view {
@@ -534,7 +541,7 @@ impl AppState {
     /// Re-assert model focus flags so the requested control wins over any stale flag.
     pub(super) fn apply_plugin_form_control_focus(&mut self, control_key: &str) {
         self.query.focused = false;
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         for edit in view.form_edits.values_mut() {
@@ -551,7 +558,7 @@ impl AppState {
         let Some((control_key, block_key)) = self.plugin_form_field_target(index) else {
             return;
         };
-        if let Some(view) = self.plugin_view.as_mut() {
+        if let Some(view) = self.plugins.view.as_mut() {
             view.action_took_focus = true;
         }
         self.apply_plugin_form_control_focus(&control_key);
@@ -576,7 +583,7 @@ impl AppState {
 
     pub(super) fn submit_plugin_form(&mut self, tx: &mut Tx) {
         let values = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             match view.validate_form() {
@@ -588,7 +595,7 @@ impl AppState {
                 }
             }
         };
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         let view_id = view.active_view_id().unwrap_or_default().to_owned();
@@ -613,7 +620,7 @@ impl AppState {
     }
 
     pub(super) fn activate_plugin_secondary(&mut self, tx: &mut Tx) {
-        let Some(view) = self.plugin_view.as_ref() else {
+        let Some(view) = self.plugins.view.as_ref() else {
             return;
         };
         let is_form = matches!(
@@ -638,7 +645,8 @@ impl AppState {
         tx: &mut Tx,
     ) {
         let gated = self
-            .plugin_view
+            .plugins
+            .view
             .as_mut()
             .is_some_and(|view| view.gate_action(item_id, &action));
         if gated {
@@ -654,7 +662,7 @@ impl AppState {
         tx: &mut Tx,
     ) {
         if matches!(action.kind, PluginActionKind::Callback { .. })
-            && let Some(view) = self.plugin_view.as_mut()
+            && let Some(view) = self.plugins.view.as_mut()
         {
             view.pending_status_action_id = Some(action.id.clone());
         }
@@ -670,7 +678,8 @@ impl AppState {
         match action.kind {
             PluginActionKind::Callback { payload } => {
                 let pending_status = self
-                    .plugin_view
+                    .plugins
+                    .view
                     .as_ref()
                     .and_then(|view| view.pending_status_action_id.clone());
                 let Some((plugin_id, command_id, view_id, session_id, generation)) =
@@ -678,7 +687,7 @@ impl AppState {
                 else {
                     return;
                 };
-                if let Some(view) = self.plugin_view.as_mut() {
+                if let Some(view) = self.plugins.view.as_mut() {
                     view.loading = true;
                     view.pending_status_action_id = pending_status;
                 }
@@ -700,7 +709,8 @@ impl AppState {
             }
             PluginActionKind::OpenUri { uri } => {
                 let plugin_id = self
-                    .plugin_view
+                    .plugins
+                    .view
                     .as_ref()
                     .map(|view| view.plugin_id.clone())
                     .unwrap_or_default();
@@ -708,7 +718,8 @@ impl AppState {
             }
             PluginActionKind::CopyText { text, conceal } => {
                 let plugin_id = self
-                    .plugin_view
+                    .plugins
+                    .view
                     .as_ref()
                     .map(|view| view.plugin_id.clone())
                     .unwrap_or_default();
@@ -736,7 +747,8 @@ impl AppState {
             }
             PluginActionKind::PasteText { text } => {
                 let plugin_id = self
-                    .plugin_view
+                    .plugins
+                    .view
                     .as_ref()
                     .map(|view| view.plugin_id.clone())
                     .unwrap_or_default();
@@ -749,7 +761,7 @@ impl AppState {
             PluginActionKind::Pop => self.pop_plugin_level(tx),
             PluginActionKind::PopToRoot => self.pop_plugin_to_root(tx),
             PluginActionKind::ToggleDetail => {
-                if let Some(view) = self.plugin_view.as_mut()
+                if let Some(view) = self.plugins.view.as_mut()
                     && let Some(entry) = view.top_mut()
                 {
                     entry.showing_detail = !entry.showing_detail;
@@ -768,7 +780,7 @@ impl AppState {
         if self.query.focused {
             return Some("query".to_owned());
         }
-        if let Some(view) = self.plugin_view.as_ref()
+        if let Some(view) = self.plugins.view.as_ref()
             && let Some(entry) = view.top()
             && let runecall_plugin_proto::ui::View::Form(form) = &entry.view
         {
@@ -792,7 +804,7 @@ impl AppState {
 
     /// Index of the form field whose control key matches, for exact-field restoration.
     pub(super) fn plugin_form_field_index_for_key(&self, key: &str) -> Option<usize> {
-        let entry = self.plugin_view.as_ref()?.top()?;
+        let entry = self.plugins.view.as_ref()?.top()?;
         let runecall_plugin_proto::ui::View::Form(form) = &entry.view else {
             return None;
         };
@@ -805,7 +817,7 @@ impl AppState {
     /// Rune text inputs bind to so the requested control wins deterministically.
     pub(super) fn restore_plugin_focus_key(&mut self, key: &str, tx: &mut Tx) {
         self.query.focused = key == "query";
-        if let Some(view) = self.plugin_view.as_mut() {
+        if let Some(view) = self.plugins.view.as_mut() {
             for edit in view.form_edits.values_mut() {
                 edit.focused = false;
             }
@@ -816,7 +828,7 @@ impl AppState {
             }
         }
         if let Some(index) = self.plugin_form_field_index_for_key(key)
-            && let Some(entry) = self.plugin_view.as_mut().and_then(|view| view.top_mut())
+            && let Some(entry) = self.plugins.view.as_mut().and_then(|view| view.top_mut())
         {
             entry.form_focus_index = index;
         }
@@ -825,7 +837,7 @@ impl AppState {
 
     /// Index of the form field currently holding model focus, for exact-field restoration.
     pub(super) fn focused_plugin_form_field_index(&self) -> Option<usize> {
-        let view = self.plugin_view.as_ref()?;
+        let view = self.plugins.view.as_ref()?;
         let entry = view.top()?;
         let runecall_plugin_proto::ui::View::Form(form) = &entry.view else {
             return None;
@@ -840,7 +852,7 @@ impl AppState {
     /// Stable identity of the top plugin view, used to detect navigation during drawer actions.
     pub(super) fn plugin_top_view_identity(&self) -> Option<(usize, String)> {
         use runecall_plugin_proto::ui::View;
-        let view = self.plugin_view.as_ref()?;
+        let view = self.plugins.view.as_ref()?;
         let entry = view.top()?;
         let (variant, id) = match &entry.view {
             View::List(v) => ("list", v.id.as_str()),
@@ -855,7 +867,8 @@ impl AppState {
     /// handshake. Grid plugins reserve Right arrow for navigation
     /// plugin-wide, so the action drawer stays on Ctrl+K for them.
     pub(super) fn plugin_declares_grid(&self, plugin_id: &str) -> bool {
-        self.plugin_capabilities
+        self.plugins
+            .capabilities
             .get(plugin_id)
             .is_some_and(|capabilities| {
                 capabilities
@@ -866,14 +879,15 @@ impl AppState {
 
     pub fn toggle_plugin_action_panel(&mut self, tx: &mut Tx) {
         if self
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .is_some_and(|view| view.action_panel_open)
         {
             self.close_plugin_action_panel(tx);
             return;
         }
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         if view.flattened_actions().is_empty() {
@@ -884,13 +898,13 @@ impl AppState {
         // Record the exact field for hide/show restoration before focus moves to the drawer.
         if let Some(key) = return_focus.as_deref()
             && let Some(index) = self.plugin_form_field_index_for_key(key)
-            && let Some(entry) = self.plugin_view.as_mut().and_then(|view| view.top_mut())
+            && let Some(entry) = self.plugins.view.as_mut().and_then(|view| view.top_mut())
         {
             entry.form_focus_index = index;
         }
         // Clear model focus flags so the drawer can take keyboard focus from bound inputs.
         self.query.focused = false;
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         for edit in view.form_edits.values_mut() {
@@ -904,7 +918,7 @@ impl AppState {
     }
 
     pub(super) fn close_plugin_action_panel(&mut self, tx: &mut Tx) {
-        let return_focus = self.plugin_view.as_mut().and_then(|view| {
+        let return_focus = self.plugins.view.as_mut().and_then(|view| {
             view.action_panel_open = false;
             view.action_panel_index = 0;
             view.action_panel_return_focus.take()
@@ -916,7 +930,7 @@ impl AppState {
     }
 
     pub(super) fn move_plugin_action_panel(&mut self, delta: isize, tx: &mut Tx) {
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         let count = view.flattened_actions().len();
@@ -932,7 +946,7 @@ impl AppState {
     pub(super) fn activate_plugin_drawer(&mut self, tx: &mut Tx) {
         let before_identity = self.plugin_top_view_identity();
         let (action, item_id, return_focus) = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let rows = view.flattened_actions();
@@ -949,7 +963,7 @@ impl AppState {
             (action, item_id, return_focus)
         };
         self.animate_if_enabled(tx);
-        if let Some(view) = self.plugin_view.as_mut() {
+        if let Some(view) = self.plugins.view.as_mut() {
             view.action_took_focus = false;
         }
         self.execute_plugin_action(action, &item_id, tx);
@@ -957,7 +971,8 @@ impl AppState {
         // did not run its own focus handling (for example form validation errors);
         // navigation actions run their own focus handling on the new view.
         let action_took_focus = self
-            .plugin_view
+            .plugins
+            .view
             .as_mut()
             .is_some_and(|view| std::mem::take(&mut view.action_took_focus));
         if !action_took_focus
@@ -969,7 +984,7 @@ impl AppState {
     }
 
     pub(crate) fn cancel_plugin_confirm(&mut self, tx: &mut Tx) {
-        if let Some(view) = self.plugin_view.as_mut() {
+        if let Some(view) = self.plugins.view.as_mut() {
             view.pending_confirm = None;
         }
         self.animate_if_enabled(tx);
@@ -977,7 +992,8 @@ impl AppState {
 
     pub(crate) fn confirm_plugin_confirm(&mut self, tx: &mut Tx) {
         let Some(pending) = self
-            .plugin_view
+            .plugins
+            .view
             .as_mut()
             .and_then(|view| view.pending_confirm.take())
         else {
@@ -989,7 +1005,7 @@ impl AppState {
     pub(super) fn clear_plugin_query(&mut self, tx: &mut Tx) {
         let query = String::new();
         let request = {
-            let Some(view) = self.plugin_view.as_mut() else {
+            let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
             let Some(entry) = view.top_mut() else {
@@ -1041,7 +1057,7 @@ impl AppState {
     }
 
     pub fn pop_plugin_level(&mut self, tx: &mut Tx) {
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         if view.stack.len() <= 1 {
@@ -1088,7 +1104,7 @@ impl AppState {
     }
 
     pub(super) fn pop_plugin_to_root(&mut self, tx: &mut Tx) {
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         if view.stack.len() <= 1 {
@@ -1138,7 +1154,8 @@ impl AppState {
         let active = self.visible
             && self.subview == Some(SubView::Plugin)
             && self
-                .plugin_view
+                .plugins
+                .view
                 .as_ref()
                 .is_some_and(|view| view.status_bar_needs_ticker(self.settings.reduced_motion));
         self.host.set_plugin_status_ticker(active);
@@ -1150,7 +1167,7 @@ impl AppState {
             return;
         }
         let reduced_motion = self.settings.reduced_motion;
-        let Some(view) = self.plugin_view.as_mut() else {
+        let Some(view) = self.plugins.view.as_mut() else {
             self.host.set_plugin_status_ticker(false);
             return;
         };

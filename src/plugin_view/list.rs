@@ -37,7 +37,7 @@ pub(super) fn list_view_body(
                 slot_count,
                 PLUGIN_LIST_ROW_HEIGHT,
                 |s: &AppState, i| {
-                    let Some(entry) = s.plugin_view.as_ref().and_then(PluginViewState::top) else {
+                    let Some(entry) = s.plugins.view.as_ref().and_then(PluginViewState::top) else {
                         return Cow::Owned(format!("plugin-list-empty-{i}"));
                     };
                     let slots = entry.list_slots();
@@ -53,7 +53,7 @@ pub(super) fn list_view_body(
                     }
                 },
                 |s: &AppState, i| {
-                    let Some(plugin) = s.plugin_view.as_ref() else {
+                    let Some(plugin) = s.plugins.view.as_ref() else {
                         return el();
                     };
                     let Some(entry) = plugin.top() else {
@@ -116,7 +116,7 @@ pub(super) fn list_view_body(
                 },
             )
             .virtual_row_heights(|s: &AppState, i| {
-                let Some(entry) = s.plugin_view.as_ref().and_then(PluginViewState::top) else {
+                let Some(entry) = s.plugins.view.as_ref().and_then(PluginViewState::top) else {
                     return PLUGIN_LIST_ROW_HEIGHT;
                 };
                 match entry.list_slots().get(i) {
@@ -221,7 +221,8 @@ pub(super) fn list_row(
     // dims so the focus location is obvious (mirroring the pushed
     // DetailView's focused-pane border pattern).
     let pane_focused = selected
-        && s.plugin_view
+        && s.plugins
+            .view
             .as_ref()
             .and_then(|view| view.top())
             .is_some_and(|entry| entry.split_detail_focused);

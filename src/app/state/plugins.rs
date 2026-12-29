@@ -1,0 +1,87 @@
+//! plugins substate for AppState.
+
+use super::super::*;
+
+/// Installed plugins, active plugin view, artwork, icons, marketplace, updates, and settings UI state.
+pub struct PluginsState {
+    pub settings: PluginSettingsUiState,
+    pub marketplace: PluginMarketplaceState,
+    pub updates: PluginUpdatesState,
+    pub installed: Vec<DiscoveredPlugin>,
+    pub issues: Vec<PluginIssue>,
+    pub indices: HashMap<String, Vec<runecall_plugin_proto::rpc::IndexEntry>>,
+    pub view: Option<PluginViewState>,
+    /// Capabilities each plugin declared during its handshake, keyed by plugin
+    /// id. Used to reserve Right arrow for navigation plugin-wide when a
+    /// plugin declares `grid`.
+    pub capabilities: HashMap<String, Vec<String>>,
+    pub(in crate::app) toast_seq: u64,
+    pub artwork: HashMap<String, Pixels>,
+    pub(in crate::app) artwork_order: VecDeque<String>,
+    pub artwork_pending: HashSet<String>,
+    pub artwork_failed: HashSet<String>,
+    pub artwork_generation: u64,
+    pub icons: HashMap<String, Pixels>,
+    pub icons_monochrome: HashSet<String>,
+    pub(in crate::app) icon_mtimes: HashMap<String, (PathBuf, Option<std::time::SystemTime>)>,
+    pub(in crate::app) next_session_id: u64,
+    pub(in crate::app) oauth_in_flight: bool,
+    pub(in crate::app) initialized: bool,
+}
+
+/// Settings -> Plugins tab state and preference drafts.
+pub struct PluginSettingsUiState {
+    pub subtab: crate::model::PluginSettingsSubTab,
+    pub selected: Option<String>,
+    pub keyword_edits: BTreeMap<String, TextEdit>,
+    pub pref_edits: BTreeMap<String, PluginPreferenceDraft>,
+    pub pref_errors: BTreeMap<String, String>,
+    /// Resolved `$PREF_...` filesystem root statuses per plugin for Settings display.
+    pub fs_root_statuses: BTreeMap<String, Vec<crate::plugins::PluginFsRootStatus>>,
+    pub uninstall_confirm: Option<String>,
+    pub dev_path_draft: TextEdit,
+    pub expanded_cards: BTreeSet<String>,
+    pub hovered_expand: Option<String>,
+}
+
+/// Plugin marketplace browse, install, and registry-icon state.
+pub struct PluginMarketplaceState {
+    pub plugins: Vec<crate::plugins::marketplace::MarketplacePlugin>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub search: TextEdit,
+    pub confirm_install: Option<String>,
+    pub busy_plugin: Option<String>,
+    pub status: Option<Notice>,
+    pub(in crate::app) loaded: bool,
+    /// Registry-provided Marketplace icons, independent of plugin-view artwork invalidation.
+    pub icons: HashMap<String, Pixels>,
+    pub(in crate::app) icon_order: VecDeque<String>,
+    pub icon_pending: HashSet<String>,
+    pub icon_failed: HashSet<String>,
+    pub icon_monochrome: HashSet<String>,
+}
+
+/// Automatic and manual plugin update lifecycle state.
+pub struct PluginUpdatesState {
+    pub auto_update_check_active: bool,
+    /// A manual app-update check also checks the marketplace, even when automatic plugin
+    /// updates are disabled. This is set while that manual fetch is in flight or attached to
+    /// an already-running registry fetch.
+    pub manual_update_check_active: bool,
+    /// Whether the transient Marketplace status belongs to the explicit plugin-update lifecycle.
+    /// This keeps unrelated install completions from replacing its in-progress notice and lets
+    /// the final drain clear only that notice.
+    pub manual_update_status_active: bool,
+    /// Terminal notice owned by the most recent manual plugin-update lifecycle. A later explicit
+    /// check retires it only when it is still the displayed Marketplace notice.
+    pub manual_update_terminal_status: Option<Notice>,
+    /// Plugin IDs authorized by the current manual check. Keeping this per ID lets the existing
+    /// queue retain its automatic-update behavior without weakening the disabled setting for
+    /// unrelated entries.
+    pub manual_update_ids: HashSet<String>,
+    pub auto_update_queue: VecDeque<String>,
+    pub auto_update_active: Option<String>,
+    pub permission_updates: Vec<crate::plugins::marketplace::PendingPluginPermissionUpdate>,
+    pub permission_banner_dismissed: bool,
+}

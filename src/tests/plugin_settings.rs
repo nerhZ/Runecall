@@ -27,7 +27,7 @@ fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
     assert!(rt.find("plugin-expand-demo-ui").is_some());
     assert!(rt.find("plugin-verified-demo-ui").is_some());
     assert!(
-        !rt.state.expanded_plugin_cards.contains("demo-ui"),
+        !rt.state.plugins.settings.expanded_cards.contains("demo-ui"),
         "installed plugin cards start collapsed"
     );
     assert!(rt.find("plugin-keyword-input-demo-ui-search").is_none());
@@ -35,7 +35,7 @@ fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
     assert!(rt.find("plugin-toggle-demo-ui").is_none());
 
     tap_key(&mut rt, "plugin-expand-demo-ui");
-    assert!(rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(rt.state.plugins.settings.expanded_cards.contains("demo-ui"));
     assert!(rt.find("plugin-toggle-demo-ui").is_some());
     assert!(rt.find("plugin-keyword-input-demo-ui-search").is_some());
     assert!(rt.find("plugin-pref-input-demo-ui-api_base").is_some());
@@ -43,7 +43,7 @@ fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
     assert!(rt.find("plugin-pref-check-demo-ui-auto_sync").is_some());
     assert!(rt.find("plugin-pref-option-demo-ui-region-GB").is_some());
     tap_key(&mut rt, "plugin-expand-demo-ui");
-    assert!(!rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(!rt.state.plugins.settings.expanded_cards.contains("demo-ui"));
     assert!(rt.find("plugin-keyword-input-demo-ui-search").is_none());
     tap_key(&mut rt, "plugin-expand-demo-ui");
     assert!(rt.find("plugin-keyword-input-demo-ui-search").is_some());
@@ -66,7 +66,9 @@ fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
         crate::plugins::PluginHostRequest::StopPlugin { plugin_id } if plugin_id == "demo-ui"
     )));
     rt.update(|s, tx| {
-        s.plugin_keyword_edits
+        s.plugins
+            .settings
+            .keyword_edits
             .get_mut("demo-ui:search")
             .unwrap()
             .text = "st".into();
@@ -123,7 +125,7 @@ fn settings_plugins_tab_manages_enable_keyword_preferences_and_dev_folders() {
     assert_eq!(secret_keys, &vec!["client_secret".to_owned()]);
 
     rt.update(|s, tx| {
-        s.plugin_dev_path_draft.text = "C:/dev/demo-plugin".into();
+        s.plugins.settings.dev_path_draft.text = "C:/dev/demo-plugin".into();
         s.add_plugin_dev_folder(tx);
     });
     assert_eq!(
@@ -162,7 +164,7 @@ fn settings_plugin_badge_focus_is_scoped_when_leaf_keys_collide() {
     settle(&mut rt);
 
     let keyword_paths = element_paths_for_key(&rt, "plugin-keyword-input-ab-c-de");
-    println!("expanded: {:?}", rt.state.expanded_plugin_cards);
+    println!("expanded: {:?}", rt.state.plugins.settings.expanded_cards);
     println!("keyword input paths: {keyword_paths:#?}");
     assert_eq!(keyword_paths.len(), 2, "both colliding editors must mount");
     assert!(
@@ -190,7 +192,9 @@ fn settings_plugin_badge_focus_is_scoped_when_leaf_keys_collide() {
     assert!(!rt.state.local.plugin_keywords.contains_key("ab:c-de"));
     assert_eq!(
         rt.state
-            .plugin_keyword_edits
+            .plugins
+            .settings
+            .keyword_edits
             .get("ab:c-de")
             .map(|edit| edit.text.as_str()),
         Some("aa"),
@@ -199,8 +203,8 @@ fn settings_plugin_badge_focus_is_scoped_when_leaf_keys_collide() {
 
     // Repeat with A expanded and B collapsed for the analogous hotkey record key.
     rt.update(|s, _tx| {
-        s.expanded_plugin_cards.clear();
-        s.expanded_plugin_cards.insert("ab".into());
+        s.plugins.settings.expanded_cards.clear();
+        s.plugins.settings.expanded_cards.insert("ab".into());
     });
     rt.frame(1.0 / 60.0);
     rt.update(|_, tx| tx.focus("plugin-hotkey-ab-c-de-record", true));
@@ -257,7 +261,7 @@ fn settings_plugin_card_shortcut_badges_focus_owning_command_editors() {
 
     tap_key(&mut rt, "plugin-keyword-badge-demo-ui-search");
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(rt.state.plugins.settings.expanded_cards.contains("demo-ui"));
     assert!(rt.find("plugin-keyword-input-demo-ui-search").is_some());
     assert!(
         rt.find("plugin-keyword-badge-demo-ui-search").is_none(),
@@ -269,10 +273,10 @@ fn settings_plugin_card_shortcut_badges_focus_owning_command_editors() {
     );
 
     tap_key(&mut rt, "plugin-expand-demo-ui");
-    assert!(!rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(!rt.state.plugins.settings.expanded_cards.contains("demo-ui"));
     tap_key(&mut rt, "plugin-hotkey-badge-demo-ui-search");
     settle(&mut rt);
-    assert!(rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(rt.state.plugins.settings.expanded_cards.contains("demo-ui"));
     assert!(rt.find("plugin-hotkey-demo-ui-search-record").is_some());
     assert_eq!(
         rt.presented_focus_key(),
@@ -315,5 +319,5 @@ fn settings_plugin_card_shortcut_badges_focus_owning_command_editors() {
 
     // The app method is insert-only even if called for an already expanded card.
     rt.update(|s, tx| s.record_plugin_hotkey_from_card("demo-ui", "toggle", tx));
-    assert!(rt.state.expanded_plugin_cards.contains("demo-ui"));
+    assert!(rt.state.plugins.settings.expanded_cards.contains("demo-ui"));
 }

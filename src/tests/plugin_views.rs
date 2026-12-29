@@ -13,7 +13,7 @@ fn plugin_view_renders_list_grid_detail_and_form_with_stable_query_slot() {
     assert!(rt.find("query-slot").is_some());
     open_demo_plugin(&mut rt);
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
-    assert!(rt.state.plugin_view.as_ref().unwrap().loading);
+    assert!(rt.state.plugins.view.as_ref().unwrap().loading);
     assert!(rt.find("query-slot").is_some());
 
     send_demo_frame(
@@ -129,7 +129,7 @@ fn plugin_view_renders_list_grid_detail_and_form_with_stable_query_slot() {
 
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
-    assert!(rt.state.plugin_view.is_none());
+    assert!(rt.state.plugins.view.is_none());
     assert!(rt.find("query-slot").is_some());
     assert!(rt.find("plugin-view").is_none());
 }
@@ -159,7 +159,7 @@ fn plugin_retain_loading_preserves_mounted_list_and_final_swap() {
         }
     };
     rt.update(|s, _| {
-        let entry = s.plugin_view.as_mut().unwrap().top_mut().unwrap();
+        let entry = s.plugins.view.as_mut().unwrap().top_mut().unwrap();
         entry.selected_index = 1;
         entry.scroll_offset = 42.0;
         entry.scroll_max = 100.0;
@@ -174,8 +174,8 @@ fn plugin_retain_loading_preserves_mounted_list_and_final_swap() {
     view.is_loading = true;
     send_demo_frame(&mut rt, 0, loading);
 
-    assert!(rt.state.plugin_view.as_ref().unwrap().loading);
-    assert!(rt.state.plugin_view.as_ref().unwrap().retained_loading);
+    assert!(rt.state.plugins.view.as_ref().unwrap().loading);
+    assert!(rt.state.plugins.view.as_ref().unwrap().retained_loading);
     assert!(rt.find("plugin-list").is_some());
     assert!(rt.find("plugin-list-item-0").is_some());
     assert!(rt.find("plugin-loading").is_some());
@@ -185,7 +185,7 @@ fn plugin_retain_loading_preserves_mounted_list_and_final_swap() {
     assert_eq!(element_paths_for_key(&rt, "plugin-list"), initial_path);
     assert_list_rect(&rt);
     {
-        let entry = rt.state.plugin_view.as_ref().unwrap().top().unwrap();
+        let entry = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
         assert_eq!(entry.selected_index, 1);
         assert_eq!(entry.scroll_offset, 42.0);
         let View::List(view) = &entry.view else {
@@ -203,8 +203,8 @@ fn plugin_retain_loading_preserves_mounted_list_and_final_swap() {
             ..RenderFrame::default()
         },
     );
-    assert!(rt.state.plugin_view.as_ref().unwrap().loading);
-    assert!(rt.state.plugin_view.as_ref().unwrap().retained_loading);
+    assert!(rt.state.plugins.view.as_ref().unwrap().loading);
+    assert!(rt.state.plugins.view.as_ref().unwrap().retained_loading);
     assert!(rt.find("plugin-list-item-0").is_some());
     assert_list_rect(&rt);
 
@@ -212,15 +212,15 @@ fn plugin_retain_loading_preserves_mounted_list_and_final_swap() {
     done.nav = NavDirective::Retain;
     send_demo_frame(&mut rt, 0, done);
 
-    assert!(!rt.state.plugin_view.as_ref().unwrap().loading);
-    assert!(!rt.state.plugin_view.as_ref().unwrap().retained_loading);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().loading);
+    assert!(!rt.state.plugins.view.as_ref().unwrap().retained_loading);
     assert!(rt.find("plugin-list").is_some());
     assert!(rt.find("query-slot").is_some());
     assert_eq!(rt.presented_focus_key(), Some("query"));
     assert_eq!(element_paths_for_key(&rt, "plugin-list"), initial_path);
     assert_list_rect(&rt);
     {
-        let entry = rt.state.plugin_view.as_ref().unwrap().top().unwrap();
+        let entry = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
         assert_eq!(entry.selected_index, 1);
         assert_eq!(entry.scroll_offset, 42.0);
         let View::List(view) = &entry.view else {
@@ -246,7 +246,7 @@ fn plugin_host_pop_clears_retained_loading() {
         let mut push = plugin_list_frame("child", "Child", true, &[("b", "Beta")]);
         push.nav = NavDirective::Push;
         send_demo_frame(&mut rt, 0, push);
-        assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
+        assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 2);
 
         let mut loading = plugin_list_frame("child", "Loading", true, &[]);
         loading.nav = NavDirective::Retain;
@@ -255,7 +255,7 @@ fn plugin_host_pop_clears_retained_loading() {
         };
         view.is_loading = true;
         send_demo_frame(&mut rt, 0, loading);
-        assert!(rt.state.plugin_view.as_ref().unwrap().retained_loading);
+        assert!(rt.state.plugins.view.as_ref().unwrap().retained_loading);
 
         if pop_to_root {
             rt.update(|s, tx| {
@@ -275,7 +275,7 @@ fn plugin_host_pop_clears_retained_loading() {
         }
 
         {
-            let view = rt.state.plugin_view.as_ref().unwrap();
+            let view = rt.state.plugins.view.as_ref().unwrap();
             assert_eq!(view.stack.len(), 1);
             assert_eq!(view.active_view_id(), Some("root"));
             assert!(
@@ -297,7 +297,7 @@ fn plugin_host_pop_clears_retained_loading() {
                 ..RenderFrame::default()
             },
         );
-        let view = rt.state.plugin_view.as_ref().unwrap();
+        let view = rt.state.plugins.view.as_ref().unwrap();
         assert!(!view.loading);
         assert!(!view.retained_loading);
         assert!(rt.find("plugin-loading").is_none());
@@ -318,10 +318,10 @@ fn plugin_escape_unwinds_confirm_panel_query_pop_exit_in_order() {
     let mut push = plugin_list_frame("child", "Child", true, &[("item-2", "Item Two")]);
     push.nav = NavDirective::Push;
     send_demo_frame(&mut rt, 0, push);
-    assert_eq!(rt.state.plugin_view.as_ref().unwrap().stack.len(), 2);
+    assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 2);
 
     rt.update(|s, _tx| {
-        let plugin = s.plugin_view.as_mut().unwrap();
+        let plugin = s.plugins.view.as_mut().unwrap();
         plugin.action_panel_open = true;
         plugin.action_panel_index = 0;
         plugin.top_mut().unwrap().query = "night".into();
@@ -354,7 +354,7 @@ fn plugin_escape_unwinds_confirm_panel_query_pop_exit_in_order() {
     for (index, layer) in expected.into_iter().enumerate() {
         assert_eq!(rt.state.esc_layer(), layer, "step {index}");
         send(&mut rt, key(Key::Escape));
-        let plugin = rt.state.plugin_view.as_ref();
+        let plugin = rt.state.plugins.view.as_ref();
         match layer {
             EscLayer::PluginConfirm => {
                 assert!(plugin.unwrap().pending_confirm.is_none());
@@ -412,7 +412,7 @@ fn plugin_client_filtering_stays_local_without_event_search_changed() {
         )),
         "client filtering must not dispatch EventSearchChanged"
     );
-    let plugin = rt.state.plugin_view.as_ref().unwrap();
+    let plugin = rt.state.plugins.view.as_ref().unwrap();
     let filtered = plugin.filtered_list_items();
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].items.len(), 1);
@@ -475,7 +475,7 @@ fn cached_plugin_index_entries_search_without_plugin_requests() {
     host.set_discovered_plugins(vec![plugin], Vec::new());
     rt.update(|s, _tx| {
         s.reload_plugins();
-        s.plugin_indices.insert(
+        s.plugins.indices.insert(
             "demo".into(),
             vec![IndexEntry {
                 id: "hades-2".into(),
@@ -600,7 +600,8 @@ fn plugin_toggle_detail_action_shows_and_hides_split_pane() {
     );
     let showing_detail = |rt: &Runtime<AppState>| {
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .unwrap()
             .top()
@@ -693,7 +694,8 @@ fn plugin_form_text_field_typing_updates_submitted_values() {
     assert!(rt.find("plugin-form-input-bio").is_some());
     assert!(
         rt.state
-            .plugin_view
+            .plugins
+            .view
             .as_ref()
             .and_then(|view| view.form_edits.get("secret"))
             .is_some_and(rune::TextEdit::is_secure)
@@ -707,7 +709,7 @@ fn plugin_form_text_field_typing_updates_submitted_values() {
         "form text field should accept focus"
     );
     paste(&mut rt, "Ada");
-    let plugin = rt.state.plugin_view.as_ref().unwrap();
+    let plugin = rt.state.plugins.view.as_ref().unwrap();
     assert_eq!(
         plugin.top().unwrap().form_values.get("name"),
         Some(&serde_json::Value::String("Ada".into()))

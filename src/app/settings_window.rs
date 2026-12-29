@@ -12,8 +12,8 @@ impl AppState {
         if entering_plugins {
             self.refresh_plugin_settings_drafts();
         } else if tab != SettingsTab::Plugins {
-            self.marketplace_confirm_install = None;
-            self.hovered_plugin_expand = None;
+            self.plugins.marketplace.confirm_install = None;
+            self.plugins.settings.hovered_expand = None;
         }
         if matches!(tab, SettingsTab::Files | SettingsTab::Diagnostics) {
             self.refresh_system_drives();
@@ -642,7 +642,7 @@ impl AppState {
         }
         if self.settings_tab == SettingsTab::Plugins && (!already_open || tab_changed) {
             self.refresh_plugin_settings_drafts();
-            if self.plugin_settings_subtab == crate::model::PluginSettingsSubTab::Marketplace {
+            if self.plugins.settings.subtab == crate::model::PluginSettingsSubTab::Marketplace {
                 self.ensure_marketplace_loaded(tx);
             }
         }

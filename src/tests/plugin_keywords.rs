@@ -7,7 +7,7 @@ fn plugin_keyword_space_enters_plugin_view_immediately() {
     let (mut rt, host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
     paste(&mut rt, "sp ");
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
-    let view = rt.state.plugin_view.as_ref().expect("plugin view state");
+    let view = rt.state.plugins.view.as_ref().expect("plugin view state");
     assert_eq!(view.plugin_id, "kw");
     assert_eq!(view.command_id, "search");
     assert_eq!(rt.state.query.text, "");
@@ -167,7 +167,7 @@ fn builtin_custom_and_reserved_keywords_win_over_plugin_keywords() {
             rt.state.subview, None,
             "built-in keyword {keyword} must not enter the plugin"
         );
-        assert!(rt.state.plugin_view.is_none());
+        assert!(rt.state.plugins.view.is_none());
         assert_eq!(rt.state.scope, expected_scope);
     }
 
@@ -179,14 +179,14 @@ fn builtin_custom_and_reserved_keywords_win_over_plugin_keywords() {
     });
     paste(&mut rt, "s brightness");
     assert_eq!(rt.state.subview, None);
-    assert!(rt.state.plugin_view.is_none());
+    assert!(rt.state.plugins.view.is_none());
     assert_eq!(rt.state.scope, Scope::System);
     assert_eq!(rt.state.query.text, "brightness");
 
     let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("settings"));
     paste(&mut rt, "settings ");
     assert_eq!(rt.state.subview, None);
-    assert!(rt.state.plugin_view.is_none());
+    assert!(rt.state.plugins.view.is_none());
     assert_eq!(rt.state.query.text, "settings ");
 }
 
@@ -220,6 +220,6 @@ fn plugin_keyword_override_and_empty_disable() {
     });
     paste(&mut rt, "sp ");
     assert_eq!(rt.state.subview, None, "empty override disables auto-entry");
-    assert!(rt.state.plugin_view.is_none());
+    assert!(rt.state.plugins.view.is_none());
     assert!(last_command_open_query(&host, "kw").is_none());
 }

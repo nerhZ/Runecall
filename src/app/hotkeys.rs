@@ -114,6 +114,7 @@ impl AppState {
         let (plugin_id, command_id) = rest.split_once(':')?;
         let plugin = self
             .plugins
+            .installed
             .iter()
             .find(|plugin| plugin.manifest.id == plugin_id)?;
         let command = plugin
@@ -137,6 +138,7 @@ impl AppState {
                 if let Some((plugin_id, command_id, _, _)) = self.plugin_command_for_entry_id(id)
                     && let Some(plugin) = self
                         .plugins
+                        .installed
                         .iter()
                         .find(|plugin| plugin.manifest.id == plugin_id)
                     && let Some(command) = plugin
@@ -263,7 +265,7 @@ impl AppState {
                 return Some(format!("Already bound to {name}"));
             }
         }
-        for plugin in self.plugins.iter().filter(|plugin| {
+        for plugin in self.plugins.installed.iter().filter(|plugin| {
             crate::plugins::plugin_enabled(&plugin.manifest.id, &self.local.disabled_plugins)
         }) {
             for command in &plugin.manifest.commands {
@@ -420,7 +422,7 @@ impl AppState {
                 desired.push((app.id.clone(), chord.trim().to_owned(), app.name.clone()));
             }
         }
-        for plugin in self.plugins.iter().filter(|plugin| {
+        for plugin in self.plugins.installed.iter().filter(|plugin| {
             crate::plugins::plugin_enabled(&plugin.manifest.id, &self.local.disabled_plugins)
         }) {
             for command in &plugin.manifest.commands {
@@ -524,6 +526,7 @@ impl AppState {
         }
         let Some(command) = self
             .plugins
+            .installed
             .iter()
             .find(|plugin| plugin.manifest.id == plugin_id)
             .and_then(|plugin| {
@@ -537,11 +540,11 @@ impl AppState {
         else {
             return;
         };
-        let same_view = self.subview == Some(SubView::Plugin)
-            && self
-                .plugin_view
-                .as_ref()
-                .is_some_and(|view| view.plugin_id == plugin_id && view.command_id == command_id);
+        let same_view =
+            self.subview == Some(SubView::Plugin)
+                && self.plugins.view.as_ref().is_some_and(|view| {
+                    view.plugin_id == plugin_id && view.command_id == command_id
+                });
         if self.visible && same_view {
             self.hide(tx);
             return;
@@ -593,7 +596,7 @@ impl AppState {
         if !self.visible || self.subview != Some(SubView::Plugin) {
             return false;
         }
-        let matched = self.plugin_view.as_ref().and_then(|view| {
+        let matched = self.plugins.view.as_ref().and_then(|view| {
             let status_action =
                 view.status_bar
                     .as_ref()
@@ -633,7 +636,7 @@ impl AppState {
                 .strip_prefix("plugin:")
                 .and_then(|rest| rest.split_once(':'))
                 .is_some_and(|(plugin_id, command_id)| {
-                    self.plugin_view.as_ref().is_some_and(|view| {
+                    self.plugins.view.as_ref().is_some_and(|view| {
                         view.plugin_id == plugin_id && view.command_id == command_id
                     })
                 });

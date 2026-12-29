@@ -94,7 +94,7 @@ fn settings_plugin_subtab_strip_supports_keyboard_activation() {
     // Enter activates the focused tab.
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.plugin_settings_subtab,
+        rt.state.plugins.settings.subtab,
         crate::model::PluginSettingsSubTab::Marketplace,
         "Enter should activate the focused subtab"
     );
@@ -106,7 +106,7 @@ fn settings_plugin_subtab_strip_supports_keyboard_activation() {
     );
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.plugin_settings_subtab,
+        rt.state.plugins.settings.subtab,
         crate::model::PluginSettingsSubTab::Installed,
         "Enter should reactivate the Installed subtab"
     );

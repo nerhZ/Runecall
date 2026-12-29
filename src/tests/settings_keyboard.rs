@@ -624,7 +624,7 @@ fn settings_hotkeys_plugins_link_opens_installed_subtab() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.settings_tab, crate::model::SettingsTab::Plugins);
     assert_eq!(
-        rt.state.plugin_settings_subtab,
+        rt.state.plugins.settings.subtab,
         crate::model::PluginSettingsSubTab::Installed
     );
 }

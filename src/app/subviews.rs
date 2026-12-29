@@ -108,7 +108,7 @@ impl AppState {
             return;
         }
         if self.subview == Some(SubView::Plugin) {
-            self.plugin_view = None;
+            self.plugins.view = None;
         }
         if self.subview == Some(SubView::ScriptOutput) {
             self.abort_script_view();

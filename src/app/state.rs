@@ -19,3 +19,7 @@ mod eval;
 pub(crate) use eval::EvalState;
 mod weather;
 pub(crate) use weather::WeatherState;
+mod plugins;
+pub(crate) use plugins::{
+    PluginMarketplaceState, PluginSettingsUiState, PluginUpdatesState, PluginsState,
+};

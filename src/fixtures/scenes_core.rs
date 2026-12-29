@@ -249,13 +249,13 @@ default_hotkey = "Alt+P"
         runecall_plugin_proto::PROTOCOL_VERSION
     ))
     .expect("settings plugin snapshot manifest");
-    state.plugins = vec![crate::plugins::DiscoveredPlugin {
+    state.plugins.installed = vec![crate::plugins::DiscoveredPlugin {
         manifest,
         plugin_dir: std::path::PathBuf::from("C:/plugins/demo-ui"),
         executable_path: std::path::PathBuf::from("C:/plugins/demo-ui/demo-ui.exe"),
         is_dev: false,
     }];
-    state.plugin_settings_subtab = crate::model::PluginSettingsSubTab::Installed;
+    state.plugins.settings.subtab = crate::model::PluginSettingsSubTab::Installed;
     open_settings_scene(state, crate::model::SettingsTab::Plugins);
 }
 
