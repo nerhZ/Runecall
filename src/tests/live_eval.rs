@@ -39,7 +39,7 @@ fn forced_live_eval_refresh_rejects_older_generation_responses() {
         s.finish_live_eval(refresh_generation, "public ip".into(), Ok(fresh), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "203.0.113.7");
+    assert_eq!(rt.state.search.results[0].title, "203.0.113.7");
 }
 
 #[test]
@@ -66,9 +66,9 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
         s.finish_live_eval(generation, "sunrise in Tokyo".into(), Ok(result), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "06:47");
+    assert_eq!(rt.state.search.results[0].title, "06:47");
     assert_eq!(
-        rt.state.results[0].subtitle,
+        rt.state.search.results[0].subtitle,
         "Tokyo, JP · sunrise · sunset 16:31"
     );
 
@@ -89,7 +89,7 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
         s.finish_live_eval(generation, "aqi in London".into(), Ok(result), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "33 · Good");
+    assert_eq!(rt.state.search.results[0].title, "33 · Good");
 
     rt.update(|s, tx| {
         s.set_query_text("uv in Lisbon");
@@ -111,7 +111,7 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
         s.finish_live_eval(generation, "uv in Lisbon".into(), Ok(result), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "7 · High");
+    assert_eq!(rt.state.search.results[0].title, "7 · High");
 
     rt.update(|s, tx| {
         s.set_query_text("holidays in Japan");
@@ -134,7 +134,10 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
         s.finish_live_eval(generation, "holidays in Japan".into(), Ok(result), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "1 Jan 2027 · New Year's Day");
+    assert_eq!(
+        rt.state.search.results[0].title,
+        "1 Jan 2027 · New Year's Day"
+    );
 
     rt.update(|s, tx| {
         s.set_query_text("dns github.com");
@@ -156,7 +159,7 @@ fn live_sun_air_holiday_and_dns_cards_render_and_toggles_disable() {
         s.finish_live_eval(generation, "dns github.com".into(), Ok(result), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "20.26.156.215");
+    assert_eq!(rt.state.search.results[0].title, "20.26.156.215");
 
     rt.update(|s, _| {
         s.toggle_eval_flag("sun");

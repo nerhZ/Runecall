@@ -80,7 +80,7 @@ impl AppState {
                     .and_then(|view| view.top())
                     .map(|entry| entry.query.clone())
                     .unwrap_or_default();
-                if self.query.text != desired_query {
+                if self.search.query.text != desired_query {
                     self.set_plugin_query_text(&desired_query);
                 }
                 self.sync_plugin_form_edits();
@@ -99,7 +99,7 @@ impl AppState {
                 if new_top_is_form && (!prev_top_is_form || prev_top_id != new_top_id) {
                     self.focus_plugin_form_field(0, tx);
                 } else if prev_top_is_form && !new_top_is_form {
-                    self.query.focused = true;
+                    self.search.query.focused = true;
                     tx.focus("query", false);
                 }
                 // Restore the pre-drawer focus when the frame closed the drawer. Form-ness
@@ -254,7 +254,7 @@ impl AppState {
     }
 
     pub(crate) fn on_plugin_query_changed(&mut self, tx: &mut Tx) {
-        let query = self.query.text.clone();
+        let query = self.search.query.text.clone();
         let mut client_filtered = false;
         let mut debounce = true;
         let request = {
@@ -540,7 +540,7 @@ impl AppState {
 
     /// Re-assert model focus flags so the requested control wins over any stale flag.
     pub(super) fn apply_plugin_form_control_focus(&mut self, control_key: &str) {
-        self.query.focused = false;
+        self.search.query.focused = false;
         let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
@@ -777,7 +777,7 @@ impl AppState {
     /// keyboard focus before the drawer opened. Model focus flags are authoritative for
     /// bound text inputs (query and form fields); tx.focused() covers element-only controls.
     pub(super) fn plugin_drawer_return_focus_key(&self, tx: &Tx) -> Option<String> {
-        if self.query.focused {
+        if self.search.query.focused {
             return Some("query".to_owned());
         }
         if let Some(view) = self.plugins.view.as_ref()
@@ -816,7 +816,7 @@ impl AppState {
     /// Return keyboard focus to a control key, re-asserting the model focus flags that
     /// Rune text inputs bind to so the requested control wins deterministically.
     pub(super) fn restore_plugin_focus_key(&mut self, key: &str, tx: &mut Tx) {
-        self.query.focused = key == "query";
+        self.search.query.focused = key == "query";
         if let Some(view) = self.plugins.view.as_mut() {
             for edit in view.form_edits.values_mut() {
                 edit.focused = false;
@@ -903,7 +903,7 @@ impl AppState {
             entry.form_focus_index = index;
         }
         // Clear model focus flags so the drawer can take keyboard focus from bound inputs.
-        self.query.focused = false;
+        self.search.query.focused = false;
         let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
@@ -1032,10 +1032,10 @@ impl AppState {
                 ))
             }
         };
-        let focused = self.query.focused;
+        let focused = self.search.query.focused;
         let mut edit = TextEdit::new("");
         edit.focused = focused;
-        self.query = edit;
+        self.search.query = edit;
         if let Some((plugin_id, command_id, view_id, filter_id, session_id, generation)) = request {
             self.host
                 .plugin_request(PluginHostRequest::EventSearchChanged {
@@ -1086,7 +1086,7 @@ impl AppState {
         if self.plugin_view_is_form() {
             self.focus_plugin_form_field(0, tx);
         } else {
-            self.query.focused = true;
+            self.search.query.focused = true;
             tx.focus("query", false);
         }
         self.host.plugin_request(PluginHostRequest::EventNavPopped {
@@ -1133,7 +1133,7 @@ impl AppState {
         if self.plugin_view_is_form() {
             self.focus_plugin_form_field(0, tx);
         } else {
-            self.query.focused = true;
+            self.search.query.focused = true;
             tx.focus("query", false);
         }
         self.host.plugin_request(PluginHostRequest::EventNavPopped {

@@ -325,7 +325,7 @@ fn plugin_escape_unwinds_confirm_panel_query_pop_exit_in_order() {
         plugin.action_panel_open = true;
         plugin.action_panel_index = 0;
         plugin.top_mut().unwrap().query = "night".into();
-        s.query = rune::TextEdit::new("night");
+        s.search.query = rune::TextEdit::new("night");
         let action = Action {
             id: "delete".into(),
             title: "Delete".into(),
@@ -365,7 +365,7 @@ fn plugin_escape_unwinds_confirm_panel_query_pop_exit_in_order() {
             }
             EscLayer::PluginQuery => {
                 assert_eq!(plugin.unwrap().top().unwrap().query, "");
-                assert_eq!(rt.state.query.text, "");
+                assert_eq!(rt.state.search.query.text, "");
                 assert_eq!(plugin.unwrap().stack.len(), 2);
             }
             EscLayer::PluginPop => {
@@ -495,13 +495,14 @@ fn cached_plugin_index_entries_search_without_plugin_requests() {
     rt.frame(1.0 / 60.0);
     let row_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.id == "plugin-index:demo:hades-2")
         .expect("cached index entry should appear in root search");
-    assert_eq!(rt.state.results[row_index].kind, RowKind::Plugin);
+    assert_eq!(rt.state.search.results[row_index].kind, RowKind::Plugin);
     assert!(matches!(
-        rt.state.results[row_index].action,
+        rt.state.search.results[row_index].action,
         crate::model::Action::PluginIndexEntry { .. }
     ));
     assert_eq!(
@@ -510,7 +511,7 @@ fn cached_plugin_index_entries_search_without_plugin_requests() {
         "searching cached index entries must not spawn or message a plugin"
     );
 
-    rt.update(|s, _tx| s.selected = row_index);
+    rt.update(|s, _tx| s.search.selected = row_index);
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert!(host.launches().iter().any(|target| matches!(

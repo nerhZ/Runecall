@@ -47,7 +47,7 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
         send(&mut rt, key(Key::Text(ch.into())));
     }
     assert!(rt.state.settings_ui.window_open);
-    assert!(rt.state.query.text.is_empty());
+    assert!(rt.state.search.query.text.is_empty());
     assert_eq!(rt.state.subview, None);
 
     // Closing Settings returns to the tray; the launcher can be summoned and searched normally.
@@ -60,7 +60,7 @@ fn settings_view_shows_totals_and_hidden_pinned_manager() {
     for ch in ["c", "o", "d", "e"] {
         send(&mut rt, key(Key::Text(ch.into())));
     }
-    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    assert_eq!(rt.state.search.results[0].title, "Visual Studio Code");
 
     rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
     rt.frame(1.0 / 60.0);
@@ -132,8 +132,13 @@ fn save_as_snippet_opens_library_settings_form() {
     rt.update(|s, tx| {
         s.set_scope(Scope::Clipboard, tx);
         s.set_query_text("");
-        if let Some(index) = s.results.iter().position(|row| row.id == "clip-demo-1") {
-            s.selected = index;
+        if let Some(index) = s
+            .search
+            .results
+            .iter()
+            .position(|row| row.id == "clip-demo-1")
+        {
+            s.search.selected = index;
         }
         s.refresh_panel_actions();
     });
@@ -172,8 +177,13 @@ fn save_as_snippet_focuses_settings_when_commands_already_open() {
         s.show(tx);
         s.set_scope(Scope::Clipboard, tx);
         s.set_query_text("");
-        if let Some(index) = s.results.iter().position(|row| row.id == "clip-demo-1") {
-            s.selected = index;
+        if let Some(index) = s
+            .search
+            .results
+            .iter()
+            .position(|row| row.id == "clip-demo-1")
+        {
+            s.search.selected = index;
         }
         s.refresh_panel_actions();
     });
@@ -424,7 +434,7 @@ fn settings_sidebar_scrolls_navigation_and_keeps_bottom_hint_visible() {
 fn main_page_app_icon_requests_use_result_row_ids() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "code");
-    let row_id = rt.state.results[0].id.clone();
+    let row_id = rt.state.search.results[0].id.clone();
     assert_eq!(row_id, "app:visual-studio-code");
     let request = host
         .icon_requests()
@@ -439,7 +449,7 @@ fn main_page_app_icon_requests_use_result_row_ids() {
     });
     assert!(rt.state.catalog.icons.contains_key(&row_id));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].id, row_id);
+    assert_eq!(rt.state.search.results[0].id, row_id);
 }
 
 #[test]
@@ -768,7 +778,7 @@ fn closing_settings_summons_launcher_or_focuses_existing_overlay() {
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.query.text, "cargo");
+    assert_eq!(rt.state.search.query.text, "cargo");
 
     // Quitting/relaunching suppresses the return-to-launcher behavior.
     let (mut rt, _host) = runtime();

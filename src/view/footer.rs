@@ -122,7 +122,7 @@ pub(super) fn contextual_footer_shortcuts(s: &AppState) -> Vec<(&'static str, &'
 }
 
 pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
-    if s.scope == Scope::Emoji && s.subview.is_none() && !s.panel_open {
+    if s.search.scope == Scope::Emoji && s.subview.is_none() && !s.panel_open {
         return emoji_footer(s);
     }
     let mut hints = row().key("footer-hints").gap(8.0).center_y();
@@ -152,7 +152,7 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 s.screen_ocr,
                 Some(crate::screen_ocr::ScreenOcrOutcome::Text(_))
             ) {
-                if s.query.focused {
+                if s.search.query.focused {
                     hints = hints
                         .child(footer_hint("Enter", "Copy & close"))
                         .child(footer_hint("Ctrl+Enter", "Copy & keep open"))
@@ -340,6 +340,7 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
             s.selected_row().map_or("Open", ResultRow::enter_hint)
         };
         let has_sections = s
+            .search
             .entries
             .iter()
             .filter(|entry| matches!(entry, ListEntry::Header { .. }))
@@ -371,7 +372,7 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                     .child(footer_hint("Alt+↑↓", "Section")),
             );
         }
-        if s.scope == Scope::Clipboard {
+        if s.search.scope == Scope::Clipboard {
             hints = hints.child(footer_hint("Ctrl+T", "Filter"));
         }
         if s.selected_row().is_some_and(|row| {
@@ -379,7 +380,7 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 row.action,
                 Action::OpenFile { .. } | Action::BrowseFolder { .. }
             )
-        }) && crate::path_browse::parse_path_query(&s.query.text).is_some()
+        }) && crate::path_browse::parse_path_query(&s.search.query.text).is_some()
         {
             hints = hints.child(footer_hint("Ctrl+Space", "Select"));
         }
@@ -408,16 +409,16 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
         }
     }
 
-    let position = if s.results.is_empty() || s.subview.is_some() {
+    let position = if s.search.results.is_empty() || s.subview.is_some() {
         String::new()
     } else if s.files.browser.multi_selected.is_empty() {
-        format!("{} / {}", s.selected + 1, s.results.len())
+        format!("{} / {}", s.search.selected + 1, s.search.results.len())
     } else {
         format!(
             "{} selected · {} / {}",
             s.files.browser.multi_selected.len(),
-            s.selected + 1,
-            s.results.len()
+            s.search.selected + 1,
+            s.search.results.len()
         )
     };
     if !position.is_empty() {

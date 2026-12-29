@@ -25,8 +25,8 @@ impl AppState {
         self.visible_signal.store(false, Ordering::Release);
         self.sync_timer_worker();
         self.sync_plugin_status_ticker();
-        self.search_generation = self.search_generation.wrapping_add(1);
-        self.search_pending = false;
+        self.search.generation = self.search.generation.wrapping_add(1);
+        self.search.pending = false;
         self.reset_search_status();
         if !self.modal_preserved_across_hide() {
             self.modal = Modal::None;
@@ -66,7 +66,7 @@ impl AppState {
                 .cancel_plugin_artwork(self.plugins.artwork_generation);
             self.host.plugin_request(PluginHostRequest::ReapIdle);
         }
-        self.tab_switch_anim = false;
+        self.search.tab_switch_anim = false;
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
@@ -95,13 +95,13 @@ impl AppState {
     /// Global shortcut dedicated to Clipboard History: open straight into Clipboard scope, or
     /// hide if already showing Clipboard History.
     pub fn toggle_clipboard_scope(&mut self, tx: &mut Tx) {
-        if self.visible && self.scope == Scope::Clipboard {
+        if self.visible && self.search.scope == Scope::Clipboard {
             self.hide(tx);
         } else if self.visible {
             self.set_scope(Scope::Clipboard, tx);
         } else {
             self.prepare_for_open(tx);
-            self.scope = Scope::Clipboard;
+            self.search.scope = Scope::Clipboard;
             self.recompute_sync(true);
             self.host.set_visible(true, tx);
             if !self.host.queue_entrance() {
@@ -167,7 +167,7 @@ impl AppState {
         self.plugins.artwork_generation = self.plugins.artwork_generation.wrapping_add(1);
         self.host
             .cancel_plugin_artwork(self.plugins.artwork_generation);
-        self.tab_switch_anim = false;
+        self.search.tab_switch_anim = false;
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
         self.files.browser.forward.clear();
@@ -176,8 +176,8 @@ impl AppState {
         self.reset_preview_scroll();
         self.panel_actions.clear();
         self.catalog.windows.clear();
-        self.search_generation = self.search_generation.wrapping_add(1);
-        self.search_pending = false;
+        self.search.generation = self.search.generation.wrapping_add(1);
+        self.search.pending = false;
         self.visible_signal.store(false, Ordering::Release);
         self.appearance.aero.reset();
         self.sync_timer_worker();

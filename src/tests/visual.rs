@@ -7,7 +7,7 @@ fn ten_rows_and_two_headers_fit_above_the_footer_without_clipping() {
     // Build a list with exactly two sections and 10+ rows.
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {
-        s.scope = Scope::Clipboard;
+        s.search.scope = Scope::Clipboard;
         // 8 clipboard entries fill the left pane; add more from fixtures to verify scrolling.
         s.set_query_text("");
     });
@@ -58,12 +58,20 @@ fn overflow_cue_appears_only_when_content_exceeds_viewport() {
         "the dashboard with Settings and Guide needs scrolling"
     );
     assert!(
-        rt.state.results.iter().any(|r| r.id == "view:clipboard"),
+        rt.state
+            .search
+            .results
+            .iter()
+            .any(|r| r.id == "view:clipboard"),
         "dashboard exposes Tools & Views rows"
     );
     assert!(
-        rt.state.results.iter().any(|r| r.id == "tool:settings")
-            && rt.state.results.iter().any(|r| r.id == "tool:guide"),
+        rt.state
+            .search
+            .results
+            .iter()
+            .any(|r| r.id == "tool:settings")
+            && rt.state.search.results.iter().any(|r| r.id == "tool:guide"),
         "dashboard exposes Settings and Guide in Tools & Views"
     );
     assert!(
@@ -108,8 +116,8 @@ fn overflow_cue_appears_only_when_content_exceeds_viewport() {
     assert!(
         !view::content_overflows(&rt.state),
         "short result list fits without overflow (query {:?}, {} results, max {} viewport {} measured {})",
-        rt.state.query.text,
-        rt.state.results.len(),
+        rt.state.search.query.text,
+        rt.state.search.results.len(),
         rt.state.list_scroll_max,
         rt.state.list_scroll_viewport,
         rt.state.list_scroll_measured
@@ -357,7 +365,7 @@ fn path_browsing_copy_cut_and_paste_files() {
     let (mut rt, host) = runtime();
 
     paste(&mut rt, &crate::path_browse::dir_query(&src));
-    assert_eq!(rt.state.results[0].title, "report.txt");
+    assert_eq!(rt.state.search.results[0].title, "report.txt");
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "copy file");
     assert_eq!(rt.state.panel_actions.first(), Some(&PanelAction::CopyFile));
@@ -467,8 +475,8 @@ fn file_rows_and_preview_offer_copy_only_os_drag_items() {
     std::fs::write(&b, "beta").unwrap();
     let (mut rt, _host) = runtime();
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
-    assert_eq!(rt.state.results.len(), 2);
-    let first_id = rt.state.results[0].id.clone();
+    assert_eq!(rt.state.search.results.len(), 2);
+    let first_id = rt.state.search.results[0].id.clone();
     let row_key = result_row_layout_key(&rt, &first_id);
     let (rx, ry) = rt.find(&row_key).expect("first file row laid out");
     rt.pointer_down(rx, ry);
@@ -524,7 +532,7 @@ fn file_rows_and_preview_offer_copy_only_os_drag_items() {
 fn non_file_rows_do_not_start_file_drags() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "code");
-    let row_id = rt.state.results[0].id.clone();
+    let row_id = rt.state.search.results[0].id.clone();
     let row_key = result_row_layout_key(&rt, &row_id);
     let (x, y) = rt.find(&row_key).expect("app row laid out");
     rt.pointer_down(x, y);
@@ -532,7 +540,7 @@ fn non_file_rows_do_not_start_file_drags() {
     assert!(rt.take_drag_out().is_none());
     rt.pointer_up(x + 20.0, y);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    assert_eq!(rt.state.search.results[0].title, "Visual Studio Code");
 }
 
 #[test]
@@ -543,7 +551,7 @@ fn path_browsing_multi_select_batches_copy_move_and_recycle() {
     }
     let (mut rt, host) = runtime();
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
-    assert_eq!(rt.state.results.len(), 3);
+    assert_eq!(rt.state.search.results.len(), 3);
 
     // Ctrl+Space toggles the current row; moving keeps the selection set.
     send(&mut rt, with_mods(Key::Text(" ".into()), ctrl()));
@@ -631,36 +639,57 @@ fn path_browsing_history_supports_back_forward_and_panel_actions() {
     let (mut rt, _host) = runtime();
     let root_query = crate::path_browse::dir_query(dir.path());
     paste(&mut rt, &root_query);
-    assert_eq!(rt.state.results[0].title, "a");
+    assert_eq!(rt.state.search.results[0].title, "a");
 
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&a));
+    assert_eq!(
+        rt.state.search.query.text,
+        crate::path_browse::dir_query(&a)
+    );
     assert!(rt.state.panel_actions.contains(&PanelAction::PathBack));
     assert!(!rt.state.panel_actions.contains(&PanelAction::PathForward));
 
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&b));
-    assert_eq!(rt.state.results[0].title, "deep.txt");
+    assert_eq!(
+        rt.state.search.query.text,
+        crate::path_browse::dir_query(&b)
+    );
+    assert_eq!(rt.state.search.results[0].title, "deep.txt");
 
     // Back goes to a/, forward returns to b/.
     send(&mut rt, with_mods(Key::Left, Mods::ALT));
-    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&a));
+    assert_eq!(
+        rt.state.search.query.text,
+        crate::path_browse::dir_query(&a)
+    );
     assert!(rt.state.panel_actions.contains(&PanelAction::PathForward));
     send(&mut rt, with_mods(Key::Right, Mods::ALT));
-    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&b));
+    assert_eq!(
+        rt.state.search.query.text,
+        crate::path_browse::dir_query(&b)
+    );
 
     // Alt+Up also participates in history and supports walking back again.
     send(&mut rt, with_mods(Key::Up, Mods::ALT));
-    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&a));
+    assert_eq!(
+        rt.state.search.query.text,
+        crate::path_browse::dir_query(&a)
+    );
     send(&mut rt, with_mods(Key::Left, Mods::ALT));
-    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&b));
+    assert_eq!(
+        rt.state.search.query.text,
+        crate::path_browse::dir_query(&b)
+    );
 
     // Panel Back/Forward actions mirror the keyboard shortcuts.
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "back");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::PathBack]);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&a));
+    assert_eq!(
+        rt.state.search.query.text,
+        crate::path_browse::dir_query(&a)
+    );
     assert!(rt.state.panel_actions.contains(&PanelAction::PathForward));
 }
 
@@ -676,9 +705,9 @@ fn hidden_window_renders_transparent_root_and_show_resets_query() {
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.query.text, "");
-    assert_eq!(rt.state.scope, Scope::All);
-    assert_eq!(rt.state.selected, 0);
+    assert_eq!(rt.state.search.query.text, "");
+    assert_eq!(rt.state.search.scope, Scope::All);
+    assert_eq!(rt.state.search.selected, 0);
     assert!(host.is_visible());
     assert_eq!(rt.state.esc_layer(), EscLayer::Hide);
 }
@@ -699,9 +728,9 @@ fn show_refreshes_window_list_and_connects_focus_restore() {
     rt.update(|s, tx| s.show(tx));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.catalog.window_count, 1);
-    rt.update(|s, _| s.scope = Scope::Windows);
+    rt.update(|s, _| s.search.scope = Scope::Windows);
     rt.state.recompute(true);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Live Window - Editor");
+    assert_eq!(rt.state.search.results[0].title, "Live Window - Editor");
     assert_eq!(rt.state.clipboard.count, 7);
 }

@@ -3,10 +3,12 @@ use super::*;
 impl AppState {
     /// Current folder when the query is a path-browsing directory listing.
     pub(super) fn path_browse_dir(&self) -> Option<PathBuf> {
-        if self.scope != Scope::All || crate::path_browse::is_unc_query(&self.query.text) {
+        if self.search.scope != Scope::All
+            || crate::path_browse::is_unc_query(&self.search.query.text)
+        {
             return None;
         }
-        let parsed = crate::path_browse::parse_path_query(&self.query.text)?;
+        let parsed = crate::path_browse::parse_path_query(&self.search.query.text)?;
         self.host.path_is_dir(&parsed.path).then_some(parsed.path)
     }
 
@@ -35,6 +37,7 @@ impl AppState {
             .any(|id| id == &row.id)
         {
             let paths: Vec<PathBuf> = self
+                .search
                 .results
                 .iter()
                 .filter(|candidate| {
@@ -135,10 +138,10 @@ impl AppState {
 
     /// Navigate the query to a directory listing (keeps the current scope and focus).
     pub fn browse_folder(&mut self, path: &Path, tx: &mut Tx) {
-        let text = crate::path_browse::dir_query_like(&self.query.text, path);
-        let same_query = self.query.text.trim() == text.trim();
-        if !same_query && crate::path_browse::parse_path_query(&self.query.text).is_some() {
-            self.files.browser.back.push(self.query.text.clone());
+        let text = crate::path_browse::dir_query_like(&self.search.query.text, path);
+        let same_query = self.search.query.text.trim() == text.trim();
+        if !same_query && crate::path_browse::parse_path_query(&self.search.query.text).is_some() {
+            self.files.browser.back.push(self.search.query.text.clone());
             self.files.browser.forward.clear();
         }
         self.set_query_text(&text);
@@ -165,7 +168,7 @@ impl AppState {
         let Some(target) = target else {
             return false;
         };
-        let current = self.query.text.clone();
+        let current = self.search.query.text.clone();
         if crate::path_browse::parse_path_query(&current).is_some() {
             if forward {
                 self.files.browser.back.push(current);
@@ -437,7 +440,7 @@ impl AppState {
             }
         }
         self.files.browser.multi_selected.clear();
-        let old_query = self.query.text.clone();
+        let old_query = self.search.query.text.clone();
         if let Some(parsed) = crate::path_browse::parse_path_query(&old_query)
             && let Some((old_path, new_path)) = changes
                 .iter()
@@ -457,7 +460,7 @@ impl AppState {
             return;
         }
         if let Some((_, Some(new_path))) = changes.last() {
-            self.pending_selection =
+            self.search.pending_selection =
                 Some(crate::model::FileEntry::from_path(new_path.clone()).id());
         }
         self.invalidate_snapshot();

@@ -108,7 +108,7 @@ fn emoji_dropdown_menu(s: &AppState, menu: crate::emoji::EmojiDropdown) -> El {
         .fill(theme::settings_card_fill())
         .border(1.0, theme::settings_card_border());
     match menu {
-        crate::emoji::EmojiDropdown::Category => match s.emoji_tab {
+        crate::emoji::EmojiDropdown::Category => match s.search.emoji_tab {
             crate::emoji::EmojiTab::Emoji => {
                 for (index, category) in crate::emoji::EmojiCategory::ALL_FILTERS
                     .into_iter()
@@ -118,8 +118,8 @@ fn emoji_dropdown_menu(s: &AppState, menu: crate::emoji::EmojiDropdown) -> El {
                         format!("emoji-category-{}", category.index()),
                         None,
                         category.label().to_owned(),
-                        s.emoji_category == category,
-                        index == s.emoji_menu_index,
+                        s.search.emoji_category == category,
+                        index == s.search.emoji_menu_index,
                         index,
                     ));
                 }
@@ -133,8 +133,8 @@ fn emoji_dropdown_menu(s: &AppState, menu: crate::emoji::EmojiDropdown) -> El {
                         format!("emoticon-category-{}", category.index()),
                         None,
                         category.label().to_owned(),
-                        s.emoticon_category == category,
-                        index == s.emoji_menu_index,
+                        s.search.emoticon_category == category,
+                        index == s.search.emoji_menu_index,
                         index,
                     ));
                 }
@@ -147,7 +147,7 @@ fn emoji_dropdown_menu(s: &AppState, menu: crate::emoji::EmojiDropdown) -> El {
                     Some(emoji_tone_glyph(tone)),
                     crate::emoji::tone_label(tone).to_owned(),
                     s.local.emoji_skin_tone == tone,
-                    index == s.emoji_menu_index,
+                    index == s.search.emoji_menu_index,
                     index,
                 ));
             }
@@ -157,10 +157,10 @@ fn emoji_dropdown_menu(s: &AppState, menu: crate::emoji::EmojiDropdown) -> El {
 }
 
 pub(super) fn emoji_dropdown_overlay(s: &AppState) -> Option<El> {
-    if s.modal.is_open() || s.subview.is_some() || s.scope != Scope::Emoji {
+    if s.modal.is_open() || s.subview.is_some() || s.search.scope != Scope::Emoji {
         return None;
     }
-    let menu = s.emoji_menu?;
+    let menu = s.search.emoji_menu?;
     let anchor = match menu {
         crate::emoji::EmojiDropdown::Category => "emoji-category-button",
         crate::emoji::EmojiDropdown::Tone => "emoji-tone-button",
@@ -182,12 +182,12 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .gap(0.0);
-    let count = s.results.len();
-    let is_emoticons = s.emoji_tab == crate::emoji::EmojiTab::Emoticons;
+    let count = s.search.results.len();
+    let is_emoticons = s.search.emoji_tab == crate::emoji::EmojiTab::Emoticons;
     let tone_open = s.emoji_dropdown_open(crate::emoji::EmojiDropdown::Tone);
     let category_open = s.emoji_dropdown_open(crate::emoji::EmojiDropdown::Category);
     let tab_pill = |key: &'static str, label: &'static str, tab: crate::emoji::EmojiTab| {
-        let active = s.emoji_tab == tab;
+        let active = s.search.emoji_tab == tab;
         row()
             .key(key)
             .role("tab")
@@ -323,9 +323,9 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
         );
     }
     let category_label = if is_emoticons {
-        s.emoticon_category.label()
+        s.search.emoticon_category.label()
     } else {
-        s.emoji_category.label()
+        s.search.emoji_category.label()
     };
     toolbar = toolbar.child(
         row()
@@ -376,7 +376,7 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
     );
     pane = pane.child(toolbar);
 
-    if s.results.is_empty() {
+    if s.search.results.is_empty() {
         pane = pane.child(
             col()
                 .key("emoji-empty")
@@ -415,7 +415,7 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
         return pane;
     }
 
-    let total = s.results.len();
+    let total = s.search.results.len();
     let pinned = s.emoji_pinned_count();
     let cols = s.emoji_grid_columns();
     let tile_h = if is_emoticons {
@@ -432,9 +432,9 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
         "emoji-grid-{}-{}",
         if is_emoticons { "emoticons" } else { "emoji" },
         if is_emoticons {
-            s.emoticon_category.index()
+            s.search.emoticon_category.index()
         } else {
-            s.emoji_category.index()
+            s.search.emoji_category.index()
         },
     );
     let list = col()
@@ -451,12 +451,13 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
         )
         .virtual_row_heights(|s: &AppState, i| {
             let cols = s.emoji_grid_columns();
-            let tile_h = if s.emoji_tab == crate::emoji::EmojiTab::Emoticons {
+            let tile_h = if s.search.emoji_tab == crate::emoji::EmojiTab::Emoticons {
                 crate::emoji::EMOTICON_TILE_HEIGHT
             } else {
                 crate::emoji::GRID_TILE_HEIGHT
             };
-            let rows = crate::emoji::grid_rows(s.results.len(), s.emoji_pinned_count(), cols);
+            let rows =
+                crate::emoji::grid_rows(s.search.results.len(), s.emoji_pinned_count(), cols);
             if rows.get(i).is_some_and(|row| row.header.is_some()) {
                 crate::emoji::GRID_HEADER_HEIGHT
             } else {
@@ -507,9 +508,9 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
 }
 
 fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
-    let total = s.results.len();
+    let total = s.search.results.len();
     let pinned = s.emoji_pinned_count();
-    let is_emoticons = s.emoji_tab == crate::emoji::EmojiTab::Emoticons;
+    let is_emoticons = s.search.emoji_tab == crate::emoji::EmojiTab::Emoticons;
     let cols = s.emoji_grid_columns();
     let tile_h = if is_emoticons {
         crate::emoji::EMOTICON_TILE_HEIGHT
@@ -524,11 +525,11 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
         let label = match header {
             crate::emoji::EmojiGridHeader::Pinned => "Pinned".to_owned(),
             crate::emoji::EmojiGridHeader::Results => {
-                if s.query.text.trim().is_empty() {
+                if s.search.query.text.trim().is_empty() {
                     if is_emoticons {
-                        s.emoticon_category.label().to_owned()
+                        s.search.emoticon_category.label().to_owned()
                     } else {
-                        s.emoji_category.label().to_owned()
+                        s.search.emoji_category.label().to_owned()
                     }
                 } else {
                     "Results".to_owned()
@@ -558,7 +559,7 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
         .center_y();
     for offset in 0..layout_row.count {
         let index = layout_row.start + offset;
-        let Some(result) = s.results.get(index) else {
+        let Some(result) = s.search.results.get(index) else {
             continue;
         };
         let Some((ch, name)) = (match &result.action {
@@ -567,7 +568,7 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
         }) else {
             continue;
         };
-        let selected = index == s.selected;
+        let selected = index == s.search.selected;
         let content = if is_emoticons {
             text(ch)
                 .font(theme::style(14.0, 480.0))
@@ -624,10 +625,14 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
 }
 
 pub(super) fn emoji_footer(s: &AppState) -> El {
-    let selected = s.results.get(s.selected).and_then(|row| match &row.action {
-        Action::PasteEmoji { ch, name } => Some(format!("{ch}  {name}")),
-        _ => None,
-    });
+    let selected = s
+        .search
+        .results
+        .get(s.search.selected)
+        .and_then(|row| match &row.action {
+            Action::PasteEmoji { ch, name } => Some(format!("{ch}  {name}")),
+            _ => None,
+        });
     let mut footer = row()
         .key("footer")
         .w_full()
@@ -644,14 +649,19 @@ pub(super) fn emoji_footer(s: &AppState) -> El {
                 .min_w(0.0)
                 .truncate(),
         );
-    if s.emoji_menu.is_some() {
+    if s.search.emoji_menu.is_some() {
         footer = footer
             .child(footer_hint("↑↓", "Select"))
             .child(footer_hint("Enter", "Apply"))
             .child(footer_hint("Esc", "Cancel"));
     } else {
-        let is_emoticons = s.emoji_tab == crate::emoji::EmojiTab::Emoticons;
-        let pin_label = if s.results.get(s.selected).is_some_and(|row| row.pinned) {
+        let is_emoticons = s.search.emoji_tab == crate::emoji::EmojiTab::Emoticons;
+        let pin_label = if s
+            .search
+            .results
+            .get(s.search.selected)
+            .is_some_and(|row| row.pinned)
+        {
             "Unpin"
         } else {
             "Pin"

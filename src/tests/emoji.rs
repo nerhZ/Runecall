@@ -4,11 +4,11 @@ use super::*;
 fn emoji_scope_alt_six_searches_and_copies_selected_emoji() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "em ");
-    assert_eq!(rt.state.scope, Scope::Emoji);
+    assert_eq!(rt.state.search.scope, Scope::Emoji);
     paste(&mut rt, "rocket");
-    assert!(!rt.state.results.is_empty());
-    assert_eq!(rt.state.results[0].kind, RowKind::Emoji);
-    let ch = match &rt.state.results[0].action {
+    assert!(!rt.state.search.results.is_empty());
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Emoji);
+    let ch = match &rt.state.search.results[0].action {
         crate::model::Action::PasteEmoji { ch, .. } => ch.clone(),
         other => panic!("unexpected emoji action: {other:?}"),
     };
@@ -41,14 +41,14 @@ fn emoji_picker_renders_grid_pinned_tiles_without_sidebar() {
     assert!(rt.find("file-preview").is_none());
     assert!(rt.find("footer-pos").is_none());
     assert_eq!(rt.state.emoji_pinned_count(), 2);
-    let first = &rt.state.results[0];
+    let first = &rt.state.search.results[0];
     assert!(first.pinned);
     assert_eq!(first.id, "emoji:1f680");
 
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(!rt.state.panel_open);
     assert!(rt.find("action-panel").is_none());
-    assert_eq!(rt.state.scope, Scope::Emoji);
+    assert_eq!(rt.state.search.scope, Scope::Emoji);
     assert!(
         !rt.state
             .panel_actions
@@ -60,38 +60,38 @@ fn emoji_picker_renders_grid_pinned_tiles_without_sidebar() {
 fn emojis_keyword_routes_to_emoji_view() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "emojis ");
-    assert_eq!(rt.state.scope, Scope::Emoji);
-    assert!(!rt.state.results.is_empty());
+    assert_eq!(rt.state.search.scope, Scope::Emoji);
+    assert!(!rt.state.search.results.is_empty());
 
     let (mut rt, _host) = runtime();
     paste(&mut rt, "emojis");
-    assert_eq!(rt.state.scope, Scope::All);
-    assert_eq!(rt.state.results[0].id, "view-prompt:emoji");
+    assert_eq!(rt.state.search.scope, Scope::All);
+    assert_eq!(rt.state.search.results[0].id, "view-prompt:emoji");
 }
 
 #[test]
 fn emoji_grid_arrow_navigation_and_category_dropdown_keyboard_work() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "em ");
-    assert_eq!(rt.state.scope, Scope::Emoji);
-    assert_eq!(rt.state.selected, 0);
+    assert_eq!(rt.state.search.scope, Scope::Emoji);
+    assert_eq!(rt.state.search.selected, 0);
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.selected, 1);
+    assert_eq!(rt.state.search.selected, 1);
     send(&mut rt, key(Key::Down));
     assert_eq!(
-        rt.state.selected,
+        rt.state.search.selected,
         1 + crate::emoji::GRID_COLUMNS,
         "Down moves by one grid row"
     );
     send(&mut rt, key(Key::End));
-    assert_eq!(rt.state.selected, rt.state.results.len() - 1);
+    assert_eq!(rt.state.search.selected, rt.state.search.results.len() - 1);
     send(&mut rt, key(Key::Home));
-    assert_eq!(rt.state.selected, 0);
+    assert_eq!(rt.state.search.selected, 0);
     let grid_y = rt.find("emoji-grid-emoji-0").unwrap().1;
 
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
     assert_eq!(
-        rt.state.emoji_menu,
+        rt.state.search.emoji_menu,
         Some(crate::emoji::EmojiDropdown::Category)
     );
     assert!(rt.find("emoji-category-menu").is_some());
@@ -105,23 +105,33 @@ fn emoji_grid_arrow_navigation_and_category_dropdown_keyboard_work() {
         grid_y,
         "dropdown overlays the grid without pushing it down"
     );
-    assert_eq!(rt.state.emoji_menu_index, 0);
+    assert_eq!(rt.state.search.emoji_menu_index, 0);
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.emoji_menu_index, 1);
-    assert_eq!(rt.state.emoji_category, crate::emoji::EmojiCategory::All);
+    assert_eq!(rt.state.search.emoji_menu_index, 1);
+    assert_eq!(
+        rt.state.search.emoji_category,
+        crate::emoji::EmojiCategory::All
+    );
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.emoji_menu, None);
-    assert_eq!(rt.state.scope, Scope::Emoji, "Esc closes the menu first");
-    assert_eq!(rt.state.emoji_category, crate::emoji::EmojiCategory::All);
+    assert_eq!(rt.state.search.emoji_menu, None);
+    assert_eq!(
+        rt.state.search.scope,
+        Scope::Emoji,
+        "Esc closes the menu first"
+    );
+    assert_eq!(
+        rt.state.search.emoji_category,
+        crate::emoji::EmojiCategory::All
+    );
 
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
     send(&mut rt, key(Key::Down));
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.emoji_category,
+        rt.state.search.emoji_category,
         crate::emoji::EmojiCategory::SmileysPeople
     );
-    assert_eq!(rt.state.emoji_menu, None);
+    assert_eq!(rt.state.search.emoji_menu, None);
     assert_eq!(
         rt.state.local.emoji_category,
         crate::emoji::EmojiCategory::SmileysPeople.index() as u8
@@ -132,18 +142,18 @@ fn emoji_grid_arrow_navigation_and_category_dropdown_keyboard_work() {
     tap_key(&mut rt, "emoji-category-2");
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.emoji_category,
+        rt.state.search.emoji_category,
         crate::emoji::EmojiCategory::AnimalsNature
     );
-    assert_eq!(rt.state.emoji_menu, None);
-    assert!(!rt.state.results.is_empty());
-    assert!(rt.state.results.len() < crate::emoji::EMOJIS.len());
+    assert_eq!(rt.state.search.emoji_menu, None);
+    assert!(!rt.state.search.results.is_empty());
+    assert!(rt.state.search.results.len() < crate::emoji::EMOJIS.len());
 
     tap_key(&mut rt, "emoji-category-button");
     send(&mut rt, key(Key::Down));
     send(&mut rt, key(Key::Enter));
     assert_eq!(
-        rt.state.emoji_category,
+        rt.state.search.emoji_category,
         crate::emoji::EmojiCategory::FoodDrink,
         "dropdown stays keyboard-navigable after opening it with the pointer"
     );
@@ -157,7 +167,7 @@ fn emoji_pin_and_paste_keybinds_work() {
         s.set_query_text("rocket");
     });
     rt.frame(1.0 / 60.0);
-    let pinned_id = rt.state.results[0].id.clone();
+    let pinned_id = rt.state.search.results[0].id.clone();
     let ctrl_shift = Mods {
         ctrl: true,
         cmd: true,
@@ -166,7 +176,7 @@ fn emoji_pin_and_paste_keybinds_work() {
     };
     send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
     assert!(rt.state.local.is_pinned(&pinned_id));
-    assert!(rt.state.results[0].pinned);
+    assert!(rt.state.search.results[0].pinned);
     assert!(rt.state.visible);
     send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
     assert!(!rt.state.local.is_pinned(&pinned_id));
@@ -215,7 +225,7 @@ fn emoji_variant_pin_state_matches_toggled_identity() {
         shift: true,
         ..Mods::NONE
     };
-    let base_id = rt.state.results[0].id.clone();
+    let base_id = rt.state.search.results[0].id.clone();
     assert_eq!(base_id, "emoji:1f44b");
     send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
     assert!(rt.state.local.is_pinned(&base_id));
@@ -225,19 +235,21 @@ fn emoji_variant_pin_state_matches_toggled_identity() {
     let variant_id = "emoji:1f44b-1f3ff";
     let variant_pos = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.id == variant_id)
         .expect("dark variant row");
     assert!(
-        !rt.state.results[variant_pos].pinned,
+        !rt.state.search.results[variant_pos].pinned,
         "pinning the base emoji must not mark a variant row pinned"
     );
-    rt.update(|s, _| s.selected = variant_pos);
+    rt.update(|s, _| s.search.selected = variant_pos);
     send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
     assert!(rt.state.local.is_pinned(variant_id));
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .find(|row| row.id == variant_id)
@@ -256,11 +268,11 @@ fn emoji_hide_keybind_is_gone_and_enter_still_copies() {
         s.set_query_text("rocket");
     });
     rt.frame(1.0 / 60.0);
-    let ch = match &rt.state.results[0].action {
+    let ch = match &rt.state.search.results[0].action {
         crate::model::Action::PasteEmoji { ch, .. } => ch.clone(),
         other => panic!("unexpected emoji action: {other:?}"),
     };
-    let id = rt.state.results[0].id.clone();
+    let id = rt.state.search.results[0].id.clone();
     let ctrl_shift = Mods {
         ctrl: true,
         cmd: true,
@@ -270,7 +282,7 @@ fn emoji_hide_keybind_is_gone_and_enter_still_copies() {
     send(&mut rt, with_mods(Key::Command('h'), ctrl_shift));
     assert!(!rt.state.local.is_hidden(&id));
     assert!(rt.state.visible);
-    assert_eq!(rt.state.scope, Scope::Emoji);
+    assert_eq!(rt.state.search.scope, Scope::Emoji);
 
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
@@ -285,19 +297,20 @@ fn emoji_skin_tone_preference_resolves_variants() {
         s.set_query_text("waving hand");
     });
     rt.frame(1.0 / 60.0);
-    let default = rt.state.results[0].title.clone();
+    let default = rt.state.search.results[0].title.clone();
     assert!(default.contains("Waving Hand"));
     assert!(!default.contains("Skin Tone"));
     rt.update(|s, tx| s.set_emoji_skin_tone(5, tx));
     rt.frame(1.0 / 60.0);
-    let dark = rt.state.results[0].title.clone();
+    let dark = rt.state.search.results[0].title.clone();
     assert!(dark.contains("Dark Skin Tone"), "got {dark:?}");
-    assert_eq!(rt.state.results[0].id, "emoji:1f44b");
+    assert_eq!(rt.state.search.results[0].id, "emoji:1f44b");
 
     rt.update(|s, _| s.set_query_text("waving hand dark skin"));
     rt.frame(1.0 / 60.0);
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "emoji:1f44b-1f3ff"),
@@ -314,25 +327,28 @@ fn emoji_skin_tone_dropdown_changes_tone_and_persists_when_picker_closes() {
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, with_mods(Key::Command('y'), ctrl()));
-    assert_eq!(rt.state.emoji_menu, Some(crate::emoji::EmojiDropdown::Tone));
+    assert_eq!(
+        rt.state.search.emoji_menu,
+        Some(crate::emoji::EmojiDropdown::Tone)
+    );
     assert!(rt.find("emoji-tone-menu").is_some());
     assert!(rt.find("emoji-tone-5").is_some());
-    assert_eq!(rt.state.emoji_menu_index, 0);
+    assert_eq!(rt.state.search.emoji_menu_index, 0);
     for _ in 0..5 {
         send(&mut rt, key(Key::Down));
     }
-    assert_eq!(rt.state.emoji_menu_index, 5);
+    assert_eq!(rt.state.search.emoji_menu_index, 5);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.emoji_menu, None);
+    assert_eq!(rt.state.search.emoji_menu, None);
     assert_eq!(rt.state.local.emoji_skin_tone, 5);
-    assert!(rt.state.results[0].title.contains("Dark Skin Tone"));
+    assert!(rt.state.search.results[0].title.contains("Dark Skin Tone"));
 
     tap_key(&mut rt, "emoji-tone-button");
     assert!(rt.find("emoji-tone-menu").is_some());
     tap_key(&mut rt, "emoji-tone-0");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.local.emoji_skin_tone, 0);
-    assert_eq!(rt.state.emoji_menu, None);
+    assert_eq!(rt.state.search.emoji_menu, None);
 
     rt.update(|s, tx| {
         s.local.emoji_skin_tone = 5;
@@ -341,7 +357,7 @@ fn emoji_skin_tone_dropdown_changes_tone_and_persists_when_picker_closes() {
         s.prepare_for_open(tx);
     });
     assert_eq!(
-        rt.state.emoji_category,
+        rt.state.search.emoji_category,
         crate::emoji::EmojiCategory::AnimalsNature
     );
     assert_eq!(rt.state.local.emoji_skin_tone, 5);
@@ -356,20 +372,26 @@ fn emoji_dropdown_keybinds_work() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
     assert_eq!(
-        rt.state.emoji_menu,
+        rt.state.search.emoji_menu,
         Some(crate::emoji::EmojiDropdown::Category)
     );
     send(&mut rt, key(Key::Escape));
-    assert_eq!(rt.state.emoji_menu, None);
-    assert_eq!(rt.state.scope, Scope::Emoji);
+    assert_eq!(rt.state.search.emoji_menu, None);
+    assert_eq!(rt.state.search.scope, Scope::Emoji);
 
     send(&mut rt, with_mods(Key::Command('y'), ctrl()));
-    assert_eq!(rt.state.emoji_menu, Some(crate::emoji::EmojiDropdown::Tone));
+    assert_eq!(
+        rt.state.search.emoji_menu,
+        Some(crate::emoji::EmojiDropdown::Tone)
+    );
     assert!(rt.find("emoji-tone-menu").is_some());
     send(&mut rt, key(Key::Escape));
 
     tap_key(&mut rt, "emoji-tone-button");
-    assert_eq!(rt.state.emoji_menu, Some(crate::emoji::EmojiDropdown::Tone));
+    assert_eq!(
+        rt.state.search.emoji_menu,
+        Some(crate::emoji::EmojiDropdown::Tone)
+    );
     send(&mut rt, key(Key::Down));
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.local.emoji_skin_tone, 1);
@@ -388,9 +410,9 @@ fn quicklink_argument_pills_select_argument_ranges_on_click() {
     let context = rt.state.quicklink_context().unwrap();
     assert_eq!(context.active, Some(1));
     let range = context.input.ranges[1].clone();
-    assert_eq!(rt.state.query.anchor, range.start);
-    assert_eq!(rt.state.query.focus, range.end);
-    assert_eq!(&rt.state.query.text[range], "runecall");
+    assert_eq!(rt.state.search.query.anchor, range.start);
+    assert_eq!(rt.state.search.query.focus, range.end);
+    assert_eq!(&rt.state.search.query.text[range], "runecall");
 }
 
 #[test]
@@ -489,7 +511,7 @@ fn stopwatch_and_pomodoro_ui_flows_start_and_hide() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "stopwatch");
     assert!(
-        rt.state.results[0]
+        rt.state.search.results[0]
             .title
             .to_ascii_lowercase()
             .contains("stopwatch")
@@ -530,7 +552,7 @@ fn emoji_picker_tab_switches_to_emoticons_with_search_and_categories() {
     let (mut rt, _host) = runtime();
     rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoji);
     assert!(rt.find("emoji-tab-emoji").is_some());
     assert!(rt.find("emoji-tab-emoticons").is_some());
     assert!(rt.find("emoji-tone-button").is_some());
@@ -538,29 +560,38 @@ fn emoji_picker_tab_switches_to_emoticons_with_search_and_categories() {
     // Pressing Tab toggles to Emoticons and hides skin tone dropdown button.
     send(&mut rt, key(Key::Tab));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoticons);
     assert!(rt.find("emoji-tone-button").is_none());
     assert_eq!(rt.state.emoji_grid_columns(), 3);
-    assert_eq!(rt.state.results.len(), crate::kaomoji::EMOTICONS.len());
+    assert_eq!(
+        rt.state.search.results.len(),
+        crate::kaomoji::EMOTICONS.len()
+    );
 
     // Category filter narrows results.
     rt.update(|s, tx| s.set_emoticon_category(crate::kaomoji::EmoticonCategory::Angry, tx));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.results.is_empty());
-    assert!(rt.state.results.len() < crate::kaomoji::EMOTICONS.len());
+    assert!(!rt.state.search.results.is_empty());
+    assert!(rt.state.search.results.len() < crate::kaomoji::EMOTICONS.len());
 
     // Search matches signature kaomoji.
     rt.update(|s, tx| {
         s.set_emoticon_category(crate::kaomoji::EmoticonCategory::All, tx);
-        s.query = rune::TextEdit::new("shrug");
+        s.search.query = rune::TextEdit::new("shrug");
         s.recompute(true);
     });
-    assert!(rt.state.results.iter().any(|row| row.title.contains("ツ")));
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .any(|row| row.title.contains("ツ"))
+    );
 
     // Pressing Tab again returns to Emoji mode.
     send(&mut rt, key(Key::Tab));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoji);
     assert!(rt.find("emoji-tone-button").is_some());
 }
 
@@ -582,26 +613,26 @@ fn emoticon_category_end_key_and_shift_tab_behavior() {
         ),
     );
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoji);
 
     // Switch to Emoticons with plain Tab.
     send(&mut rt, key(Key::Tab));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoticons);
 
     // Open category dropdown, press End, and confirm the last valid category (index 7),
     // which is now Classic ASCII Emoticons (demoted to least significant).
     rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::End));
-    assert_eq!(rt.state.emoji_menu_index, 7);
+    assert_eq!(rt.state.search.emoji_menu_index, 7);
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.emoticon_category,
+        rt.state.search.emoticon_category,
         crate::kaomoji::EmoticonCategory::ClassicAscii
     );
-    assert_eq!(rt.state.emoji_menu, None);
+    assert_eq!(rt.state.search.emoji_menu, None);
 }
 
 #[test]
@@ -611,17 +642,17 @@ fn emoticon_category_dropdown_order_puts_classic_ascii_last() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Tab));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoticons);
 
     // Position 1 in the dropdown is now Happy (Classic ASCII moved to the end).
     rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_menu_index, 0, "dropdown opens on All");
+    assert_eq!(rt.state.search.emoji_menu_index, 0, "dropdown opens on All");
     send(&mut rt, key(Key::Down));
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.emoticon_category,
+        rt.state.search.emoticon_category,
         crate::kaomoji::EmoticonCategory::Happy
     );
 
@@ -629,13 +660,13 @@ fn emoticon_category_dropdown_order_puts_classic_ascii_last() {
     // and End lands on the last entry, Classic ASCII Emoticons.
     rt.update(|s, tx| s.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Category, tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_menu_index, 1);
+    assert_eq!(rt.state.search.emoji_menu_index, 1);
     send(&mut rt, key(Key::End));
-    assert_eq!(rt.state.emoji_menu_index, 7);
+    assert_eq!(rt.state.search.emoji_menu_index, 7);
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.emoticon_category,
+        rt.state.search.emoticon_category,
         crate::kaomoji::EmoticonCategory::ClassicAscii
     );
 }
@@ -647,9 +678,9 @@ fn emoticon_all_results_demote_classic_ascii_to_the_end() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Tab));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoticons);
     assert_eq!(
-        rt.state.emoticon_category,
+        rt.state.search.emoticon_category,
         crate::kaomoji::EmoticonCategory::All
     );
 
@@ -659,7 +690,7 @@ fn emoticon_all_results_demote_classic_ascii_to_the_end() {
         .map(|e| e.id)
         .collect();
     assert!(!classic.is_empty());
-    let results = &rt.state.results;
+    let results = &rt.state.search.results;
     assert_eq!(results.len(), crate::kaomoji::EMOTICONS.len());
     let is_classic = |row: &crate::model::ResultRow| {
         row.id
@@ -693,14 +724,14 @@ fn emoji_tab_and_category_switches_apply_results_synchronously() {
         s.set_scope(Scope::Emoji, tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
-    let emoji_len = rt.state.results.len();
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    let emoji_len = rt.state.search.results.len();
     assert!(emoji_len > 100, "emoji catalogue loaded");
 
     // Attach a search service that never delivers: any async recompute would leave the results
     // stale, so this proves the switches compute inline (the real app has a live worker).
     rt.update(|s, _| {
-        s.search_service = Some(crate::search::worker::SearchService::detached());
+        s.search.service = Some(crate::search::worker::SearchService::detached());
     });
 
     // Simulate an in-flight async recompute(false) (the pin / skin-tone path): request_async
@@ -708,29 +739,30 @@ fn emoji_tab_and_category_switches_apply_results_synchronously() {
     // recompute must drop that bookkeeping so a later non-reset recompute cannot resurrect a
     // stale row id.
     rt.update(|s, _| s.recompute(false));
-    assert!(rt.state.search_pending, "async recompute is in flight");
+    assert!(rt.state.search.pending, "async recompute is in flight");
     assert!(
-        rt.state.pending_selection.is_some(),
+        rt.state.search.pending_selection.is_some(),
         "pending selection recorded by the in-flight async recompute"
     );
 
     rt.update(|s, tx| s.set_emoji_tab(crate::emoji::EmojiTab::Emoticons, tx));
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoticons);
     assert!(
-        rt.state.pending_selection.is_none(),
+        rt.state.search.pending_selection.is_none(),
         "reset recompute clears the interrupted async search's pending selection"
     );
     assert!(
-        !rt.state.search_pending,
+        !rt.state.search.pending,
         "sync recompute clears the pending flag"
     );
     assert_eq!(
-        rt.state.results.len(),
+        rt.state.search.results.len(),
         crate::kaomoji::EMOTICONS.len(),
         "tab switch applies emoticon results in the same update"
     );
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .all(|r| r.id.starts_with("emoticon:")),
@@ -743,13 +775,13 @@ fn emoji_tab_and_category_switches_apply_results_synchronously() {
         .filter(|e| e.category == crate::kaomoji::EmoticonCategory::Happy)
         .map(|e| e.id)
         .collect();
-    assert!(!rt.state.results.is_empty());
+    assert!(!rt.state.search.results.is_empty());
     assert!(
-        rt.state.results.len() < crate::kaomoji::EMOTICONS.len(),
+        rt.state.search.results.len() < crate::kaomoji::EMOTICONS.len(),
         "category filter narrows results inline"
     );
     assert!(
-        rt.state.results.iter().all(|r| r
+        rt.state.search.results.iter().all(|r| r
             .id
             .strip_prefix("emoticon:")
             .is_some_and(|id| happy.contains(id))),
@@ -758,7 +790,7 @@ fn emoji_tab_and_category_switches_apply_results_synchronously() {
 
     rt.update(|s, tx| s.set_emoji_tab(crate::emoji::EmojiTab::Emoji, tx));
     assert_eq!(
-        rt.state.results.len(),
+        rt.state.search.results.len(),
         emoji_len,
         "switching back restores the emoji catalogue inline"
     );
@@ -774,7 +806,7 @@ fn emoji_scroll_metrics_use_active_tab_geometry() {
     rt.update(|s, _| s.list_scroll_measured = false);
     let (emoji_max, emoji_viewport) = view::list_scroll_metrics(&rt.state);
     let emoji_rows = crate::emoji::grid_rows(
-        rt.state.results.len(),
+        rt.state.search.results.len(),
         rt.state.emoji_pinned_count(),
         crate::emoji::GRID_COLUMNS,
     );
@@ -797,11 +829,11 @@ fn emoji_scroll_metrics_use_active_tab_geometry() {
     // Emoticons tab: same estimate path must use 3 columns of 48 px tiles.
     send(&mut rt, key(Key::Tab));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoticons);
     rt.update(|s, _| s.list_scroll_measured = false);
     let (emoticon_max, emoticon_viewport) = view::list_scroll_metrics(&rt.state);
     let emoticon_rows = crate::emoji::grid_rows(
-        rt.state.results.len(),
+        rt.state.search.results.len(),
         rt.state.emoji_pinned_count(),
         crate::emoji::EMOTICON_GRID_COLUMNS,
     );

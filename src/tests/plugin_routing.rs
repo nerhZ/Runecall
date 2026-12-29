@@ -13,6 +13,7 @@ fn idle_tools_and_views_keeps_keyword_view_commands_and_query_finds_secondary_vi
     rt.frame(1.0 / 60.0);
     let demo_rows: Vec<_> = rt
         .state
+        .search
         .results
         .iter()
         .filter(|row| row.id.starts_with("plugin:demo-ui:"))
@@ -39,12 +40,14 @@ fn idle_tools_and_views_keeps_keyword_view_commands_and_query_finds_secondary_vi
     );
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "plugin:plain:search")
     );
     assert!(
         !rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "plugin:plain:second")
@@ -59,12 +62,13 @@ fn idle_tools_and_views_keeps_keyword_view_commands_and_query_finds_secondary_vi
     });
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.results.iter().any(|row| {
+        rt.state.search.results.iter().any(|row| {
             row.id == "plugin:demo-ui:devices" && row.alias.as_deref() == Some("dev")
         })
     );
     assert!(
         !rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "plugin:demo-ui:now-playing")
@@ -78,6 +82,7 @@ fn idle_tools_and_views_keeps_keyword_view_commands_and_query_finds_secondary_vi
     rt.frame(1.0 / 60.0);
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "plugin:demo-ui:now-playing")
@@ -90,6 +95,7 @@ fn idle_tools_and_views_keeps_keyword_view_commands_and_query_finds_secondary_vi
     rt.frame(1.0 / 60.0);
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "plugin:demo-ui:devices")
@@ -117,6 +123,7 @@ fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
     rt.frame(1.0 / 60.0);
     assert!(
         !rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id.starts_with("plugin:demo-ui:"))
@@ -129,6 +136,7 @@ fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
     rt.frame(1.0 / 60.0);
     assert!(
         !rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "plugin:demo-ui:now-playing")
@@ -141,6 +149,7 @@ fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
     rt.frame(1.0 / 60.0);
     assert!(
         !rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "plugin-index:demo-ui:hidden-index")
@@ -150,7 +159,7 @@ fn disabled_plugin_is_excluded_from_search_routing_indices_and_hotkeys() {
     paste(&mut rt, "sp daft punk");
     assert_eq!(rt.state.subview, None);
     assert!(rt.state.plugins.view.is_none());
-    assert_eq!(rt.state.query.text, "sp daft punk");
+    assert_eq!(rt.state.search.query.text, "sp daft punk");
     assert!(!host.hotkey_updates().iter().any(|(target, chord)| {
         *target == crate::model::HotkeyTarget::Entry("plugin:demo-ui:search".into())
             && chord == "Alt+S"
@@ -243,7 +252,7 @@ fn plugin_and_tool_hotkeys_sync_conflict_and_toggle_views() {
     rt.update(|s, tx| s.run_entry_hotkey("view:files", tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.scope, Scope::Files);
+    assert_eq!(rt.state.search.scope, Scope::Files);
     rt.update(|s, tx| s.run_entry_hotkey("view:files", tx));
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.visible);

@@ -102,7 +102,7 @@ pub(crate) fn tab_enter_anim(dx: f32, dy: f32) -> Transition {
 }
 
 pub(super) fn row_enter_anim(s: &AppState, dy: f32) -> Transition {
-    if s.tab_switch_anim {
+    if s.search.tab_switch_anim {
         tab_enter_anim(0.0, dy.min(2.0))
     } else {
         enter_anim(0.0, dy)
@@ -110,9 +110,9 @@ pub(super) fn row_enter_anim(s: &AppState, dy: f32) -> Transition {
 }
 
 fn brand_mark(s: &AppState) -> El {
-    let has_eval = s.results.first().is_some_and(|r| r.eval.is_some());
-    let typing = !s.query.text.is_empty();
-    let dot_color = match s.scope {
+    let has_eval = s.search.results.first().is_some_and(|r| r.eval.is_some());
+    let typing = !s.search.query.text.is_empty();
+    let dot_color = match s.search.scope {
         Scope::All => {
             if has_eval {
                 theme::accent_soft()
@@ -141,24 +141,28 @@ fn brand_mark(s: &AppState) -> El {
         .motion(spring_or_none(theme::CARD_MOTION))
         .shadow(2.0, 10.0, theme::brand_shadow())
         .center()
-        .child(if s.scope == Scope::All {
+        .child(if s.search.scope == Scope::All {
             el().pr(5.0)
                 .child(crate::ui_icons::icon("runecall-rune", 24.0, theme::ink()))
         } else {
-            scope_icon(s.scope, theme::ink())
+            scope_icon(s.search.scope, theme::ink())
         })
         .child(
             // Key flips on each character so the dot gives a crisp, tiny pulse as you type.
-            el().key(format!("brand-dot-{}", s.query.text.len() % 2))
+            el().key(format!("brand-dot-{}", s.search.query.text.len() % 2))
                 .pin(
                     None,
-                    if s.scope == Scope::All {
+                    if s.search.scope == Scope::All {
                         None
                     } else {
                         Some(5.0)
                     },
-                    Some(if s.scope == Scope::All { 7.0 } else { 5.0 }),
-                    if s.scope == Scope::All {
+                    Some(if s.search.scope == Scope::All {
+                        7.0
+                    } else {
+                        5.0
+                    }),
+                    if s.search.scope == Scope::All {
                         Some(11.0)
                     } else {
                         None
@@ -213,7 +217,7 @@ fn active_query_edit(s: &AppState) -> &TextEdit {
     if s.subview == Some(SubView::Weather) {
         &s.weather.city_query
     } else {
-        &s.query
+        &s.search.query
     }
 }
 
@@ -221,25 +225,25 @@ pub(super) fn header(s: &AppState) -> El {
     let placeholder = if s.subview == Some(SubView::Weather) {
         "Search for a city...".to_owned()
     } else {
-        plugin_query_placeholder(s).unwrap_or_else(|| placeholder_for(s.scope).to_owned())
+        plugin_query_placeholder(s).unwrap_or_else(|| placeholder_for(s.search.scope).to_owned())
     };
     let active_key = if s.modal != Modal::None || s.subview.is_some() {
         None
     } else if s.panel_open && s.panel_selected < s.panel_actions.len() {
         Some(format!("panel-{}", s.panel_selected))
     } else if s.selected_row().is_some() {
-        Some(s.anchor_key(s.selected))
+        Some(s.anchor_key(s.search.selected))
     } else {
         None
     };
     let use_highlight_overlay = s.settings.evaluation.syntax_highlighting
         && s.subview.is_none()
-        && !s.query.text.is_empty()
-        && s.query.text.is_ascii()
-        && s.query.text.len() <= 48
-        && !s.query.text.contains('\n')
-        && (s.results.first().is_some_and(|r| r.eval.is_some())
-            || s.query.text.trim_start().starts_with('=')
+        && !s.search.query.text.is_empty()
+        && s.search.query.text.is_ascii()
+        && s.search.query.text.len() <= 48
+        && !s.search.query.text.contains('\n')
+        && (s.search.results.first().is_some_and(|r| r.eval.is_some())
+            || s.search.query.text.trim_start().starts_with('=')
             || s.eval.live_intent_active);
 
     let mut input = text_input(active_query_edit(s), theme::style(19.0, 450.0))
@@ -259,7 +263,7 @@ pub(super) fn header(s: &AppState) -> El {
             if s.subview == Some(SubView::Weather) {
                 &mut s.weather.city_query
             } else {
-                &mut s.query
+                &mut s.search.query
             }
         })
         .on_input_change(|s: &mut AppState, tx: &mut Tx| {
@@ -313,9 +317,9 @@ pub(super) fn header(s: &AppState) -> El {
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .center_y()
                 .children(use_highlight_overlay.then(|| {
-                    let tokens = crate::eval::tokenize(&s.query.text);
-                    let spans = eval_token_spans(&s.query.text, &tokens);
-                    text(s.query.text.clone())
+                    let tokens = crate::eval::tokenize(&s.search.query.text);
+                    let spans = eval_token_spans(&s.search.query.text, &tokens);
+                    text(s.search.query.text.clone())
                         .font(theme::style(19.0, 450.0))
                         .color(theme::ink())
                         .spans(spans)
@@ -376,7 +380,7 @@ pub(super) fn header(s: &AppState) -> El {
             },
         ));
 
-    let leading = if s.scope != Scope::All && s.subview.is_none() {
+    let leading = if s.search.scope != Scope::All && s.subview.is_none() {
         view_breadcrumb(s)
     } else if s.subview == Some(SubView::Weather) {
         weather_breadcrumb(s)
@@ -432,7 +436,7 @@ pub(super) fn header(s: &AppState) -> El {
 
 /// Header back pill shown inside a view; returns to the empty dashboard.
 fn view_breadcrumb(s: &AppState) -> El {
-    let scope = s.scope;
+    let scope = s.search.scope;
     let keyword = crate::model::view_keyword_for(scope, &s.local.view_keywords);
     row()
         .key("view-breadcrumb")
@@ -584,20 +588,22 @@ fn plugin_breadcrumb(s: &AppState) -> El {
 
 fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> {
     let show_file_scan = s.files.index.loading
-        && (s.scope == Scope::Files
-            || (s.scope == Scope::All && file_index::has_file_prefix(&s.query.text)));
-    let trimmed_query = s.query.text.trim();
-    let bare_file_hint =
-        s.scope == Scope::All && s.settings.file_search && trimmed_query.eq_ignore_ascii_case("f");
-    let pending_file_query = s.scope == Scope::All
+        && (s.search.scope == Scope::Files
+            || (s.search.scope == Scope::All && file_index::has_file_prefix(&s.search.query.text)));
+    let trimmed_query = s.search.query.text.trim();
+    let bare_file_hint = s.search.scope == Scope::All
         && s.settings.file_search
-        && file_index::has_file_prefix(&s.query.text)
-        && !file_index::has_explicit_file_prefix(&s.query.text);
+        && trimmed_query.eq_ignore_ascii_case("f");
+    let pending_file_query = s.search.scope == Scope::All
+        && s.settings.file_search
+        && file_index::has_file_prefix(&s.search.query.text)
+        && !file_index::has_explicit_file_prefix(&s.search.query.text);
     let searching_files = s.settings.file_search
-        && s.search_status_visible
+        && s.search.status_visible
         && !s.files.index.loading
-        && ((s.scope == Scope::Files && !trimmed_query.is_empty())
-            || (s.scope == Scope::All && file_index::has_explicit_file_prefix(&s.query.text)));
+        && ((s.search.scope == Scope::Files && !trimmed_query.is_empty())
+            || (s.search.scope == Scope::All
+                && file_index::has_explicit_file_prefix(&s.search.query.text)));
     let loading_index_label = if s.files.index.dirs_scanned > 0 || s.files.index.files_found > 0 {
         "Indexing files…"
     } else {
@@ -625,7 +631,7 @@ fn launcher_status(s: &AppState) -> Option<(&'static str, &'static str, Color)> 
         ))
     } else if s.catalog.apps_loading {
         Some(("index-status", "Indexing apps…", theme::iris_soft()))
-    } else if s.scope == Scope::Clipboard && s.clipboard.paused {
+    } else if s.search.scope == Scope::Clipboard && s.clipboard.paused {
         Some(("index-status", "Paused · recording off", theme::amber()))
     } else {
         None
@@ -664,9 +670,9 @@ fn header_status(s: &AppState) -> Option<El> {
 pub(super) fn search_status_wake(s: &AppState) -> El {
     el().key(format!(
         "search-status-wake-{}-{}-{}",
-        s.search_generation,
-        u8::from(s.search_pending),
-        u8::from(s.search_status_visible)
+        s.search.generation,
+        u8::from(s.search.pending),
+        u8::from(s.search.status_visible)
     ))
     .w_full()
     .h(0.0)

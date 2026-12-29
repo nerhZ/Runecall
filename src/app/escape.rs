@@ -19,7 +19,7 @@ impl AppState {
             } else if view
                 .top()
                 .is_some_and(|entry| !entry.query.trim().is_empty())
-                || !self.query.text.trim().is_empty()
+                || !self.search.query.text.trim().is_empty()
             {
                 EscLayer::PluginQuery
             } else if view.stack.len() > 1 {
@@ -27,15 +27,17 @@ impl AppState {
             } else {
                 EscLayer::PluginExit
             }
-        } else if self.emoji_menu.is_some() {
+        } else if self.search.emoji_menu.is_some() {
             EscLayer::EmojiMenu
         } else if self.subview.is_some() {
             EscLayer::SubView
-        } else if self.scope == Scope::Clipboard && self.clip_filter != ClipFilter::All {
+        } else if self.search.scope == Scope::Clipboard
+            && self.search.clip_filter != ClipFilter::All
+        {
             EscLayer::ClipFilter
-        } else if self.scope != Scope::All {
+        } else if self.search.scope != Scope::All {
             EscLayer::Scope
-        } else if !self.query.text.is_empty() {
+        } else if !self.search.query.text.is_empty() {
             EscLayer::Query
         } else if self.visible {
             EscLayer::Hide
@@ -68,8 +70,8 @@ impl AppState {
     }
 
     pub fn clear_query(&mut self, tx: &mut Tx) {
-        self.query = TextEdit::new("");
-        self.query.focused = true;
+        self.search.query = TextEdit::new("");
+        self.search.query.focused = true;
         self.notice = None;
         self.panel_open = false;
         self.panel_selected = 0;

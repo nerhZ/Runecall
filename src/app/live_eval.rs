@@ -2,8 +2,8 @@ use super::*;
 
 impl AppState {
     pub(super) fn schedule_live_eval(&mut self, force: bool) {
-        let q = self.query.text.clone();
-        if self.scope != Scope::All {
+        let q = self.search.query.text.clone();
+        if self.search.scope != Scope::All {
             self.eval.live_intent_active = false;
             let generation = self.eval.live_generation.wrapping_add(1);
             self.eval.live_generation = generation;
@@ -95,10 +95,10 @@ impl AppState {
     }
 
     pub fn refresh_public_ip(&mut self, tx: &mut Tx) {
-        let query = self.query.text.clone();
+        let query = self.search.query.text.clone();
         let is_public_ip = crate::eval::live::detect_intent(&query, &self.settings.evaluation)
             .is_some_and(|intent| matches!(intent, crate::eval::live::LiveIntent::PublicIp));
-        if self.scope != Scope::All || !is_public_ip {
+        if self.search.scope != Scope::All || !is_public_ip {
             return;
         }
         self.schedule_live_eval(true);
@@ -118,13 +118,13 @@ impl AppState {
         if generation != self.eval.live_generation {
             return;
         }
-        if !self.visible || self.scope != Scope::All {
+        if !self.visible || self.search.scope != Scope::All {
             return;
         }
         self.animate_if_enabled(tx);
         match result {
             Ok(mut eval_res) => {
-                eval_res.raw_input = self.query.text.clone();
+                eval_res.raw_input = self.search.query.text.clone();
                 self.eval.live = Some(eval_res);
             }
             Err(err) => {

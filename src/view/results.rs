@@ -1,11 +1,13 @@
 use super::*;
 
 pub(super) fn list_entry_el(s: &AppState, entry_index: usize) -> El {
-    match s.entries.get(entry_index) {
+    match s.search.entries.get(entry_index) {
         Some(ListEntry::Header { section }) => section_header(s, *section),
-        Some(ListEntry::Row(row_index)) => match s.results.get(*row_index) {
+        Some(ListEntry::Row(row_index)) => match s.search.results.get(*row_index) {
             Some(result) if result.kind == RowKind::Calculator => calc_card(s, *row_index, result),
-            Some(result) if s.scope == Scope::Clipboard && result.kind == RowKind::Clipboard => {
+            Some(result)
+                if s.search.scope == Scope::Clipboard && result.kind == RowKind::Clipboard =>
+            {
                 if let Some(clip) = row_clip(s, result) {
                     clipboard_row(s, *row_index, result, &clip)
                 } else {
@@ -28,7 +30,7 @@ pub(super) fn clip_filter_bar(s: &AppState) -> El {
         .gap(3.0)
         .center_y();
     for filter in crate::model::ClipFilter::ALL {
-        let active = s.clip_filter == filter;
+        let active = s.search.clip_filter == filter;
         bar = bar.child(
             row()
                 .key(format!("clip-filter-{}", filter.label().to_lowercase()))
@@ -200,7 +202,7 @@ pub(super) fn srgba_to_color(rgba: [u8; 4]) -> Color {
 }
 
 fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
-    let selected = index == s.selected;
+    let selected = index == s.search.selected;
     let eval = row_data.eval.as_deref();
     if let Some(eval) = eval
         && eval.module == crate::eval::EvalModule::Weather
@@ -325,7 +327,7 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         .motion(spring_or_none(theme::CARD_MOTION))
         .transition(if reduced_motion() {
             Transition::none()
-        } else if s.tab_switch_anim {
+        } else if s.search.tab_switch_anim {
             tab_enter_anim(0.0, 2.0)
         } else {
             Transition::asymmetric(
@@ -434,7 +436,7 @@ fn weather_calc_card(
         .motion(spring_or_none(theme::CARD_MOTION))
         .transition(if reduced_motion() {
             Transition::none()
-        } else if s.tab_switch_anim {
+        } else if s.search.tab_switch_anim {
             tab_enter_anim(0.0, 2.0)
         } else {
             Transition::asymmetric(
@@ -448,7 +450,7 @@ fn weather_calc_card(
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            s.selected = index;
+            s.search.selected = index;
             s.open_weather_view(tx);
         })
         .child(el().w(2.5).h(26.0).radius(1.25).fill(if selected {
@@ -560,7 +562,7 @@ fn alt_result_badge(s: &AppState, index: usize, selected: bool) -> Option<El> {
 }
 
 fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
-    let selected = index == s.selected;
+    let selected = index == s.search.selected;
     let multi_checked = s
         .files
         .browser
@@ -670,7 +672,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             } else {
                 format!(", {}", row_data.subtitle)
             },
-            if s.scope == Scope::Clipboard {
+            if s.search.scope == Scope::Clipboard {
                 String::new()
             } else {
                 format!(", {}", row_data.category())
@@ -701,7 +703,8 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         Action::OpenFile { .. } | Action::BrowseFolder { .. }
     ) {
         row_el = row_el.drag_out(move |s: &AppState| {
-            s.results
+            s.search
+                .results
                 .get(index)
                 .and_then(|result| s.file_drag_item(result))
         });
@@ -716,7 +719,7 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         .child(label_row);
     // In Clipboard scope every row shares the same category and the left pane is narrow, so
     // the category label is omitted there to give titles and inline metadata more room.
-    if s.scope != Scope::Clipboard {
+    if s.search.scope != Scope::Clipboard {
         if multi_checked {
             row_el = row_el.child(
                 row()
@@ -804,7 +807,7 @@ fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<(&'a rune::Pi
 
 /// Simplified Clipboard-scope row: full-width truncated title and a short, non-shrinking age.
 fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEntry) -> El {
-    let selected = index == s.selected;
+    let selected = index == s.search.selected;
     let title = clip.row_title(240);
     let age = clip.short_age(s.now);
     let fill = if selected {

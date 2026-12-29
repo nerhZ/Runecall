@@ -70,7 +70,7 @@ fn plugin_frame_arriving_while_drawer_open_restores_focus() {
         rt.state.plugins.view.is_some(),
         "typing after an async frame must not close the plugin"
     );
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.query.text, "");
     let values = &rt
         .state
         .plugins
@@ -233,6 +233,6 @@ fn plugin_list_nav_frame_while_drawer_open_restores_query_focus() {
 
     // Typing reaches the query, matching pre-drawer behavior.
     send(&mut rt, key(Key::Text("a".into())));
-    assert_eq!(rt.state.query.text, "a");
+    assert_eq!(rt.state.search.query.text, "a");
     assert!(rt.state.plugins.view.is_some());
 }

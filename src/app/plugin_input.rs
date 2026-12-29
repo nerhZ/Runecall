@@ -7,8 +7,8 @@ impl AppState {
         }
         self.plugins.view = None;
         self.sync_plugin_status_ticker();
-        self.query = TextEdit::new("");
-        self.query.focused = true;
+        self.search.query = TextEdit::new("");
+        self.search.query.focused = true;
         self.invalidate_snapshot();
         if self.subview == Some(SubView::Plugin) {
             self.close_subview(tx);
@@ -20,7 +20,7 @@ impl AppState {
     // ---- Plugin UI helpers used by the native Rune view --------------------------------
 
     pub fn set_plugin_filter(&mut self, filter_id: String, tx: &mut Tx) {
-        let query = self.query.text.clone();
+        let query = self.search.query.text.clone();
         let request = {
             let Some(view) = self.plugins.view.as_mut() else {
                 return;
@@ -526,7 +526,7 @@ impl AppState {
         if ctrl && ev.key == Key::Enter {
             return true;
         }
-        let text_input_active = (self.query.focused && !self.query.text.is_empty())
+        let text_input_active = (self.search.query.focused && !self.search.query.text.is_empty())
             || self
                 .plugins
                 .view
@@ -570,13 +570,13 @@ impl AppState {
         if ev.key == Key::Backspace
             && !ctrl
             && !ev.mods.alt
-            && self.query.text.is_empty()
+            && self.search.query.text.is_empty()
             && view.stack.len() <= 1
         {
             self.exit_plugin_view(tx);
             return true;
         }
-        let query_can_move_caret = self.query.focused && !self.query.text.is_empty();
+        let query_can_move_caret = self.search.query.focused && !self.search.query.text.is_empty();
         let detail_info = view.top().and_then(|entry| match &entry.view {
             runecall_plugin_proto::ui::View::Detail(detail) => Some((
                 !detail.content.metadata.is_empty(),
@@ -797,9 +797,9 @@ impl AppState {
                         && view
                             .top()
                             .is_some_and(|entry| !entry.is_grid() && entry.showing_detail)
-                        && self.query.anchor == self.query.focus
-                        && (self.query.text.is_empty()
-                            || self.query.focus == self.query.text.len()) =>
+                        && self.search.query.anchor == self.search.query.focus
+                        && (self.search.query.text.is_empty()
+                            || self.search.query.focus == self.search.query.text.len()) =>
                 {
                     self.set_plugin_split_detail_focus(true, tx);
                     return true;
@@ -815,9 +815,9 @@ impl AppState {
                     if !ev.mods.shift
                         && view.top().is_some_and(|entry| !entry.is_grid())
                         && !self.plugin_declares_grid(&view.plugin_id)
-                        && self.query.anchor == self.query.focus
-                        && (self.query.text.is_empty()
-                            || self.query.focus == self.query.text.len()) =>
+                        && self.search.query.anchor == self.search.query.focus
+                        && (self.search.query.text.is_empty()
+                            || self.search.query.focus == self.search.query.text.len()) =>
                 {
                     self.toggle_plugin_action_panel(tx);
                     return true;

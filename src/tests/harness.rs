@@ -150,13 +150,14 @@ pub(super) fn element_paths_for_key(rt: &Runtime<AppState>, key: &str) -> Vec<St
 pub(super) fn result_row_layout_key(rt: &Runtime<AppState>, row_id: &str) -> String {
     let index = rt
         .state
+        .search
         .entries
         .iter()
         .position(|entry| {
             matches!(
                 entry,
                 crate::app::ListEntry::Row(row_index)
-                    if rt.state.results.get(*row_index).is_some_and(|row| row.id == row_id)
+                    if rt.state.search.results.get(*row_index).is_some_and(|row| row.id == row_id)
             )
         })
         .unwrap_or_else(|| panic!("missing result row {row_id}"));

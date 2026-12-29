@@ -12,19 +12,19 @@ fn emoji_mode_tabs_arrow_keys_switch_tabs() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.presented_focus_key(), Some("emoji-tab-emoji"));
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoticons);
     assert_eq!(rt.presented_focus_key(), Some("query"));
     rt.update(|_, tx| tx.focus("emoji-tab-emoticons", false));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Left));
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoji);
     assert_eq!(rt.presented_focus_key(), Some("query"));
     // Manual activation: Enter on a focused inactive pill switches the tab.
     rt.update(|_, tx| tx.focus("emoji-tab-emoticons", false));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoji);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoji);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.emoji_tab, crate::emoji::EmojiTab::Emoticons);
+    assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoticons);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 
@@ -58,19 +58,19 @@ fn eval_history_arrow_keys_move_between_entries() {
 fn emoticon_grid_arrow_keys_move_by_row() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "em ");
-    rt.update(|s, _| s.emoji_tab = crate::emoji::EmojiTab::Emoticons);
+    rt.update(|s, _| s.search.emoji_tab = crate::emoji::EmojiTab::Emoticons);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.results.is_empty());
-    assert_eq!(rt.state.selected, 0);
+    assert!(!rt.state.search.results.is_empty());
+    assert_eq!(rt.state.search.selected, 0);
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.selected, 1);
+    assert_eq!(rt.state.search.selected, 1);
     // Emoticon grids render 3 columns, so Down moves by one row of three.
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.selected, 4);
+    assert_eq!(rt.state.search.selected, 4);
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.selected, 7);
+    assert_eq!(rt.state.search.selected, 7);
     send(&mut rt, key(Key::Up));
-    assert_eq!(rt.state.selected, 4);
+    assert_eq!(rt.state.search.selected, 4);
 }
 
 #[test]
@@ -78,9 +78,9 @@ fn action_panel_arrow_keys_move_selection() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "visual code");
     rt.update(|s, _| {
-        let end = s.query.text.len();
-        s.query.anchor = end;
-        s.query.focus = end;
+        let end = s.search.query.text.len();
+        s.search.query.anchor = end;
+        s.search.query.focus = end;
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
@@ -117,10 +117,10 @@ fn clipboard_scope_arrow_keys_move_selection() {
     paste(&mut rt, "cargo");
     rt.update(|s, tx| s.set_scope(Scope::Clipboard, tx));
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.results.is_empty());
-    let start = rt.state.selected;
+    assert!(!rt.state.search.results.is_empty());
+    let start = rt.state.search.selected;
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.selected, start + 1);
+    assert_eq!(rt.state.search.selected, start + 1);
     send(&mut rt, key(Key::Up));
-    assert_eq!(rt.state.selected, start);
+    assert_eq!(rt.state.search.selected, start);
 }

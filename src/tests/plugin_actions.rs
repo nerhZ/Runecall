@@ -40,7 +40,7 @@ fn plugin_query_syncs_across_push_pop_and_prefix_open() {
             status_bar: None,
         },
     );
-    assert_eq!(rt.state.query.text, "portal");
+    assert_eq!(rt.state.search.query.text, "portal");
     assert_eq!(
         rt.state.plugins.view.as_ref().unwrap().top().unwrap().query,
         "portal"
@@ -61,12 +61,12 @@ fn plugin_query_syncs_across_push_pop_and_prefix_open() {
             status_bar: None,
         },
     );
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.query.text, "");
     assert_eq!(rt.state.esc_layer(), EscLayer::PluginPop);
 
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 1);
-    assert_eq!(rt.state.query.text, "portal");
+    assert_eq!(rt.state.search.query.text, "portal");
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn plugin_form_keys_and_validation_focus() {
         },
     );
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.query.focused);
+    assert!(!rt.state.search.query.focused);
 
     // Invalid submit keeps user in form and focuses first invalid field.
     rt.update(|s, tx| s.submit_plugin_form_ui(tx));
@@ -158,7 +158,7 @@ fn plugin_form_keys_and_validation_focus() {
 
     // Plain Enter / letters must not be hijacked into plugin query.
     send(&mut rt, key(Key::Text("a".into())));
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.query.text, "");
 
     // Keyboard toggle/cycle helpers mutate form values.
     rt.update(|s, tx| {
@@ -388,7 +388,7 @@ fn plugin_action_drawer_locks_keys_and_closes_on_local_action() {
 
     // Unhandled typing must stay locked while the action drawer is open.
     send(&mut rt, key(Key::Text("x".into())));
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.query.text, "");
     assert!(rt.state.plugins.view.as_ref().unwrap().action_panel_open);
 
     // Local CopyText activation closes the drawer.
@@ -506,14 +506,14 @@ fn plugin_list_right_arrow_preserves_caret_movement_mid_query() {
 
     // Type a query, then move the caret into the middle of the text.
     send(&mut rt, key(Key::Text("ab".into())));
-    assert_eq!(rt.state.query.text, "ab");
+    assert_eq!(rt.state.search.query.text, "ab");
     send(&mut rt, key(Key::Left));
-    assert_eq!(rt.state.query.focus, 1);
+    assert_eq!(rt.state.search.query.focus, 1);
 
     // Right with the caret mid-text must move the caret, not open the drawer.
     send(&mut rt, key(Key::Right));
     assert!(!rt.state.plugins.view.as_ref().unwrap().action_panel_open);
-    assert_eq!(rt.state.query.focus, 2);
+    assert_eq!(rt.state.search.query.focus, 2);
 
     // Caret back at the end: Right now opens the drawer.
     send(&mut rt, key(Key::Right));
@@ -1148,8 +1148,8 @@ fn plugin_grid_left_right_navigates_with_non_empty_query() {
         },
     );
     rt.update(|s, _tx| {
-        s.query = rune::TextEdit::new("Item");
-        s.query.focused = true;
+        s.search.query = rune::TextEdit::new("Item");
+        s.search.query.focused = true;
     });
     send(&mut rt, key(Key::Right));
     assert_eq!(

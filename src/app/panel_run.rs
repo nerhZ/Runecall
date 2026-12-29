@@ -30,10 +30,10 @@ impl AppState {
                 self.invalidate_snapshot();
                 self.reset_list_scroll();
                 self.recompute(false);
-                if self.search_service.is_none() {
+                if self.search.service.is_none() {
                     self.select_preserving_id(Some(id));
                 } else {
-                    self.pending_selection = Some(id);
+                    self.search.pending_selection = Some(id);
                 }
                 tx.focus("query", false);
                 self.notice = Some(Notice::info(if pinned {
@@ -63,10 +63,10 @@ impl AppState {
                     ));
                 } else {
                     self.recompute(false);
-                    if self.search_service.is_none() {
+                    if self.search.service.is_none() {
                         self.select_preserving_id(Some(id));
                     } else {
-                        self.pending_selection = Some(id);
+                        self.search.pending_selection = Some(id);
                     }
                     self.notice = Some(Notice::info("Visible in results again"));
                 }

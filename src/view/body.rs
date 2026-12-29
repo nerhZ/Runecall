@@ -10,16 +10,16 @@ pub(super) fn body(s: &AppState, gpu_spinner: bool) -> El {
             .key("body");
     }
     let show_drawer = s.panel_open && s.selected_row().is_some();
-    if s.scope == Scope::Emoji {
+    if s.search.scope == Scope::Emoji {
         return row_el.child(emoji_picker_view(s));
     }
-    if s.scope == Scope::Clipboard {
+    if s.search.scope == Scope::Clipboard {
         let list_pane = col()
             .w(SPLIT_LIST_WIDTH)
             .h_full()
             .child(clip_filter_bar(s))
             .child(col().w_full().grow(1.0).min_h(0.0).child(results_area(s)));
-        if s.results.is_empty() {
+        if s.search.results.is_empty() {
             // Empty clipboard state uses the full deck width rather than the narrow split list,
             // while keeping the filter bar reachable so pointer users can switch filters back.
             return row_el.child(
@@ -40,7 +40,7 @@ pub(super) fn body(s: &AppState, gpu_spinner: bool) -> El {
         }
         return row_el;
     }
-    if s.results.is_empty() {
+    if s.search.results.is_empty() {
         return row_el.child(main_pane(s));
     }
     let file_preview_visible = s.subview.is_none()
@@ -344,7 +344,7 @@ fn file_preview_pane(s: &AppState) -> El {
 }
 
 fn main_pane(s: &AppState) -> El {
-    if s.results.is_empty() {
+    if s.search.results.is_empty() {
         empty_state(s)
     } else {
         results_area(s)
@@ -352,15 +352,15 @@ fn main_pane(s: &AppState) -> El {
 }
 
 fn results_area(s: &AppState) -> El {
-    if s.results.is_empty() {
+    if s.search.results.is_empty() {
         return empty_state(s);
     }
-    let count = s.entries.len();
+    let count = s.search.entries.len();
     let list = col()
         .key("results-list")
         .w_full()
         .role("listbox")
-        .label(format!("{} results", s.results.len()))
+        .label(format!("{} results", s.search.results.len()))
         .growth(GrowthSpec::default())
         .virtual_rows(
             count,
@@ -368,10 +368,11 @@ fn results_area(s: &AppState) -> El {
             |_s: &AppState, i| Cow::Owned(format!("list-{i}")),
             |s: &AppState, i| list_entry_el(s, i),
         )
-        .virtual_row_heights(|s: &AppState, i| match s.entries.get(i) {
+        .virtual_row_heights(|s: &AppState, i| match s.search.entries.get(i) {
             Some(ListEntry::Header { .. }) => SECTION_HEIGHT,
             Some(ListEntry::Row(row_index))
-                if s.results
+                if s.search
+                    .results
                     .get(*row_index)
                     .is_some_and(|row| row.kind == RowKind::Calculator) =>
             {
@@ -425,16 +426,16 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
     if s.list_scroll_measured {
         return (s.list_scroll_max, s.list_scroll_viewport);
     }
-    if s.scope == Scope::Emoji && s.subview.is_none() {
+    if s.search.scope == Scope::Emoji && s.subview.is_none() {
         // Match the picker geometry for the active tab: emoticons use 3 columns and shorter
         // tiles, so estimating with the emoji grid constants misreports overflow and scroll range.
-        let tile_h = if s.emoji_tab == crate::emoji::EmojiTab::Emoticons {
+        let tile_h = if s.search.emoji_tab == crate::emoji::EmojiTab::Emoticons {
             crate::emoji::EMOTICON_TILE_HEIGHT
         } else {
             crate::emoji::GRID_TILE_HEIGHT
         };
         let rows = crate::emoji::grid_rows(
-            s.results.len(),
+            s.search.results.len(),
             s.emoji_pinned_count(),
             s.emoji_grid_columns(),
         );
@@ -462,12 +463,14 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
     }
     // Headless snapshots may capture before scroll callbacks run: estimate the same viewport.
     let content: f32 = s
+        .search
         .entries
         .iter()
         .map(|entry| match entry {
             ListEntry::Header { .. } => SECTION_HEIGHT,
             ListEntry::Row(index) => {
-                if s.results
+                if s.search
+                    .results
                     .get(*index)
                     .is_some_and(|row| row.kind == RowKind::Calculator)
                 {
@@ -480,7 +483,7 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
         .sum();
     let card_h = WINDOW_SIZE.1 - 2.0 * PANEL_INSET;
     let mut reserved = HEADER_HEIGHT + FOOTER_HEIGHT + 2.0;
-    if s.scope == Scope::Clipboard {
+    if s.search.scope == Scope::Clipboard {
         reserved += 30.0;
     }
     if s.has_persistent_issues() {

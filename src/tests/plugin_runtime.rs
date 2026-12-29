@@ -154,10 +154,10 @@ fn plugin_root_search_usage_boost_pinned_and_commands_scope() {
 
     // Idle suggestions include pinned plugin command and recent NoView plugin command.
     rt.update(|s, _tx| s.recompute(true));
-    assert!(rt.state.results.iter().any(|row| {
+    assert!(rt.state.search.results.iter().any(|row| {
         row.id == "plugin:spotify:library" && row.section == crate::model::Section::Pinned
     }));
-    assert!(rt.state.results.iter().any(|row| {
+    assert!(rt.state.search.results.iter().any(|row| {
         row.id == "plugin:spotify:toggle-play" && row.section == crate::model::Section::Recent
     }));
 
@@ -166,12 +166,14 @@ fn plugin_root_search_usage_boost_pinned_and_commands_scope() {
     rt.update(|s, _tx| s.recompute(true));
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "plugin:spotify:toggle-play")
     );
     assert!(
         !rt.state
+            .search
             .results
             .iter()
             .any(|row| row.id == "plugin:spotify:library")
@@ -222,7 +224,7 @@ fn keyword_auto_entry_and_prompt_rows_record_canonical_usage_for_recents() {
 
     // Auto-entering a plugin via keyword prefix records canonical plugin usage.
     rt.update(|s, tx| {
-        s.query = rune::TextEdit::new("ste ");
+        s.search.query = rune::TextEdit::new("ste ");
         s.on_query_changed(tx);
     });
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
@@ -230,25 +232,32 @@ fn keyword_auto_entry_and_prompt_rows_record_canonical_usage_for_recents() {
         s.exit_plugin_view(tx);
         s.recompute(true);
     });
-    assert_eq!(rt.state.results[0].id, "plugin:steam:library");
-    assert_eq!(rt.state.results[0].section, crate::model::Section::Recent);
+    assert_eq!(rt.state.search.results[0].id, "plugin:steam:library");
+    assert_eq!(
+        rt.state.search.results[0].section,
+        crate::model::Section::Recent
+    );
 
     // Advance clock by 1s and auto-enter Files view via `f `.
     rt.state.now += 1;
     rt.update(|s, tx| {
-        s.query = rune::TextEdit::new("f ");
+        s.search.query = rune::TextEdit::new("f ");
         s.on_query_changed(tx);
     });
-    assert_eq!(rt.state.scope, Scope::Files);
+    assert_eq!(rt.state.search.scope, Scope::Files);
     rt.update(|s, tx| {
         s.back_to_all(tx);
         s.recompute(true);
     });
-    assert_eq!(rt.state.results[0].id, "view:files");
-    assert_eq!(rt.state.results[0].section, crate::model::Section::Recent);
-    assert_eq!(rt.state.results[1].id, "plugin:steam:library");
+    assert_eq!(rt.state.search.results[0].id, "view:files");
+    assert_eq!(
+        rt.state.search.results[0].section,
+        crate::model::Section::Recent
+    );
+    assert_eq!(rt.state.search.results[1].id, "plugin:steam:library");
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .filter(|row| row.id == "view:files")
@@ -319,7 +328,7 @@ fn plugin_form_survives_hide_and_reopen_while_escape_still_exits() {
     rt.update(|s, tx| s.show(tx));
     assert!(rt.state.visible);
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
-    assert!(!rt.state.query.focused);
+    assert!(!rt.state.search.query.focused);
     assert_eq!(
         rt.state.plugins.view.as_ref().unwrap().form_edits["client_id"].text,
         "my-client-id"
@@ -555,8 +564,8 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
 
     // Alt+1 / Alt+2 / Alt+3 dispatch status bar actions even with a non-empty query.
     rt.update(|s, _tx| {
-        s.query = rune::TextEdit::new("Alpha");
-        s.query.focused = true;
+        s.search.query = rune::TextEdit::new("Alpha");
+        s.search.query.focused = true;
     });
     let before = host.plugin_requests().len();
     send(
@@ -656,7 +665,7 @@ fn plugin_client_filtering_with_has_more_dispatches_search_changed() {
     );
     let before = host.plugin_requests().len();
     rt.update(|s, tx| {
-        s.query = rune::TextEdit::new("Alpha");
+        s.search.query = rune::TextEdit::new("Alpha");
         s.on_plugin_query_changed(tx);
     });
     let view = rt.state.plugins.view.as_ref().unwrap();
@@ -702,7 +711,7 @@ fn plugin_client_filtering_with_has_more_dispatches_search_changed() {
     );
     let before_done = host.plugin_requests().len();
     rt.update(|s, tx| {
-        s.query = rune::TextEdit::new("Alp");
+        s.search.query = rune::TextEdit::new("Alp");
         s.on_plugin_query_changed(tx);
     });
     let sent_without_more = host.plugin_requests()[before_done..].iter().any(|req| {
@@ -753,7 +762,7 @@ fn plugin_client_filter_auto_load_preserves_inflight_generation_across_keystroke
     let before = host.plugin_requests().len();
     for partial in ["B", "Bi", "Bix", "Bixb", "Bixby"] {
         rt.update(|s, tx| {
-            s.query = rune::TextEdit::new(partial);
+            s.search.query = rune::TextEdit::new(partial);
             s.on_plugin_query_changed(tx);
         });
     }

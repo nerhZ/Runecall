@@ -5,37 +5,43 @@ fn emoji_dropdown_arrow_keys_close_without_moving_grid_selection() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "em ");
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.selected, 1);
+    assert_eq!(rt.state.search.selected, 1);
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
     assert_eq!(
-        rt.state.emoji_menu,
+        rt.state.search.emoji_menu,
         Some(crate::emoji::EmojiDropdown::Category)
     );
-    let selected_before = rt.state.selected;
+    let selected_before = rt.state.search.selected;
     send(&mut rt, key(Key::Right));
-    assert_eq!(rt.state.emoji_menu, None, "Right closes the open dropdown");
     assert_eq!(
-        rt.state.selected, selected_before,
+        rt.state.search.emoji_menu, None,
+        "Right closes the open dropdown"
+    );
+    assert_eq!(
+        rt.state.search.selected, selected_before,
         "closing the dropdown must not also move the grid selection"
     );
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
-    assert!(rt.state.emoji_menu.is_some());
+    assert!(rt.state.search.emoji_menu.is_some());
     send(&mut rt, key(Key::Left));
-    assert_eq!(rt.state.emoji_menu, None, "Left closes the open dropdown");
     assert_eq!(
-        rt.state.selected, selected_before,
+        rt.state.search.emoji_menu, None,
+        "Left closes the open dropdown"
+    );
+    assert_eq!(
+        rt.state.search.selected, selected_before,
         "closing the dropdown must not also move the grid selection"
     );
     for page_key in [Key::PageDown, Key::PageUp] {
         send(&mut rt, with_mods(Key::Command('t'), ctrl()));
-        assert!(rt.state.emoji_menu.is_some());
+        assert!(rt.state.search.emoji_menu.is_some());
         send(&mut rt, key(page_key.clone()));
         assert_eq!(
-            rt.state.emoji_menu, None,
+            rt.state.search.emoji_menu, None,
             "{page_key:?} closes the open dropdown"
         );
         assert_eq!(
-            rt.state.selected, selected_before,
+            rt.state.search.selected, selected_before,
             "closing the dropdown must not also move the grid selection"
         );
     }

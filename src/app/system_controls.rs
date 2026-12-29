@@ -2,8 +2,8 @@ use super::*;
 
 impl AppState {
     pub(super) fn refresh_system_status_for_query(&mut self) {
-        let active = matches!(self.scope, Scope::All | Scope::System)
-            && crate::system_status::parse_query(&self.query.text).is_some();
+        let active = matches!(self.search.scope, Scope::All | Scope::System)
+            && crate::system_status::parse_query(&self.search.query.text).is_some();
         if active && !self.system.status_active {
             self.system.status = self.host.read_system_status();
             self.invalidate_snapshot();
@@ -19,8 +19,8 @@ impl AppState {
     }
 
     pub(super) fn refresh_brightness_for_query(&mut self) {
-        let active = matches!(self.scope, Scope::All | Scope::System)
-            && crate::brightness::parse_query(&self.query.text).is_some();
+        let active = matches!(self.search.scope, Scope::All | Scope::System)
+            && crate::brightness::parse_query(&self.search.query.text).is_some();
         if active && !self.system.brightness_active {
             self.read_brightness();
             self.invalidate_snapshot();
@@ -111,8 +111,8 @@ impl AppState {
     // ---- Audio devices & volume ------------------------------------------------------------
 
     pub(super) fn refresh_audio_for_query(&mut self) {
-        let active = matches!(self.scope, Scope::All | Scope::System)
-            && crate::audio::parse_query(&self.query.text).is_some();
+        let active = matches!(self.search.scope, Scope::All | Scope::System)
+            && crate::audio::parse_query(&self.search.query.text).is_some();
         if active && !self.system.audio_active {
             self.read_audio();
             self.invalidate_snapshot();
@@ -251,8 +251,8 @@ impl AppState {
     // ---- SMTC media controls ----------------------------------------------------------------
 
     pub(super) fn is_media_query_active(&self) -> bool {
-        matches!(self.scope, Scope::All | Scope::System)
-            && crate::media::parse_query(&self.query.text).is_some()
+        matches!(self.search.scope, Scope::All | Scope::System)
+            && crate::media::parse_query(&self.search.query.text).is_some()
     }
 
     pub(super) fn refresh_media_for_query(&mut self) {

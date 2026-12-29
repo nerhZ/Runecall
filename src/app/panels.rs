@@ -2,15 +2,15 @@ use super::*;
 
 impl AppState {
     pub fn open_panel(&mut self, tx: &mut Tx) -> bool {
-        if self.scope == Scope::Emoji
+        if self.search.scope == Scope::Emoji
             || self.modal.is_open()
             || self.subview.is_some()
             || self.selected_row().is_none()
         {
             return false;
         }
-        self.emoji_menu = None;
-        self.emoji_menu_index = 0;
+        self.search.emoji_menu = None;
+        self.search.emoji_menu_index = 0;
         self.panel_filter = TextEdit::new("");
         self.panel_filter.focused = true;
         self.reset_panel_scroll();
@@ -21,7 +21,7 @@ impl AppState {
         self.panel_open = true;
         self.panel_selected = 0;
         self.notice = None;
-        self.query.focused = false;
+        self.search.query.focused = false;
         tx.focus("panel-filter", false);
         true
     }
@@ -30,7 +30,7 @@ impl AppState {
         self.panel_open = false;
         self.panel_selected = 0;
         self.panel_filter = TextEdit::new("");
-        self.emoji_menu = None;
+        self.search.emoji_menu = None;
         self.reset_panel_scroll();
         self.refresh_panel_actions();
     }
@@ -38,7 +38,7 @@ impl AppState {
     pub(super) fn auto_close_panel_if_empty(&mut self) -> bool {
         if self.panel_open && self.selected_row().is_none() {
             self.reset_panel_state();
-            self.query.focused = true;
+            self.search.query.focused = true;
             true
         } else {
             false
@@ -47,7 +47,7 @@ impl AppState {
 
     pub(super) fn reset_panel_for_action(&mut self, tx: &mut Tx) {
         self.reset_panel_state();
-        self.query.focused = true;
+        self.search.query.focused = true;
         tx.focus("query", false);
     }
 

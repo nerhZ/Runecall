@@ -9,9 +9,9 @@ fn file_search_prefix_opens_files_and_offers_file_actions() {
         s.set_query_text("f final-report");
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].kind, RowKind::File);
-    assert_eq!(rt.state.results[0].title, "final-report.pdf");
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].kind, RowKind::File);
+    assert_eq!(rt.state.search.results[0].title, "final-report.pdf");
     assert!(rt.find("files").is_none());
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.opened_paths().len(), 1);
@@ -73,39 +73,40 @@ fn path_browsing_navigates_forward_slash_windows_paths() {
             },
         );
     }
-    assert_eq!(rt.state.query.text, query);
+    assert_eq!(rt.state.search.query.text, query);
     assert_eq!(
-        rt.state.results.len(),
+        rt.state.search.results.len(),
         1,
         "forward-slash path should list its folder: {:?}",
         rt.state
+            .search
             .results
             .iter()
             .map(|r| &r.title)
             .collect::<Vec<_>>()
     );
-    assert_eq!(rt.state.results[0].title, "nested");
+    assert_eq!(rt.state.search.results[0].title, "nested");
     // Enter and Ctrl+Tab drill into folders while keeping the forward-slash query style, and
     // Alt+Up walks back up without switching to backslashes.
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, format!("{forward}/nested/"));
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].title, "file.txt");
+    assert_eq!(rt.state.search.query.text, format!("{forward}/nested/"));
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].title, "file.txt");
 
     send(&mut rt, with_mods(Key::Up, Mods::ALT));
-    assert_eq!(rt.state.query.text, query);
-    assert_eq!(rt.state.results[0].title, "nested");
+    assert_eq!(rt.state.search.query.text, query);
+    assert_eq!(rt.state.search.results[0].title, "nested");
 
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.query.text, format!("{forward}/nested/"));
-    assert_eq!(rt.state.results[0].title, "file.txt");
+    assert_eq!(rt.state.search.query.text, format!("{forward}/nested/"));
+    assert_eq!(rt.state.search.results[0].title, "file.txt");
 
     // Explicitly typing a nested forward-slash path (without a trailing slash) also works.
     let nested_forward = format!("{forward}/nested");
     rt.update(|s, _| s.set_query_text(&nested_forward));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].title, "file.txt");
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].title, "file.txt");
 }
 
 #[test]
@@ -116,8 +117,8 @@ fn path_browsing_forward_slash_file_opens_directly() {
     let forward_file = file.to_string_lossy().replace('\\', "/");
     let (mut rt, host) = runtime();
     paste(&mut rt, &forward_file);
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].title, "note.txt");
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].title, "note.txt");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.opened_paths(), vec![forward_file]);
     assert!(!rt.state.visible);
@@ -134,19 +135,19 @@ fn path_browsing_supports_enter_tab_and_alt_up_navigation() {
 
     // Direct path works in All scope without configured file_search_roots.
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
-    assert_eq!(rt.state.results.len(), 2);
-    assert_eq!(rt.state.results[0].title, "nested");
-    assert_eq!(rt.state.results[1].title, "root.txt");
+    assert_eq!(rt.state.search.results.len(), 2);
+    assert_eq!(rt.state.search.results[0].title, "nested");
+    assert_eq!(rt.state.search.results[1].title, "root.txt");
     assert!(rt.find("action-panel").is_none());
     assert!(rt.find("footer-actions-button").is_some());
 
     // Enter on a folder drills into it inside Runecall instead of opening Explorer.
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.scope, Scope::All);
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].title, "hello.txt");
+    assert_eq!(rt.state.search.scope, Scope::All);
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].title, "hello.txt");
     assert_eq!(
-        rt.state.query.text,
+        rt.state.search.query.text,
         crate::path_browse::dir_query(&nested),
         "query points at the drilled folder"
     );
@@ -155,21 +156,24 @@ fn path_browsing_supports_enter_tab_and_alt_up_navigation() {
     // Ctrl+Tab on a folder drills in.
     rt.update(|s, tx| s.browse_folder(dir.path(), tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "nested");
+    assert_eq!(rt.state.search.results[0].title, "nested");
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.results[0].title, "hello.txt");
-    assert_eq!(rt.state.query.text, crate::path_browse::dir_query(&nested));
+    assert_eq!(rt.state.search.results[0].title, "hello.txt");
+    assert_eq!(
+        rt.state.search.query.text,
+        crate::path_browse::dir_query(&nested)
+    );
 
     // Alt+Up goes to the parent folder; repeated Alt+Up reaches the parent of the original dir.
     send(&mut rt, with_mods(Key::Up, Mods::ALT));
-    assert_eq!(rt.state.results[0].title, "nested");
+    assert_eq!(rt.state.search.results[0].title, "nested");
     assert_eq!(
-        rt.state.query.text,
+        rt.state.search.query.text,
         crate::path_browse::dir_query(dir.path())
     );
     send(&mut rt, with_mods(Key::Up, Mods::ALT));
     assert_eq!(
-        rt.state.query.text,
+        rt.state.search.query.text,
         crate::path_browse::dir_query(&crate::path_browse::parent_dir(dir.path()).unwrap())
     );
 
@@ -177,11 +181,14 @@ fn path_browsing_supports_enter_tab_and_alt_up_navigation() {
     rt.update(|s, tx| s.browse_folder(dir.path(), tx));
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.results[rt.state.selected].title, "root.txt");
-    send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::All);
     assert_eq!(
-        rt.state.query.text,
+        rt.state.search.results[rt.state.search.selected].title,
+        "root.txt"
+    );
+    send(&mut rt, key(Key::Tab));
+    assert_eq!(rt.state.search.scope, Scope::All);
+    assert_eq!(
+        rt.state.search.query.text,
         crate::path_browse::dir_query(dir.path())
     );
 }
@@ -193,8 +200,8 @@ fn path_browsing_file_actions_copy_rename_and_recycle() {
     std::fs::write(&file, "hello").unwrap();
     let (mut rt, host) = runtime();
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].title, "report.txt");
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].title, "report.txt");
 
     // The always-visible panel offers path and file actions.
     for action in [
@@ -385,27 +392,33 @@ fn file_search_shows_indexing_and_offline_states_without_blocking() {
         );
     }
     paste(&mut rt, "f report");
-    assert!(rt.state.results.is_empty());
+    assert!(rt.state.search.results.is_empty());
     assert!(rt.find("empty").is_some());
     assert!(rt.find("index-status").is_some());
     rt.update(|s, _| s.finish_file_index(Vec::new(), Vec::new()));
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.files.index.loading);
-    assert!(rt.state.results.is_empty());
+    assert!(rt.state.search.results.is_empty());
     rt.update(|s, _| {
         s.files.index.entries = Arc::new(fixtures::demo_files());
         s.invalidate_snapshot();
         s.recompute(true);
     });
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.results.is_empty());
-    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::File));
+    assert!(!rt.state.search.results.is_empty());
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .all(|r| r.kind == RowKind::File)
+    );
 
     // With file search disabled, the prefix explains how to turn it back on.
     let (mut rt, _host) = runtime();
     rt.update(|s, _| s.settings.file_search = false);
     paste(&mut rt, "f report");
-    assert!(rt.state.results.is_empty());
+    assert!(rt.state.search.results.is_empty());
     assert!(rt.find("empty").is_some());
 }
 
@@ -419,16 +432,22 @@ fn typing_f_space_enters_files_view_with_header_pill() {
     });
     paste(&mut rt, "f ");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.scope, Scope::Files);
+    assert_eq!(rt.state.search.scope, Scope::Files);
     assert!(rt.find("view-breadcrumb").is_some());
-    assert!(rt.state.results.is_empty());
+    assert!(rt.state.search.results.is_empty());
     assert!(rt.find("empty").is_some());
 
     paste(&mut rt, "report");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.scope, Scope::Files);
-    assert!(!rt.state.results.is_empty());
-    assert!(rt.state.results.iter().all(|r| r.kind == RowKind::File));
+    assert_eq!(rt.state.search.scope, Scope::Files);
+    assert!(!rt.state.search.results.is_empty());
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .all(|r| r.kind == RowKind::File)
+    );
 }
 
 #[test]
@@ -441,13 +460,19 @@ fn file_search_defaults_on_hints_bare_f_and_toggles_cleanly() {
     // Bare f shows a subtle hint without hijacking normal search.
     paste(&mut rt, "f");
     assert!(rt.find("file-search-hint").is_some());
-    assert!(rt.state.results.iter().all(|r| r.kind != RowKind::File));
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .all(|r| r.kind != RowKind::File)
+    );
     // Pressing Space enters the prefix but waits for a follow-up query instead of
     // enumerating the whole file index immediately.
     rt.update(|s, _| s.set_query_text("f "));
     rt.frame(1.0 / 60.0);
     assert!(rt.find("file-search-hint").is_some());
-    assert!(rt.state.results.is_empty());
+    assert!(rt.state.search.results.is_empty());
     assert!(rt.find("empty").is_some());
     rt.update(|s, _| s.set_query_text("f report"));
     rt.frame(1.0 / 60.0);
@@ -704,8 +729,8 @@ fn action_panel_excludes_file_parent_folder_immediately() {
         s.set_query_text("f text");
     });
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.results.is_empty());
-    assert_eq!(rt.state.results[0].title, "text.png");
+    assert!(!rt.state.search.results.is_empty());
+    assert_eq!(rt.state.search.results[0].title, "text.png");
     rt.update(|s, tx| {
         assert!(s.open_panel(tx));
     });
@@ -1151,8 +1176,8 @@ fn file_search_shows_searching_and_loading_indicators() {
         s.files.index.entries = Arc::new(fixtures::demo_files());
         s.files.index.loading = false;
         s.set_query_text("f no-such-report");
-        s.search_pending = true;
-        s.search_pending_since =
+        s.search.pending = true;
+        s.search.pending_since =
             Some(std::time::Instant::now() - std::time::Duration::from_millis(200));
         assert!(s.poll_search_status(tx));
     });
@@ -1163,11 +1188,11 @@ fn file_search_shows_searching_and_loading_indicators() {
     );
 
     rt.update(|s, _| {
-        s.search_pending = false;
-        s.search_status_visible = false;
-        s.search_pending_since = None;
-        s.search_status_shown_at = None;
-        s.search_status_hide_at = None;
+        s.search.pending = false;
+        s.search.status_visible = false;
+        s.search.pending_since = None;
+        s.search.status_shown_at = None;
+        s.search.status_hide_at = None;
         s.files.index.loading = true;
         s.files.index.dirs_scanned = 0;
         s.files.index.files_found = 0;
@@ -1196,17 +1221,17 @@ fn file_search_status_debounces_and_does_not_shift_layout() {
         s.set_query_text("f report");
     });
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.results.is_empty());
+    assert!(!rt.state.search.results.is_empty());
     let body_y = rt.find("body").unwrap().1;
     let slot_before = rt.presented("query-slot").expect("query slot laid out").0;
     assert!(rt.find("file-search-status").is_none());
 
     // Fast searches finish before the debounce window and never show the pill.
     rt.update(|s, tx| {
-        s.search_pending = true;
-        s.search_pending_since = Some(std::time::Instant::now());
+        s.search.pending = true;
+        s.search.pending_since = Some(std::time::Instant::now());
         assert!(!s.poll_search_status(tx));
-        s.search_pending = false;
+        s.search.pending = false;
         assert!(!s.poll_search_status(tx));
     });
     rt.frame(1.0 / 60.0);
@@ -1214,8 +1239,8 @@ fn file_search_status_debounces_and_does_not_shift_layout() {
 
     // Slow searches show the pill after the delay.
     rt.update(|s, tx| {
-        s.search_pending = true;
-        s.search_pending_since =
+        s.search.pending = true;
+        s.search.pending_since =
             Some(std::time::Instant::now() - std::time::Duration::from_millis(200));
         assert!(s.poll_search_status(tx));
     });
@@ -1254,13 +1279,13 @@ fn file_search_status_debounces_and_does_not_shift_layout() {
 
     // The pill holds for a minimum visible window after results arrive.
     rt.update(|s, tx| {
-        s.search_pending = false;
+        s.search.pending = false;
         assert!(!s.poll_search_status(tx));
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.find("file-search-status").is_some());
     rt.update(|s, tx| {
-        s.search_status_shown_at =
+        s.search.status_shown_at =
             Some(std::time::Instant::now() - std::time::Duration::from_millis(300));
         assert!(s.poll_search_status(tx));
     });
@@ -1305,17 +1330,29 @@ fn file_search_triggers_from_f_keyword_only_without_files_scope_tab() {
         s.set_query_text("f report");
     });
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.results.is_empty());
-    assert!(rt.state.results.iter().all(|row| row.kind == RowKind::File));
-    assert_eq!(rt.state.scope, Scope::All);
+    assert!(!rt.state.search.results.is_empty());
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .all(|row| row.kind == RowKind::File)
+    );
+    assert_eq!(rt.state.search.scope, Scope::All);
     assert!(rt.find("scope-files").is_none());
 
     rt.update(|s, _| s.set_query_text("f "));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.results.is_empty());
+    assert!(rt.state.search.results.is_empty());
     rt.update(|s, _| s.set_query_text("file report"));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.results.iter().all(|row| row.kind != RowKind::File));
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .all(|row| row.kind != RowKind::File)
+    );
 }
 
 #[test]
@@ -1349,14 +1386,14 @@ fn file_watcher_paths_update_the_index_results_and_cache_incrementally() {
             .any(|entry| entry.path == file)
     );
     paste(&mut rt, "f live-report");
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].title, "live-report.txt");
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].title, "live-report.txt");
 
     std::fs::remove_file(&file).unwrap();
     rt.update(|s, _| s.on_file_paths_changed(vec![file.clone()]));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.files.index.entries.is_empty());
-    assert!(rt.state.results.is_empty());
+    assert!(rt.state.search.results.is_empty());
     rt.update(|s, _| {
         let roots = s.effective_file_roots();
         let loaded = crate::file_index::load_cache(

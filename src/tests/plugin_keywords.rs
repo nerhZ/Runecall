@@ -10,7 +10,7 @@ fn plugin_keyword_space_enters_plugin_view_immediately() {
     let view = rt.state.plugins.view.as_ref().expect("plugin view state");
     assert_eq!(view.plugin_id, "kw");
     assert_eq!(view.command_id, "search");
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.query.text, "");
     assert!(rt.find("query-slot").is_some());
     assert!(rt.find("plugin-view").is_some());
     assert_eq!(last_command_open_query(&host, "kw").as_deref(), Some(""));
@@ -21,7 +21,7 @@ fn plugin_keyword_query_prefills_search_and_command_open_query() {
     let (mut rt, host, _plugin) = runtime_with_keyword_plugin("kw", Some("sp"));
     paste(&mut rt, "sp daft punk");
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
-    assert_eq!(rt.state.query.text, "daft punk");
+    assert_eq!(rt.state.search.query.text, "daft punk");
     assert_eq!(
         last_command_open_query(&host, "kw").as_deref(),
         Some("daft punk")
@@ -33,7 +33,7 @@ fn plugin_keyword_query_prefills_search_and_command_open_query() {
     rt.update(|s, _tx| s.set_query_text("sp eur"));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
-    assert_eq!(rt.state.query.text, "eur");
+    assert_eq!(rt.state.search.query.text, "eur");
     assert_eq!(last_command_open_query(&host, "kw").as_deref(), Some("eur"));
 }
 
@@ -168,7 +168,7 @@ fn builtin_custom_and_reserved_keywords_win_over_plugin_keywords() {
             "built-in keyword {keyword} must not enter the plugin"
         );
         assert!(rt.state.plugins.view.is_none());
-        assert_eq!(rt.state.scope, expected_scope);
+        assert_eq!(rt.state.search.scope, expected_scope);
     }
 
     let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("s"));
@@ -180,14 +180,14 @@ fn builtin_custom_and_reserved_keywords_win_over_plugin_keywords() {
     paste(&mut rt, "s brightness");
     assert_eq!(rt.state.subview, None);
     assert!(rt.state.plugins.view.is_none());
-    assert_eq!(rt.state.scope, Scope::System);
-    assert_eq!(rt.state.query.text, "brightness");
+    assert_eq!(rt.state.search.scope, Scope::System);
+    assert_eq!(rt.state.search.query.text, "brightness");
 
     let (mut rt, _host, _plugin) = runtime_with_keyword_plugin("kw", Some("settings"));
     paste(&mut rt, "settings ");
     assert_eq!(rt.state.subview, None);
     assert!(rt.state.plugins.view.is_none());
-    assert_eq!(rt.state.query.text, "settings ");
+    assert_eq!(rt.state.search.query.text, "settings ");
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn plugin_keyword_override_and_empty_disable() {
     rt.update(|s, _tx| s.set_query_text(""));
     paste(&mut rt, "ste daft");
     assert_eq!(rt.state.subview, Some(SubView::Plugin));
-    assert_eq!(rt.state.query.text, "daft");
+    assert_eq!(rt.state.search.query.text, "daft");
     assert_eq!(
         last_command_open_query(&host, "kw").as_deref(),
         Some("daft")

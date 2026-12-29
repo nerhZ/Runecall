@@ -816,7 +816,7 @@ fn action_panel_filter_never_auto_closes_and_actions_reset_panel_state() {
 fn query_shift_ctrl_shortcuts_do_not_trigger_plain_ctrl_actions() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "code");
-    let selected_id = rt.state.results[rt.state.selected].id.clone();
+    let selected_id = rt.state.search.results[rt.state.search.selected].id.clone();
     send(
         &mut rt,
         with_mods(
@@ -830,7 +830,7 @@ fn query_shift_ctrl_shortcuts_do_not_trigger_plain_ctrl_actions() {
         ),
     );
     assert_eq!(
-        rt.state.selected, 0,
+        rt.state.search.selected, 0,
         "Ctrl+Shift+P must not move selection up"
     );
     assert!(
@@ -851,11 +851,11 @@ fn settings_subview_blocks_file_and_scope_keybindings() {
             paths: vec![source.clone()],
             cut: false,
         });
-        s.selected = 0;
+        s.search.selected = 0;
         s.refresh_overlays();
     });
     rt.frame(1.0 / 60.0);
-    let query_before = rt.state.query.text.clone();
+    let query_before = rt.state.search.query.text.clone();
     rt.update(|s, tx| s.open_settings_window(None, tx));
     rt.frame(1.0 / 60.0);
     send(
@@ -873,8 +873,8 @@ fn settings_subview_blocks_file_and_scope_keybindings() {
     send(&mut rt, key(Key::Tab));
     send(&mut rt, with_mods(Key::Command('t'), ctrl()));
     assert!(rt.state.settings_ui.window_open);
-    assert_eq!(rt.state.scope, Scope::All);
-    assert_eq!(rt.state.query.text, query_before);
+    assert_eq!(rt.state.search.scope, Scope::All);
+    assert_eq!(rt.state.search.query.text, query_before);
     assert!(host.copied_paths().is_empty());
     assert!(host.moved_paths().is_empty());
     assert!(

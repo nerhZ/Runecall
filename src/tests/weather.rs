@@ -27,8 +27,8 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
         install_london_weather(s);
     });
     paste(&mut rt, "w");
-    assert_eq!(rt.state.query.text, "w");
-    let weather = rt.state.results[0]
+    assert_eq!(rt.state.search.query.text, "w");
+    let weather = rt.state.search.results[0]
         .eval
         .as_ref()
         .expect("weather card should be the top result");
@@ -38,9 +38,9 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
     assert!(rt.state.weather.inflight.is_empty());
 
     paste(&mut rt, "o");
-    assert_eq!(rt.state.query.text, "wo");
+    assert_eq!(rt.state.search.query.text, "wo");
     assert!(
-        rt.state.results.iter().all(|row| {
+        rt.state.search.results.iter().all(|row| {
             row.eval
                 .as_ref()
                 .is_none_or(|eval| eval.module != crate::eval::EvalModule::Weather)
@@ -53,7 +53,7 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.subview, Some(SubView::Weather));
     assert_eq!(
-        rt.state.query.text, "w",
+        rt.state.search.query.text, "w",
         "root query stays intact behind the view"
     );
     assert!(rt.state.weather.city_query.text.is_empty());
@@ -65,9 +65,12 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
 
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, "w");
+    assert_eq!(rt.state.search.query.text, "w");
     assert_eq!(
-        rt.state.results[0].eval.as_ref().map(|eval| eval.module),
+        rt.state.search.results[0]
+            .eval
+            .as_ref()
+            .map(|eval| eval.module),
         Some(crate::eval::EvalModule::Weather)
     );
 
@@ -77,7 +80,7 @@ fn cached_weather_card_appears_from_first_w_and_enter_or_space_opens_view() {
         Some(SubView::Weather),
         "Space opens the selected local weather card instead of typing a space"
     );
-    assert_eq!(rt.state.query.text, "w");
+    assert_eq!(rt.state.search.query.text, "w");
 }
 
 #[test]
@@ -87,7 +90,7 @@ fn exact_weather_query_keeps_space_for_city_arguments() {
     paste(&mut rt, "weather");
     send(&mut rt, key(Key::Text(" ".into())));
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, "weather ");
+    assert_eq!(rt.state.search.query.text, "weather ");
 }
 
 #[test]
@@ -167,7 +170,7 @@ fn weather_city_selection_rolls_temperature_and_unit_toggle_converts_instantly()
 
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, "weather");
+    assert_eq!(rt.state.search.query.text, "weather");
     assert!(
         rt.state
             .eval
@@ -227,7 +230,7 @@ fn weather_tab_toggles_units_even_during_city_search() {
 
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
-    let query = rt.state.query.text.clone();
+    let query = rt.state.search.query.text.clone();
     send(&mut rt, key(Key::Tab));
     assert_eq!(
         rt.state.settings.evaluation.weather_unit,
@@ -235,7 +238,7 @@ fn weather_tab_toggles_units_even_during_city_search() {
         "plain Tab outside Weather must not change the unit"
     );
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, query);
+    assert_eq!(rt.state.search.query.text, query);
 }
 
 #[test]

@@ -52,17 +52,17 @@ fn empty_clipboard_keeps_filter_bar_and_returns_to_all() {
         s.set_scope(Scope::Clipboard, tx);
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.results.is_empty());
+    assert!(rt.state.search.results.is_empty());
     assert!(rt.find("clip-filter-bar").is_some());
     tap_key(&mut rt, "clip-filter-image");
-    assert_eq!(rt.state.clip_filter, crate::model::ClipFilter::Image);
-    assert!(rt.state.results.is_empty());
+    assert_eq!(rt.state.search.clip_filter, crate::model::ClipFilter::Image);
+    assert!(rt.state.search.results.is_empty());
     assert!(
         rt.find("clip-filter-bar").is_some(),
         "empty filtered clipboard must keep the filter bar reachable"
     );
     tap_key(&mut rt, "clip-filter-all");
-    assert_eq!(rt.state.clip_filter, crate::model::ClipFilter::All);
+    assert_eq!(rt.state.search.clip_filter, crate::model::ClipFilter::All);
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn subview_and_same_scope_switch_reset_action_panel_filter() {
         s.on_panel_filter_changed(tx);
     });
     assert!(rt.state.panel_open);
-    let scope = rt.state.scope;
+    let scope = rt.state.search.scope;
     rt.update(|s, tx| s.set_scope(scope, tx));
     assert!(!rt.state.panel_open);
     assert!(rt.state.panel_filter.text.is_empty());
@@ -147,7 +147,7 @@ fn background_search_auto_close_restores_query_focus() {
     paste(&mut rt, "visual");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(rt.state.panel_open);
-    assert!(!rt.state.query.focused);
+    assert!(!rt.state.search.query.focused);
     let generation = rt.state.search_generation_for_test();
     rt.update(|s, tx| {
         s.finish_search(
@@ -159,7 +159,7 @@ fn background_search_auto_close_restores_query_focus() {
     });
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.panel_open);
-    assert!(rt.state.query.focused);
+    assert!(rt.state.search.query.focused);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }
 
@@ -169,11 +169,11 @@ fn clip_filter_closes_action_panel_and_restores_query_focus() {
     paste(&mut rt, "cb ");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(rt.state.panel_open);
-    assert!(!rt.state.query.focused);
+    assert!(!rt.state.search.query.focused);
     rt.update(|s, tx| s.set_clip_filter(crate::model::ClipFilter::Files, tx));
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.panel_open);
     assert!(rt.state.panel_filter.text.is_empty());
-    assert!(rt.state.query.focused);
+    assert!(rt.state.search.query.focused);
     assert_eq!(rt.presented_focus_key(), Some("query"));
 }

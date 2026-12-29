@@ -21,7 +21,7 @@ impl AppState {
         if !pattern.has_arguments() {
             return Some(Vec::new());
         }
-        let input = crate::quicklink::parse_input_with(&pattern, &self.query.text)?;
+        let input = crate::quicklink::parse_input_with(&pattern, &self.search.query.text)?;
         if !input.is_complete() {
             return None;
         }
@@ -217,9 +217,9 @@ impl AppState {
             BuiltinAction::ColorPalette => self.open_subview(SubView::ColorPalette, tx),
             BuiltinAction::ReloadCatalog => self.reload_catalog(tx),
             BuiltinAction::SwitchScope(scope) => {
-                self.query = TextEdit::new("");
+                self.search.query = TextEdit::new("");
                 self.eval.live_intent_active = false;
-                self.query.focused = true;
+                self.search.query.focused = true;
                 self.set_scope(scope, tx);
             }
             BuiltinAction::System(sys) => {

@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn invalidate_snapshot(&mut self) {
-        self.snapshot_dirty = true;
+        self.search.snapshot_dirty = true;
         let mut cache = self
             .catalog
             .managed_lists_cache
@@ -21,15 +21,15 @@ impl AppState {
     }
 
     pub(super) fn build_snapshot(&mut self) -> Arc<SearchSnapshot> {
-        if !self.snapshot_dirty
-            && let Some(snapshot) = &self.search_snapshot
+        if !self.search.snapshot_dirty
+            && let Some(snapshot) = &self.search.snapshot
         {
             return Arc::clone(snapshot);
         }
         let clips = self.clipboard.store.read().entries.clone();
         #[cfg(test)]
         {
-            self.snapshot_builds += 1;
+            self.search.snapshot_builds += 1;
         }
         let enabled_plugins: Vec<DiscoveredPlugin> = self.enabled_plugins();
         let plugin_indices: HashMap<_, _> = self
@@ -52,7 +52,7 @@ impl AppState {
             pinned: self.local.pinned.clone(),
             hidden: self.local.hidden.clone(),
             aliases: self.local.aliases.clone(),
-            clip_filter: self.clip_filter,
+            clip_filter: self.search.clip_filter,
             eval_history: self.eval.history.entries.clone(),
             currency: self.eval.currency.clone(),
             eval_config: self.settings.evaluation.clone(),
@@ -66,17 +66,17 @@ impl AppState {
             audio: self.system.audio.clone(),
             media: self.system.media.clone(),
             paste_stack: self.local.paste_stack.clone(),
-            emoji_tab: self.emoji_tab,
-            emoji_category: self.emoji_category,
-            emoticon_category: self.emoticon_category,
+            emoji_tab: self.search.emoji_tab,
+            emoji_category: self.search.emoji_category,
+            emoticon_category: self.search.emoticon_category,
             emoji_skin_tone: self.local.emoji_skin_tone,
             view_keywords: self.local.view_keywords.clone(),
             plugin_keywords: self.local.plugin_keywords.clone(),
             plugins: enabled_plugins,
             plugin_indices,
         });
-        self.search_snapshot = Some(Arc::clone(&snapshot));
-        self.snapshot_dirty = false;
+        self.search.snapshot = Some(Arc::clone(&snapshot));
+        self.search.snapshot_dirty = false;
         snapshot
     }
 
@@ -89,7 +89,8 @@ impl AppState {
             self.invalidate_snapshot();
         }
         self.eval.live_intent_active =
-            crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation).is_some();
+            crate::eval::live::detect_intent(&self.search.query.text, &self.settings.evaluation)
+                .is_some();
         self.eval.live = None;
         self.eval.live_intent = None;
     }
@@ -113,8 +114,8 @@ impl AppState {
         self.clipboard.asset_generation = self.clipboard.asset_generation.wrapping_add(1);
         self.host
             .cancel_clipboard_images(self.clipboard.asset_generation);
-        self.search_snapshot = None;
-        self.snapshot_dirty = true;
+        self.search.snapshot = None;
+        self.search.snapshot_dirty = true;
     }
 
     pub(super) fn reset_transient_state(&mut self) {
@@ -135,8 +136,8 @@ impl AppState {
             self.clipboard.asset_generation = self.clipboard.asset_generation.wrapping_add(1);
             self.host
                 .cancel_clipboard_images(self.clipboard.asset_generation);
-            self.search_snapshot = None;
-            self.snapshot_dirty = true;
+            self.search.snapshot = None;
+            self.search.snapshot_dirty = true;
             return;
         }
         self.release_render_caches();
@@ -160,18 +161,18 @@ impl AppState {
         self.visible_signal.store(true, Ordering::Release);
         self.activate_aero_backdrop(tx);
         let preserve_form = self.plugin_form_preserved_across_hide();
-        self.query = TextEdit::new("");
+        self.search.query = TextEdit::new("");
         self.eval.live_intent_active = false;
-        self.query.focused = !preserve_form;
-        self.scope = Scope::All;
-        self.emoji_tab = crate::emoji::EmojiTab::Emoji;
-        self.emoji_category =
+        self.search.query.focused = !preserve_form;
+        self.search.scope = Scope::All;
+        self.search.emoji_tab = crate::emoji::EmojiTab::Emoji;
+        self.search.emoji_category =
             crate::emoji::EmojiCategory::from_index(usize::from(self.local.emoji_category));
-        self.emoticon_category = crate::kaomoji::EmoticonCategory::All;
-        self.emoji_menu = None;
-        self.emoji_menu_index = 0;
-        self.clip_filter = ClipFilter::All;
-        self.selected = 0;
+        self.search.emoticon_category = crate::kaomoji::EmoticonCategory::All;
+        self.search.emoji_menu = None;
+        self.search.emoji_menu_index = 0;
+        self.search.clip_filter = ClipFilter::All;
+        self.search.selected = 0;
         if !self.modal_preserved_across_hide() {
             self.modal = Modal::None;
             self.settings_ui.modal_in_settings = false;

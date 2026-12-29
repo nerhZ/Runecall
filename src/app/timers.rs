@@ -43,13 +43,14 @@ impl AppState {
                 self.persist_timers();
             }
         }
-        let reminder_preview_active = matches!(self.scope, Scope::All | Scope::System)
-            && crate::timers::parse_reminder_query(&self.query.text, self.now).is_some();
+        let reminder_preview_active = matches!(self.search.scope, Scope::All | Scope::System)
+            && crate::timers::parse_reminder_query(&self.search.query.text, self.now).is_some();
         if self.visible && (active_before || reminder_preview_active) && self.subview.is_none() {
-            let shows_timers = matches!(self.scope, Scope::All | Scope::System)
-                && (self.query.text.trim().is_empty()
-                    || crate::timers::parse_query(&self.query.text).is_some()
-                    || crate::timers::parse_reminder_query(&self.query.text, self.now).is_some());
+            let shows_timers = matches!(self.search.scope, Scope::All | Scope::System)
+                && (self.search.query.text.trim().is_empty()
+                    || crate::timers::parse_query(&self.search.query.text).is_some()
+                    || crate::timers::parse_reminder_query(&self.search.query.text, self.now)
+                        .is_some());
             if shows_timers {
                 self.invalidate_snapshot();
                 self.recompute(false);

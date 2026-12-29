@@ -5,9 +5,9 @@ fn appearance_and_theme_queries_open_the_appearance_tab() {
     for query in ["appearance", "theme", "themes"] {
         let (mut rt, _host) = runtime();
         paste(&mut rt, query);
-        assert_eq!(rt.state.results[0].id, "builtin:appearance");
+        assert_eq!(rt.state.search.results[0].id, "builtin:appearance");
         assert_eq!(
-            rt.state.results[0].action,
+            rt.state.search.results[0].action,
             crate::model::Action::Builtin(crate::model::BuiltinAction::OpenAppearance)
         );
         send(&mut rt, key(Key::Enter));
@@ -34,7 +34,7 @@ fn guide_and_hotkey_queries_open_their_settings_tabs() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "help");
     assert_eq!(
-        rt.state.results[0].action,
+        rt.state.search.results[0].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::OpenGuide)
     );
     send(&mut rt, key(Key::Enter));
@@ -45,7 +45,7 @@ fn guide_and_hotkey_queries_open_their_settings_tabs() {
 
     let (mut rt, _host) = runtime();
     paste(&mut rt, "?");
-    assert_eq!(rt.state.results[0].id, "builtin:guide");
+    assert_eq!(rt.state.search.results[0].id, "builtin:guide");
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.settings_ui.tab, crate::model::SettingsTab::Guide);
@@ -53,7 +53,7 @@ fn guide_and_hotkey_queries_open_their_settings_tabs() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "hotkeys");
     assert_eq!(
-        rt.state.results[0].action,
+        rt.state.search.results[0].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::OpenHotkeys)
     );
     send(&mut rt, key(Key::Enter));
@@ -268,7 +268,7 @@ fn custom_hotkeys_sync_and_trigger_commands_snippets_and_quicklinks() {
     rt.update(|s, tx| s.run_entry_hotkey("cmd:gh", tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.query.text, "gh ");
+    assert_eq!(rt.state.search.query.text, "gh ");
 }
 
 #[test]
@@ -319,12 +319,15 @@ fn system_status_queries_render_and_refresh_from_the_host() {
     ] {
         rt.update(|s, _| s.set_query_text(query));
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.results[0].title, expected, "query {query}");
+        assert_eq!(rt.state.search.results[0].title, expected, "query {query}");
     }
     rt.update(|s, _| s.set_query_text("disk"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results.len(), 2);
-    assert_eq!(rt.state.results[1].title, "D: · 400 GB free of 1000 GB");
+    assert_eq!(rt.state.search.results.len(), 2);
+    assert_eq!(
+        rt.state.search.results[1].title,
+        "D: · 400 GB free of 1000 GB"
+    );
 
     let mut status = crate::system_status::sample();
     status.battery = crate::system_status::Field::Ready(None);
@@ -334,11 +337,11 @@ fn system_status_queries_render_and_refresh_from_the_host() {
     rt.update(|s, _| s.set_query_text("not a status query"));
     rt.update(|s, _| s.set_query_text("battery"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "No battery detected");
+    assert_eq!(rt.state.search.results[0].title, "No battery detected");
     rt.update(|s, _| s.set_query_text("not a status query"));
     rt.update(|s, _| s.set_query_text("local ip"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Local IP unavailable");
+    assert_eq!(rt.state.search.results[0].title, "Local IP unavailable");
 }
 
 #[test]
@@ -401,7 +404,7 @@ fn settings_ctrl_tab_cycles_sections_and_patch_notes_opens_from_sidebar() {
 fn patch_notes_search_builtin_opens_and_closes_from_query() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "patch notes");
-    assert_eq!(rt.state.results[0].id, "builtin:patch-notes");
+    assert_eq!(rt.state.search.results[0].id, "builtin:patch-notes");
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.modal, Modal::PatchNotes);
@@ -423,16 +426,16 @@ fn folder_ctrl_tab_and_ctrl_shift_tab_drill_in_and_go_to_parent() {
     rt.update(|s, _| s.set_query_text(&before));
     rt.frame(1.0 / 60.0);
     assert!(matches!(
-        rt.state.results.first().map(|row| &row.action),
+        rt.state.search.results.first().map(|row| &row.action),
         Some(crate::model::Action::BrowseFolder { .. })
     ));
     // Plain Tab is inert on a highlighted folder; Ctrl+Tab drills in.
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.scope, Scope::All);
-    assert_eq!(rt.state.query.text, before);
+    assert_eq!(rt.state.search.scope, Scope::All);
+    assert_eq!(rt.state.search.query.text, before);
 
     send(&mut rt, with_mods(Key::Tab, ctrl()));
-    assert_eq!(rt.state.query.text, inside);
+    assert_eq!(rt.state.search.query.text, inside);
     assert!(
         rt.state
             .selected_row()
@@ -440,7 +443,7 @@ fn folder_ctrl_tab_and_ctrl_shift_tab_drill_in_and_go_to_parent() {
         "drilling in selects a file row, yet Ctrl+Shift+Tab should still go to the parent"
     );
     send(&mut rt, ctrl_shift_tab());
-    assert_eq!(rt.state.query.text, before);
+    assert_eq!(rt.state.search.query.text, before);
     let empty = dir.path().join("empty");
     std::fs::create_dir(&empty).unwrap();
     let empty_query = crate::path_browse::dir_query(&empty);
@@ -448,7 +451,7 @@ fn folder_ctrl_tab_and_ctrl_shift_tab_drill_in_and_go_to_parent() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.is_path_browsing());
     send(&mut rt, ctrl_shift_tab());
-    assert_eq!(rt.state.query.text, before);
+    assert_eq!(rt.state.search.query.text, before);
 }
 
 #[test]
@@ -476,7 +479,7 @@ fn eval_setting_changes_reconcile_live_cards() {
         s.finish_live_eval(generation, "sunrise".into(), Ok(parsed_sun()), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "06:47");
+    assert_eq!(rt.state.search.results[0].title, "06:47");
 
     // Disabling sun reconciles immediately, cancels in-flight generations, and drops the card.
     rt.update(|s, tx| {
@@ -489,7 +492,13 @@ fn eval_setting_changes_reconcile_live_cards() {
         assert!(s.eval.live.is_none());
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.results.iter().all(|row| row.title != "06:47"));
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .all(|row| row.title != "06:47")
+    );
 
     // Search rendering also gates a stale live card when its source is disabled.
     rt.update(|s, _| {
@@ -498,7 +507,13 @@ fn eval_setting_changes_reconcile_live_cards() {
         s.invalidate_snapshot();
         s.recompute(false);
     });
-    assert!(rt.state.results.iter().all(|row| row.title != "06:47"));
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .all(|row| row.title != "06:47")
+    );
 
     // Re-enabling schedules a fresh lookup; changing default_location forces another one.
     rt.update(|s, tx| {
@@ -509,7 +524,7 @@ fn eval_setting_changes_reconcile_live_cards() {
         s.finish_live_eval(generation, "sunrise".into(), Ok(parsed_sun()), tx);
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "06:47");
+    assert_eq!(rt.state.search.results[0].title, "06:47");
     let before_location_generation = rt.state.eval.live_generation;
     rt.update(|s, _| {
         s.eval.location_draft = rune::TextEdit::new("London");

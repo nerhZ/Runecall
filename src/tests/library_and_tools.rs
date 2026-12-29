@@ -120,7 +120,7 @@ fn clipboard_image_save_modal_validates_and_records_destination() {
         s.set_query_text("");
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].id, "clip-img");
+    assert_eq!(rt.state.search.results[0].id, "clip-img");
     rt.update(|s, tx| {
         assert!(s.open_panel(tx));
     });
@@ -221,7 +221,7 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
         rt.frame(1.0 / 60.0);
     };
 
-    assert_eq!(rt.state.results[0].id, "clip-a");
+    assert_eq!(rt.state.search.results[0].id, "clip-a");
     toggle(&mut rt);
     assert_eq!(rt.state.local.paste_stack, vec!["first clip"]);
     assert!(
@@ -235,7 +235,12 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
 
     // Same clip shows the remove label and removes it.
     rt.update(|s, _| {
-        s.selected = s.results.iter().position(|row| row.id == "clip-a").unwrap();
+        s.search.selected = s
+            .search
+            .results
+            .iter()
+            .position(|row| row.id == "clip-a")
+            .unwrap();
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(
@@ -255,13 +260,23 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
 
     // Re-add the first clip, then add the second clip.
     rt.update(|s, _| {
-        s.selected = s.results.iter().position(|row| row.id == "clip-a").unwrap();
+        s.search.selected = s
+            .search
+            .results
+            .iter()
+            .position(|row| row.id == "clip-a")
+            .unwrap();
     });
     rt.frame(1.0 / 60.0);
     toggle(&mut rt);
     assert_eq!(rt.state.local.paste_stack, vec!["first clip"]);
     rt.update(|s, _| {
-        s.selected = s.results.iter().position(|row| row.id == "clip-b").unwrap();
+        s.search.selected = s
+            .search
+            .results
+            .iter()
+            .position(|row| row.id == "clip-b")
+            .unwrap();
     });
     rt.frame(1.0 / 60.0);
     toggle(&mut rt);
@@ -271,9 +286,9 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
     );
 
     // Clipboard scope now leads with the stack row.
-    assert_eq!(rt.state.results[0].id, "paste-stack-next");
-    assert_eq!(rt.state.results[0].title, "Paste Stack · 2 left");
-    rt.update(|s, _| s.selected = 0);
+    assert_eq!(rt.state.search.results[0].id, "paste-stack-next");
+    assert_eq!(rt.state.search.results[0].title, "Paste Stack · 2 left");
+    rt.update(|s, _| s.search.selected = 0);
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied(), vec!["first clip".to_owned()]);
@@ -287,7 +302,7 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
         s.set_query_text("");
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Paste Stack · 1 left");
+    assert_eq!(rt.state.search.results[0].title, "Paste Stack · 1 left");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.pasted()[1].0, "second clip");
     assert!(rt.state.local.paste_stack.is_empty());
@@ -301,11 +316,12 @@ fn paste_stack_toggles_and_pastes_next_item_sequentially() {
     rt.frame(1.0 / 60.0);
     let builtin = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.id == "builtin:paste-stack-next")
         .expect("paste stack builtin row");
-    rt.update(|s, _| s.selected = builtin);
+    rt.update(|s, _| s.search.selected = builtin);
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
@@ -336,11 +352,12 @@ fn file_actions_duplicate_copy_contents_and_compress_zip() {
         rt.frame(1.0 / 60.0);
         let index = rt
             .state
+            .search
             .results
             .iter()
             .position(|row| row.title == title)
             .unwrap_or_else(|| panic!("row {title} not found"));
-        rt.update(|s, _| s.selected = index);
+        rt.update(|s, _| s.search.selected = index);
         rt.frame(1.0 / 60.0);
         rt.update(|s, tx| {
             assert!(s.open_panel(tx));

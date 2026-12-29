@@ -186,6 +186,7 @@ impl AppState {
             return;
         }
         let candidates: Vec<IconRequest> = self
+            .search
             .results
             .iter()
             .filter_map(|row| self.icon_request_for_row(row))
@@ -207,10 +208,10 @@ impl AppState {
     }
 
     pub(super) fn selected_clipboard_image_id(&self) -> Option<String> {
-        if self.subview.is_some() || self.scope != Scope::Clipboard {
+        if self.subview.is_some() || self.search.scope != Scope::Clipboard {
             return None;
         }
-        let row = self.results.get(self.selected)?;
+        let row = self.search.results.get(self.search.selected)?;
         let Action::PasteClipboard { id, .. } = &row.action else {
             return None;
         };
@@ -271,7 +272,7 @@ impl AppState {
         let mut preview_target: Option<(String, String)> = None;
         {
             let data = self.clipboard.store.read();
-            for row in &self.results {
+            for row in &self.search.results {
                 let Action::PasteClipboard { id, .. } = &row.action else {
                     continue;
                 };

@@ -665,7 +665,7 @@ impl AppState {
             .strip_prefix("view:")
             .and_then(crate::model::tool_hotkey_scope)
         {
-            if self.visible && self.scope == scope && self.subview.is_none() {
+            if self.visible && self.search.scope == scope && self.subview.is_none() {
                 self.hide(tx);
                 return;
             }

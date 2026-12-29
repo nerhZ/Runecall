@@ -37,7 +37,7 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
     // First query starts auto_loading.
     let before = host.plugin_requests().len();
     rt.update(|s, tx| {
-        s.query = rune::TextEdit::new("a");
+        s.search.query = rune::TextEdit::new("a");
         s.on_plugin_query_changed(tx);
     });
     let gen1 = rt.state.plugins.view.as_ref().unwrap().generation;
@@ -66,7 +66,7 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
 
     // Second keystroke while in-flight coalesces locally without bumping generation.
     rt.update(|s, tx| {
-        s.query = rune::TextEdit::new("ab");
+        s.search.query = rune::TextEdit::new("ab");
         s.on_plugin_query_changed(tx);
     });
     assert_eq!(rt.state.plugins.view.as_ref().unwrap().generation, gen1);
@@ -99,7 +99,7 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
             ..RenderFrame::default()
         },
     );
-    assert_eq!(rt.state.query.text, "ab");
+    assert_eq!(rt.state.search.query.text, "ab");
     assert_eq!(
         rt.state.plugins.view.as_ref().unwrap().top().unwrap().query,
         "ab"
@@ -117,7 +117,7 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
     // Type "abc" while gen2 is in-flight, then finish with has_more: false:
     // query must still be preserved, and no extra RPC should be dispatched.
     rt.update(|s, tx| {
-        s.query = rune::TextEdit::new("abc");
+        s.search.query = rune::TextEdit::new("abc");
         s.on_plugin_query_changed(tx);
     });
     send_demo_frame(
@@ -144,7 +144,7 @@ fn plugin_auto_loading_preserves_newer_query_and_redispatches_when_has_more() {
             ..RenderFrame::default()
         },
     );
-    assert_eq!(rt.state.query.text, "abc");
+    assert_eq!(rt.state.search.query.text, "abc");
     assert_eq!(
         rt.state.plugins.view.as_ref().unwrap().top().unwrap().query,
         "abc"

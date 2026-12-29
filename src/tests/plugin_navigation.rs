@@ -68,11 +68,11 @@ fn backspace_on_empty_plugin_query_at_root_exits_to_search() {
     );
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.plugins.view.as_ref().unwrap().stack.len(), 1);
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.query.text, "");
     send(&mut rt, key(Key::Backspace));
     assert_eq!(rt.state.subview, None);
     assert!(rt.state.plugins.view.is_none());
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.query.text, "");
     assert!(rt.find("query-slot").is_some());
 }
 

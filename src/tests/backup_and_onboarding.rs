@@ -4,9 +4,13 @@ use super::*;
 fn clock_reminders_create_list_cancel_and_fire_notifications() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "remind 17:00 standup");
-    assert_eq!(rt.state.results[0].kind, RowKind::Timer);
-    assert_eq!(rt.state.results[0].title, "Set reminder - standup");
-    assert!(rt.state.results[0].subtitle.starts_with("17:00 - One-shot"));
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Timer);
+    assert_eq!(rt.state.search.results[0].title, "Set reminder - standup");
+    assert!(
+        rt.state.search.results[0]
+            .subtitle
+            .starts_with("17:00 - One-shot")
+    );
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
     assert_eq!(rt.state.timers.data.reminders.len(), 1);
@@ -22,25 +26,29 @@ fn clock_reminders_create_list_cancel_and_fire_notifications() {
         s.set_query_text("remind");
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "standup at 17:00");
-    assert!(rt.state.results[0].subtitle.starts_with("One-shot - "));
+    assert_eq!(rt.state.search.results[0].title, "standup at 17:00");
+    assert!(
+        rt.state.search.results[0]
+            .subtitle
+            .starts_with("One-shot - ")
+    );
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.timers.data.reminders.is_empty());
 
     // Singular `reminder` shows the same command hint and creates reminders too.
     rt.update(|s, _| s.set_query_text("reminder"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].id, "reminder:help");
-    assert_eq!(rt.state.results[0].title, "Set a reminder");
+    assert_eq!(rt.state.search.results[0].id, "reminder:help");
+    assert_eq!(rt.state.search.results[0].title, "Set a reminder");
     rt.update(|s, _| s.set_query_text("reminder 17:00 standup"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Set reminder - standup");
+    assert_eq!(rt.state.search.results[0].title, "Set reminder - standup");
 
     // Repeating reminder row shows its schedule and persists when added.
     rt.update(|s, _| s.set_query_text("remind daily 09:00 meds"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Set reminder - meds");
-    assert!(rt.state.results[0].subtitle.contains("Daily"));
+    assert_eq!(rt.state.search.results[0].title, "Set reminder - meds");
+    assert!(rt.state.search.results[0].subtitle.contains("Daily"));
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.timers.data.reminders.len(), 1);
     assert_eq!(
@@ -363,7 +371,7 @@ fn reminders_refresh_preview_and_reschedule_stale_implicit_specs() {
         s.set_query_text("remind 17:00 standup");
     });
     rt.frame(1.0 / 60.0);
-    let due_before = match &rt.state.results[0].action {
+    let due_before = match &rt.state.search.results[0].action {
         crate::model::Action::Timer(crate::timers::TimerAction::AddReminder { spec }) => {
             spec.due_unix
         }
@@ -374,7 +382,7 @@ fn reminders_refresh_preview_and_reschedule_stale_implicit_specs() {
         s.advance_timers(0, tx);
     });
     rt.frame(1.0 / 60.0);
-    let due_after = match &rt.state.results[0].action {
+    let due_after = match &rt.state.search.results[0].action {
         crate::model::Action::Timer(crate::timers::TimerAction::AddReminder { spec }) => {
             spec.due_unix
         }
@@ -412,7 +420,7 @@ fn backup_import_refreshes_changed_live_eval_cards() {
         s.paths.settings = Some(settings_path.clone());
         s.paths.commands = Some(commands_path.clone());
         s.settings.evaluation.default_location = "OldPlace".into();
-        s.query = rune::TextEdit::new("weather");
+        s.search.query = rune::TextEdit::new("weather");
         s.eval.live_intent = Some(crate::eval::live::LiveIntent::Weather {
             city: String::new(),
         });

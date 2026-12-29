@@ -417,8 +417,7 @@ pub struct AppState {
     pub focused_once: bool,
     pub startup_warning: Option<String>,
 
-    // Query + results.
-    pub query: TextEdit,
+    pub search: SearchState,
     pub alias_draft: TextEdit,
     pub alias_opener_key: Option<String>,
     pub view_keyword_draft: TextEdit,
@@ -434,17 +433,6 @@ pub struct AppState {
     pub backup_draft: TextEdit,
     pub backup_error: Option<String>,
     pub files: FilesState,
-    pub scope: Scope,
-    pub emoji_tab: crate::emoji::EmojiTab,
-    pub emoji_category: crate::emoji::EmojiCategory,
-    pub emoticon_category: crate::kaomoji::EmoticonCategory,
-    pub emoji_menu: Option<crate::emoji::EmojiDropdown>,
-    pub emoji_menu_index: usize,
-    pub clip_filter: ClipFilter,
-    pub selected: usize,
-    pub results: Vec<ResultRow>,
-    pub entries: Vec<ListEntry>,
-    pub show_sections: bool,
     pub eval: EvalState,
     pub modal: Modal,
     pub notice: Option<Notice>,
@@ -524,32 +512,6 @@ pub struct AppState {
     pub startup_enabled: bool,
     pub usage_writable: bool,
 
-    // Search worker / snapshot cache.
-    #[cfg(test)]
-    pub(crate) search_service: Option<SearchService>,
-    #[cfg(not(test))]
-    search_service: Option<SearchService>,
-    pub(crate) search_generation: u64,
-    pub search_pending: bool,
-    /// Debounced "Searching files..." indicator state.
-    pub search_status_visible: bool,
-    pub(crate) search_pending_since: Option<Instant>,
-    pub(crate) search_status_shown_at: Option<Instant>,
-    pub(crate) search_status_hide_at: Option<Instant>,
-    search_snapshot: Option<Arc<SearchSnapshot>>,
-    snapshot_dirty: bool,
-    #[cfg(test)]
-    pub snapshot_builds: u64,
-    #[cfg(test)]
-    pub(crate) pending_reset: bool,
-    #[cfg(not(test))]
-    pending_reset: bool,
-    #[cfg(test)]
-    pub(crate) pending_selection: Option<String>,
-    #[cfg(not(test))]
-    pending_selection: Option<String>,
-    /// True after scope/filter tab switches so newly mounted rows settle crisply instead of flowing in.
-    pub tab_switch_anim: bool,
     pub updates: UpdatesState,
     pub onboarding: OnboardingState,
 

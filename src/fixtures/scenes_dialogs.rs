@@ -47,7 +47,7 @@ pub fn scene_paused(state: &mut AppState) {
     state.clipboard.store.clear();
     state.clipboard.paused = true;
     state.paused_signal.store(true, Ordering::SeqCst);
-    state.scope = Scope::Clipboard;
+    state.search.scope = Scope::Clipboard;
     state.set_query_text("");
     state.notice = Some(crate::model::Notice::success("Clipboard history paused"));
 }
@@ -77,16 +77,16 @@ pub fn scene_issues(state: &mut AppState) {
 
 pub fn scene_confirm(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Clipboard;
+    state.search.scope = Scope::Clipboard;
     state.set_query_text("");
     state.modal = Modal::ClearClipboard;
 }
 
 pub fn scene_kill_confirm(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Windows;
+    state.search.scope = Scope::Windows;
     state.set_query_text("");
-    state.selected = 2;
+    state.search.selected = 2;
     state.refresh_overlays();
     state.modal = Modal::KillProcess {
         pid: 4424,
@@ -130,6 +130,6 @@ pub fn scene_alias(state: &mut AppState) {
 
 pub fn scene_applications(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Applications;
+    state.search.scope = Scope::Applications;
     state.set_query_text("");
 }

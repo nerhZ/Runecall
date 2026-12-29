@@ -43,10 +43,10 @@ impl AppState {
     }
 
     pub(super) fn active_compact_city_key(&self) -> Option<String> {
-        if self.scope != Scope::All {
+        if self.search.scope != Scope::All {
             return None;
         }
-        match crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation) {
+        match crate::eval::live::detect_intent(&self.search.query.text, &self.settings.evaluation) {
             Some(crate::eval::live::LiveIntent::Weather { city }) if !city.is_empty() => {
                 Some(weather::city_inflight_key(&city))
             }
@@ -181,7 +181,7 @@ impl AppState {
     }
 
     pub(super) fn schedule_weather_live_eval(&mut self, city: &str, force: bool) {
-        let q = self.query.text.clone();
+        let q = self.search.query.text.clone();
         let intent = crate::eval::live::LiveIntent::Weather {
             city: city.to_owned(),
         };
@@ -224,10 +224,10 @@ impl AppState {
 
     /// Recompute the compact live weather card from the in-memory snapshot cache.
     pub(super) fn refresh_live_eval_from_weather(&mut self) {
-        if self.scope != Scope::All || !self.settings.evaluation.enable_weather {
+        if self.search.scope != Scope::All || !self.settings.evaluation.enable_weather {
             return;
         }
-        let q = self.query.text.clone();
+        let q = self.search.query.text.clone();
         let intent = if q.trim().is_empty() {
             Some(crate::eval::live::LiveIntent::Weather {
                 city: String::new(),
@@ -350,9 +350,9 @@ impl AppState {
             self.weather.error = Some(err.clone());
         }
         let current_weather_intent =
-            crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation).or_else(
-                || {
-                    (self.query.text.trim().is_empty()
+            crate::eval::live::detect_intent(&self.search.query.text, &self.settings.evaluation)
+                .or_else(|| {
+                    (self.search.query.text.trim().is_empty()
                         && matches!(
                             self.eval.live_intent,
                             Some(crate::eval::live::LiveIntent::Weather { .. })
@@ -360,8 +360,7 @@ impl AppState {
                     .then_some(crate::eval::live::LiveIntent::Weather {
                         city: String::new(),
                     })
-                },
-            );
+                });
         let current_weather_query = matches!(
             current_weather_intent,
             Some(crate::eval::live::LiveIntent::Weather { .. })
@@ -580,7 +579,7 @@ impl AppState {
         {
             return;
         }
-        let query = self.query.text.clone();
+        let query = self.search.query.text.clone();
         let city = match crate::eval::live::detect_intent(&query, &self.settings.evaluation) {
             Some(crate::eval::live::LiveIntent::Weather { city }) => Some(city),
             _ if query.trim().is_empty() && self.selected_weather_card() => Some(String::new()),
@@ -626,11 +625,11 @@ impl AppState {
         }
         self.subview = None;
         self.weather.stationary = false;
-        self.query = TextEdit::new(self.weather.return_query.clone());
-        self.query.focused = true;
-        let len = self.query.text.len();
-        self.query.anchor = len;
-        self.query.focus = len;
+        self.search.query = TextEdit::new(self.weather.return_query.clone());
+        self.search.query.focused = true;
+        let len = self.search.query.text.len();
+        self.search.query.anchor = len;
+        self.search.query.focus = len;
         self.weather.return_query.clear();
         self.weather.city_query = TextEdit::new("");
         self.weather.search_results.clear();
@@ -666,7 +665,7 @@ impl AppState {
         if !self.selected_weather_card() {
             return false;
         }
-        let trimmed = self.query.text.trim();
+        let trimmed = self.search.query.text.trim();
         if trimmed.is_empty() {
             return true;
         }
@@ -677,7 +676,7 @@ impl AppState {
             return false;
         }
         matches!(
-            crate::eval::live::detect_intent(&self.query.text, &self.settings.evaluation),
+            crate::eval::live::detect_intent(&self.search.query.text, &self.settings.evaluation),
             Some(crate::eval::live::LiveIntent::Weather { city }) if city.is_empty()
         )
     }

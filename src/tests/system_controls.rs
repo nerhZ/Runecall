@@ -6,8 +6,8 @@ use super::*;
 fn brightness_queries_set_adjust_refresh_and_use_panel_controls() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "brightness");
-    assert_eq!(rt.state.results[0].kind, RowKind::Brightness);
-    assert_eq!(rt.state.results[0].title, "Brightness 60%");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Brightness);
+    assert_eq!(rt.state.search.results[0].title, "Brightness 60%");
     assert_eq!(host.brightness_reads(), 1);
     assert!(rt.state.panel_actions.contains(&PanelAction::BrightnessUp));
     assert!(
@@ -30,7 +30,7 @@ fn brightness_queries_set_adjust_refresh_and_use_panel_controls() {
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.panel_open);
     assert_eq!(host.brightness_sets(), vec![70]);
-    assert_eq!(rt.state.results[0].title, "Brightness 70%");
+    assert_eq!(rt.state.search.results[0].title, "Brightness 70%");
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Brightness set to 70%")
@@ -39,51 +39,51 @@ fn brightness_queries_set_adjust_refresh_and_use_panel_controls() {
     // Explicit set query applies on Enter and updates the row in place.
     rt.update(|s, _| s.set_query_text("brightness 42"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Set brightness to 42%");
-    assert_eq!(rt.state.results[0].subtitle, "Current 70%");
-    assert_eq!(rt.state.results[0].enter_hint(), "Set");
+    assert_eq!(rt.state.search.results[0].title, "Set brightness to 42%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Current 70%");
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Set");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.brightness_sets(), vec![70, 42]);
-    assert_eq!(rt.state.results[0].subtitle, "Already at 42%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Already at 42%");
     // Initial query read + re-read before the relative Action Panel adjustment.
     assert_eq!(host.brightness_reads(), 2);
 
     // Relative query previews the target and applies the step.
     rt.update(|s, _| s.set_query_text("brightness down 10%"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Brightness down 10%");
-    assert_eq!(rt.state.results[0].subtitle, "Current 42% -> 32%");
-    assert_eq!(rt.state.results[0].enter_hint(), "Apply");
+    assert_eq!(rt.state.search.results[0].title, "Brightness down 10%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Current 42% -> 32%");
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Apply");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.brightness_sets(), vec![70, 42, 32]);
-    assert_eq!(rt.state.results[0].subtitle, "Current 32% -> 22%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Current 32% -> 22%");
 
     // Enter on the status row refreshes the cached level from the host.
     rt.update(|s, _| s.set_query_text("brightness"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Brightness 32%");
+    assert_eq!(rt.state.search.results[0].title, "Brightness 32%");
     send(&mut rt, key(Key::Enter));
     // Initial, panel adjust, relative adjust, and explicit status refresh.
     assert_eq!(host.brightness_reads(), 4);
-    assert_eq!(rt.state.results[0].title, "Brightness 32%");
+    assert_eq!(rt.state.search.results[0].title, "Brightness 32%");
 
     // Max panel action sets 100% and clamps relative previews.
     rt.update(|s, _| s.set_query_text("brightness up"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].subtitle, "Current 32% -> 42%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Current 32% -> 42%");
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "100");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::BrightnessMax]);
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.brightness_sets().last().copied(), Some(100));
-    assert_eq!(rt.state.results[0].subtitle, "Current 100% -> 100%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Current 100% -> 100%");
 
     // Invalid queries show a helpful hint row.
     rt.update(|s, _| s.set_query_text("brightness high"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].kind, RowKind::Brightness);
-    assert_eq!(rt.state.results[0].title, "Brightness");
-    assert_eq!(rt.state.results[0].enter_hint(), "Fill");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Brightness);
+    assert_eq!(rt.state.search.results[0].title, "Brightness");
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Fill");
 }
 
 #[test]
@@ -97,16 +97,18 @@ fn brightness_partial_query_ranks_above_clipboard_and_completes() {
     paste(&mut rt, "bright");
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| r.title == "Brightness")
         .expect("typing bright should surface the Brightness command");
     assert_eq!(
-        rt.state.results[index].action,
+        rt.state.search.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::Brightness)
     );
     let clip_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| r.kind == RowKind::Clipboard)
@@ -120,8 +122,8 @@ fn brightness_partial_query_ranks_above_clipboard_and_completes() {
         send(&mut rt, key(Key::Down));
     }
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "brightness");
-    assert_eq!(rt.state.results[0].title, "Brightness 60%");
+    assert_eq!(rt.state.search.query.text, "brightness");
+    assert_eq!(rt.state.search.results[0].title, "Brightness 60%");
 }
 
 #[test]
@@ -141,14 +143,14 @@ fn brightness_unsupported_display_shows_message_and_opens_display_settings() {
     rt.frame(0.0);
     rt.update(|s, _| s.set_query_text("brightness 50"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].kind, RowKind::Brightness);
-    assert_eq!(rt.state.results[0].title, "Brightness unavailable");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Brightness);
+    assert_eq!(rt.state.search.results[0].title, "Brightness unavailable");
     assert!(
-        rt.state.results[0]
+        rt.state.search.results[0]
             .subtitle
             .contains("Not supported on this display")
     );
-    assert_eq!(rt.state.results[0].enter_hint(), "Open");
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Open");
     assert!(
         !rt.state.panel_actions.contains(&PanelAction::BrightnessUp),
         "brightness controls should not be offered on unsupported displays"
@@ -171,10 +173,10 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     use crate::audio::{AudioAction, AudioFlow};
     let (mut rt, host) = runtime();
     paste(&mut rt, "volume");
-    assert_eq!(rt.state.results[0].kind, RowKind::Audio);
-    assert_eq!(rt.state.results[0].title, "Volume 60%");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Audio);
+    assert_eq!(rt.state.search.results[0].title, "Volume 60%");
     assert!(
-        rt.state.results[0]
+        rt.state.search.results[0]
             .subtitle
             .contains("Speakers (Realtek Audio)")
     );
@@ -202,7 +204,7 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.panel_open);
     assert_eq!(host.audio_volume_sets(), vec![70]);
-    assert_eq!(rt.state.results[0].title, "Volume 70%");
+    assert_eq!(rt.state.search.results[0].title, "Volume 70%");
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Volume set to 70%")
@@ -211,35 +213,35 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     // Explicit set query applies on Enter and updates the row in place.
     rt.update(|s, _| s.set_query_text("volume 35"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Set volume to 35%");
-    assert_eq!(rt.state.results[0].subtitle, "Current 70%");
-    assert_eq!(rt.state.results[0].enter_hint(), "Set");
+    assert_eq!(rt.state.search.results[0].title, "Set volume to 35%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Current 70%");
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Set");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.audio_volume_sets(), vec![70, 35]);
-    assert_eq!(rt.state.results[0].subtitle, "Already at 35%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Already at 35%");
     // Initial query read + re-read before the relative Action Panel adjustment.
     assert_eq!(host.audio_reads(), 2);
 
     // Relative query previews the target and applies the step.
     rt.update(|s, _| s.set_query_text("volume down 10%"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Volume down 10%");
-    assert_eq!(rt.state.results[0].subtitle, "Current 35% -> 25%");
-    assert_eq!(rt.state.results[0].enter_hint(), "Apply");
+    assert_eq!(rt.state.search.results[0].title, "Volume down 10%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Current 35% -> 25%");
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Apply");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.audio_volume_sets(), vec![70, 35, 25]);
-    assert_eq!(rt.state.results[0].subtitle, "Current 25% -> 15%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Current 25% -> 15%");
 
     // Mute from the Action Panel; the label flips to Unmute.
     rt.update(|s, _| s.set_query_text("volume"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Volume 25%");
+    assert_eq!(rt.state.search.results[0].title, "Volume 25%");
     send(&mut rt, key(Key::Right));
     paste(&mut rt, "mute");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::VolumeMute]);
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.audio_mute_sets(), vec![true]);
-    assert_eq!(rt.state.results[0].title, "Volume 25% - Muted");
+    assert_eq!(rt.state.search.results[0].title, "Volume 25% - Muted");
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Volume muted")
@@ -249,12 +251,15 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     // Explicit unmute query applies and updates its target preview.
     rt.update(|s, _| s.set_query_text("volume unmute"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Unmute volume");
-    assert_eq!(rt.state.results[0].subtitle, "Currently muted at 25%");
-    assert_eq!(rt.state.results[0].enter_hint(), "Unmute");
+    assert_eq!(rt.state.search.results[0].title, "Unmute volume");
+    assert_eq!(
+        rt.state.search.results[0].subtitle,
+        "Currently muted at 25%"
+    );
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Unmute");
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.audio_mute_sets(), vec![true, false]);
-    assert_eq!(rt.state.results[0].subtitle, "Already on at 25%");
+    assert_eq!(rt.state.search.results[0].subtitle, "Already on at 25%");
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Volume unmuted")
@@ -263,14 +268,17 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     // Output devices list marks the default and switches on Enter.
     rt.update(|s, _| s.set_query_text("output devices"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results.len(), 2);
-    assert_eq!(rt.state.results[0].title, "Speakers (Realtek Audio)");
-    assert_eq!(rt.state.results[0].subtitle, "Current default output");
-    assert_eq!(rt.state.results[1].title, "Headphones");
-    assert_eq!(rt.state.results[1].subtitle, "Output device");
-    assert_eq!(rt.state.results[1].enter_hint(), "Set as Default");
+    assert_eq!(rt.state.search.results.len(), 2);
+    assert_eq!(rt.state.search.results[0].title, "Speakers (Realtek Audio)");
+    assert_eq!(
+        rt.state.search.results[0].subtitle,
+        "Current default output"
+    );
+    assert_eq!(rt.state.search.results[1].title, "Headphones");
+    assert_eq!(rt.state.search.results[1].subtitle, "Output device");
+    assert_eq!(rt.state.search.results[1].enter_hint(), "Set as Default");
     assert!(matches!(
-        rt.state.results[1].action,
+        rt.state.search.results[1].action,
         crate::model::Action::Audio(AudioAction::SwitchDevice {
             flow: AudioFlow::Output,
             ..
@@ -278,6 +286,7 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     ));
     let headphones = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Headphones")
@@ -318,14 +327,15 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     // Input devices switch the default capture endpoint too.
     rt.update(|s, _| s.set_query_text("input devices"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results.len(), 2);
+    assert_eq!(rt.state.search.results.len(), 2);
     assert_eq!(
-        rt.state.results[0].title,
+        rt.state.search.results[0].title,
         "Microphone Array (Realtek Audio)"
     );
-    assert_eq!(rt.state.results[0].subtitle, "Current default input");
+    assert_eq!(rt.state.search.results[0].subtitle, "Current default input");
     let line_in = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Line In")
@@ -353,9 +363,9 @@ fn audio_queries_switch_devices_control_volume_and_mute() {
     paste(&mut rt, "output");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::AudioOutputs]);
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "output devices");
-    assert_eq!(rt.state.results.len(), 2);
-    assert_eq!(rt.state.results[0].title, "Speakers (Realtek Audio)");
+    assert_eq!(rt.state.search.query.text, "output devices");
+    assert_eq!(rt.state.search.results.len(), 2);
+    assert_eq!(rt.state.search.results[0].title, "Speakers (Realtek Audio)");
 }
 
 #[test]
@@ -369,16 +379,18 @@ fn audio_partial_queries_discover_commands_above_clipboard() {
     paste(&mut rt, "volu");
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Volume")
         .expect("typing volu should surface the Volume command");
     assert_eq!(
-        rt.state.results[index].action,
+        rt.state.search.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::Volume)
     );
     let clip_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.kind == RowKind::Clipboard)
@@ -391,47 +403,49 @@ fn audio_partial_queries_discover_commands_above_clipboard() {
         send(&mut rt, key(Key::Down));
     }
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "volume");
-    assert_eq!(rt.state.results[0].title, "Volume 60%");
+    assert_eq!(rt.state.search.query.text, "volume");
+    assert_eq!(rt.state.search.results[0].title, "Volume 60%");
 
     rt.update(|s, _| s.set_query_text("outp"));
     rt.frame(1.0 / 60.0);
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Output Devices")
         .expect("typing outp should surface Output Devices");
     assert_eq!(
-        rt.state.results[index].action,
+        rt.state.search.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::AudioOutputs)
     );
     for _ in 0..index {
         send(&mut rt, key(Key::Down));
     }
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "output devices");
-    assert_eq!(rt.state.results[0].title, "Speakers (Realtek Audio)");
+    assert_eq!(rt.state.search.query.text, "output devices");
+    assert_eq!(rt.state.search.results[0].title, "Speakers (Realtek Audio)");
 
     rt.update(|s, _| s.set_query_text("inpu"));
     rt.frame(1.0 / 60.0);
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Input Devices")
         .expect("typing inpu should surface Input Devices");
     assert_eq!(
-        rt.state.results[index].action,
+        rt.state.search.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::AudioInputs)
     );
     for _ in 0..index {
         send(&mut rt, key(Key::Down));
     }
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "input devices");
+    assert_eq!(rt.state.search.query.text, "input devices");
     assert_eq!(
-        rt.state.results[0].title,
+        rt.state.search.results[0].title,
         "Microphone Array (Realtek Audio)"
     );
 }
@@ -453,24 +467,27 @@ fn audio_unavailable_shows_message_and_opens_sound_settings() {
     rt.frame(0.0);
     rt.update(|s, _| s.set_query_text("volume"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].kind, RowKind::Audio);
-    assert_eq!(rt.state.results[0].title, "Volume unavailable");
-    assert_eq!(rt.state.results[0].enter_hint(), "Open");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Audio);
+    assert_eq!(rt.state.search.results[0].title, "Volume unavailable");
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Open");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
     assert!(host.audio_volume_sets().is_empty());
     assert!(host.audio_mute_sets().is_empty());
 
     rt.update(|s, _| s.set_query_text("output devices"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].kind, RowKind::Audio);
-    assert_eq!(rt.state.results[0].title, "Audio devices unavailable");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Audio);
+    assert_eq!(
+        rt.state.search.results[0].title,
+        "Audio devices unavailable"
+    );
     assert!(
-        rt.state.results[0]
+        rt.state.search.results[0]
             .subtitle
             .contains("Could not access Windows audio devices")
     );
     assert!(
-        rt.state.results[0]
+        rt.state.search.results[0]
             .subtitle
             .contains("Enter opens Sound Settings")
     );
@@ -491,17 +508,17 @@ fn media_now_playing_and_transport_controls_update_live() {
     use crate::media::{MediaAction, MediaInfo, MediaPlayback, MediaState};
     let (mut rt, host) = runtime();
     paste(&mut rt, "now playing");
-    assert_eq!(rt.state.results[0].kind, RowKind::Media);
-    assert_eq!(rt.state.results[0].title, "Midnight City");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Media);
+    assert_eq!(rt.state.search.results[0].title, "Midnight City");
     assert_eq!(
-        rt.state.results[0].subtitle,
+        rt.state.search.results[0].subtitle,
         "Playing - M83 - Hurry Up, We're Dreaming - Spotify"
     );
     assert!(matches!(
-        rt.state.results[0].action,
+        rt.state.search.results[0].action,
         crate::model::Action::Media(MediaAction::TogglePlayPause)
     ));
-    assert_eq!(rt.state.results[0].enter_hint(), "Play/Pause");
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Play/Pause");
     assert_eq!(host.media_reads(), 1);
     for action in [
         PanelAction::MediaNext,
@@ -524,7 +541,11 @@ fn media_now_playing_and_transport_controls_update_live() {
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.panel_open);
     assert_eq!(host.media_commands(), vec![MediaAction::TogglePlayPause]);
-    assert!(rt.state.results[0].subtitle.starts_with("Paused - M83"));
+    assert!(
+        rt.state.search.results[0]
+            .subtitle
+            .starts_with("Paused - M83")
+    );
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Paused")
@@ -548,15 +569,18 @@ fn media_now_playing_and_transport_controls_update_live() {
     // Exact transport queries update state in place.
     rt.update(|s, _| s.set_query_text("media play"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Play");
-    assert_eq!(rt.state.results[0].subtitle, "Midnight City - M83 (Paused)");
-    assert_eq!(rt.state.results[0].enter_hint(), "Play");
+    assert_eq!(rt.state.search.results[0].title, "Play");
+    assert_eq!(
+        rt.state.search.results[0].subtitle,
+        "Midnight City - M83 (Paused)"
+    );
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Play");
     send(&mut rt, key(Key::Enter));
     assert_eq!(
         host.media_commands().last().copied(),
         Some(MediaAction::Play)
     );
-    assert!(rt.state.results[0].subtitle.ends_with("(Playing)"));
+    assert!(rt.state.search.results[0].subtitle.ends_with("(Playing)"));
     assert_eq!(
         rt.state.notice.as_ref().map(|notice| notice.text.as_str()),
         Some("Playing")
@@ -564,7 +588,7 @@ fn media_now_playing_and_transport_controls_update_live() {
 
     rt.update(|s, _| s.set_query_text("media pause"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Pause");
+    assert_eq!(rt.state.search.results[0].title, "Pause");
     send(&mut rt, key(Key::Enter));
     assert_eq!(
         host.media_commands().last().copied(),
@@ -599,9 +623,9 @@ fn media_now_playing_and_transport_controls_update_live() {
     });
     rt.update(|s, tx| s.finish_media_snapshot(next.clone(), tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Outro");
+    assert_eq!(rt.state.search.results[0].title, "Outro");
     assert_eq!(
-        rt.state.results[0].subtitle,
+        rt.state.search.results[0].subtitle,
         "Playing - M83 - Hurry Up, We're Dreaming - Spotify"
     );
     rt.update(|s, tx| s.finish_media_command(MediaAction::Next, Ok(()), next.clone(), tx));
@@ -653,16 +677,18 @@ fn media_partial_queries_discover_commands_above_clipboard() {
     paste(&mut rt, "now p");
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Now Playing")
         .expect("typing now p should surface Now Playing");
     assert_eq!(
-        rt.state.results[index].action,
+        rt.state.search.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::NowPlaying)
     );
     let clip_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.kind == RowKind::Clipboard)
@@ -675,19 +701,20 @@ fn media_partial_queries_discover_commands_above_clipboard() {
         send(&mut rt, key(Key::Down));
     }
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "now playing");
-    assert_eq!(rt.state.results[0].title, "Midnight City");
+    assert_eq!(rt.state.search.query.text, "now playing");
+    assert_eq!(rt.state.search.results[0].title, "Midnight City");
 
     rt.update(|s, _| s.set_query_text("nex"));
     rt.frame(1.0 / 60.0);
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Next Track")
         .expect("typing nex should surface Next Track");
     assert_eq!(
-        rt.state.results[index].action,
+        rt.state.search.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::MediaNext)
     );
     for _ in 0..index {
@@ -703,6 +730,7 @@ fn media_partial_queries_discover_commands_above_clipboard() {
     rt.frame(1.0 / 60.0);
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Previous Track")
@@ -720,12 +748,13 @@ fn media_partial_queries_discover_commands_above_clipboard() {
     rt.frame(1.0 / 60.0);
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Play/Pause")
         .expect("typing play/p should surface Play/Pause");
     assert_eq!(
-        rt.state.results[index].action,
+        rt.state.search.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::MediaPlayPause)
     );
     for _ in 0..index {
@@ -749,10 +778,14 @@ fn media_no_session_and_unavailable_states() {
     host.set_media_info(None);
     rt.update(|s, _| s.set_query_text("now playing"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].kind, RowKind::Media);
-    assert_eq!(rt.state.results[0].title, "Nothing playing");
-    assert!(rt.state.results[0].subtitle.contains("Start playback"));
-    assert_eq!(rt.state.results[0].enter_hint(), "Refresh");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Media);
+    assert_eq!(rt.state.search.results[0].title, "Nothing playing");
+    assert!(
+        rt.state.search.results[0]
+            .subtitle
+            .contains("Start playback")
+    );
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Refresh");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
@@ -763,15 +796,22 @@ fn media_no_session_and_unavailable_states() {
     host.set_media_error(Some("Media controls are unavailable: access denied"));
     rt.update(|s, _| s.set_query_text("now playing"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].kind, RowKind::Media);
-    assert_eq!(rt.state.results[0].title, "Media controls unavailable");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Media);
+    assert_eq!(
+        rt.state.search.results[0].title,
+        "Media controls unavailable"
+    );
     assert!(
-        rt.state.results[0]
+        rt.state.search.results[0]
             .subtitle
             .contains("Media controls are unavailable: access denied")
     );
-    assert!(rt.state.results[0].subtitle.contains("Enter retries"));
-    assert_eq!(rt.state.results[0].enter_hint(), "Refresh");
+    assert!(
+        rt.state.search.results[0]
+            .subtitle
+            .contains("Enter retries")
+    );
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Refresh");
     assert_eq!(rt.state.panel_actions, vec![PanelAction::Primary]);
     let reads_before = host.media_reads();
     send(&mut rt, key(Key::Enter));
@@ -792,13 +832,13 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
     use crate::screen_ocr::ScreenOcrOutcome;
     let (mut rt, host) = runtime();
     paste(&mut rt, "ocr");
-    assert_eq!(rt.state.results[0].title, "Text from Screen");
+    assert_eq!(rt.state.search.results[0].title, "Text from Screen");
     assert_eq!(
-        rt.state.results[0].action,
+        rt.state.search.results[0].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr)
     );
-    assert_eq!(rt.state.results[0].alias.as_deref(), Some("TXT"));
-    assert_eq!(rt.state.results[0].enter_hint(), "Select");
+    assert_eq!(rt.state.search.results[0].alias.as_deref(), Some("TXT"));
+    assert_eq!(rt.state.search.results[0].enter_hint(), "Select");
 
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
@@ -843,7 +883,7 @@ fn screen_ocr_queries_capture_and_show_copyable_text() {
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.query.text, "ocr");
+    assert_eq!(rt.state.search.query.text, "ocr");
 
     // Enter copies, closes Runecall, and shows the HUD confirmation.
     send(&mut rt, key(Key::Enter));
@@ -893,11 +933,11 @@ fn screen_ocr_keywords_and_partial_discovery() {
         rt.update(|s, _| s.set_query_text(query));
         rt.frame(1.0 / 60.0);
         assert_eq!(
-            rt.state.results[0].action,
+            rt.state.search.results[0].action,
             crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr),
             "query {query:?} should map to Text from Screen"
         );
-        assert_eq!(rt.state.results[0].title, "Text from Screen");
+        assert_eq!(rt.state.search.results[0].title, "Text from Screen");
     }
 
     // Natural-language partial queries also surface the command without exact pre-emption.
@@ -906,6 +946,7 @@ fn screen_ocr_keywords_and_partial_discovery() {
         rt.frame(1.0 / 60.0);
         assert!(
             rt.state
+                .search
                 .results
                 .iter()
                 .any(|row| row.title == "Text from Screen"
@@ -920,7 +961,7 @@ fn screen_ocr_keywords_and_partial_discovery() {
         rt.update(|s, _| s.set_query_text(broad));
         rt.frame(1.0 / 60.0);
         assert!(
-            !rt.state.results.iter().any(|row| {
+            !rt.state.search.results.iter().any(|row| {
                 row.title == "Text from Screen" && row.section == crate::model::Section::Top
             }),
             "broad query {broad:?} should not be an exact Text from Screen trigger"
@@ -943,16 +984,18 @@ fn screen_ocr_keywords_and_partial_discovery() {
     rt.frame(1.0 / 60.0);
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Text from Screen")
         .expect("partial query should surface Text from Screen");
     assert_eq!(
-        rt.state.results[index].action,
+        rt.state.search.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::ScreenOcr)
     );
     let clip_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.kind == RowKind::Clipboard)
@@ -1054,12 +1097,14 @@ fn screen_ocr_cancel_reopens_the_query_without_a_result_view() {
     rt.frame(1.0 / 60.0);
     assert!(
         rt.state
+            .search
             .entries
             .iter()
             .any(|entry| matches!(entry, ListEntry::Header { .. }))
     );
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Text from Screen")
@@ -1079,10 +1124,11 @@ fn screen_ocr_cancel_reopens_the_query_without_a_result_view() {
     assert!(rt.state.visible);
     assert_eq!(rt.state.subview, None);
     assert_eq!(rt.state.screen_ocr, None);
-    assert_eq!(rt.state.query.text, "screen o");
+    assert_eq!(rt.state.search.query.text, "screen o");
     assert_eq!(rt.presented_focus_key(), Some("query"));
     assert!(
         rt.state
+            .search
             .entries
             .iter()
             .any(|entry| matches!(entry, ListEntry::Header { .. }))
@@ -1105,9 +1151,10 @@ fn screen_ocr_cancel_reopens_the_query_without_a_result_view() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, "screen o");
+    assert_eq!(rt.state.search.query.text, "screen o");
     assert!(
         rt.state
+            .search
             .entries
             .iter()
             .any(|entry| matches!(entry, ListEntry::Header { .. })),
@@ -1134,24 +1181,24 @@ fn colour_picker_queries_pick_hex_and_open_colour_card() {
         rt.update(|s, _| s.set_query_text(query));
         rt.frame(1.0 / 60.0);
         assert_eq!(
-            rt.state.results.len(),
+            rt.state.search.results.len(),
             1,
             "query {query:?} should show one colour picker row"
         );
         assert_eq!(
-            rt.state.results[0].title, "Pick Colour",
+            rt.state.search.results[0].title, "Pick Colour",
             "query {query:?} should map to Pick Colour"
         );
         assert!(
-            rt.state.results[0].subtitle.contains("colour card"),
+            rt.state.search.results[0].subtitle.contains("colour card"),
             "query {query:?} should use British spelling in the subtitle"
         );
         assert_eq!(
-            rt.state.results[0].action,
+            rt.state.search.results[0].action,
             crate::model::Action::Builtin(crate::model::BuiltinAction::ColorPicker)
         );
-        assert_eq!(rt.state.results[0].alias.as_deref(), Some("PICK"));
-        assert_eq!(rt.state.results[0].enter_hint(), "Pick");
+        assert_eq!(rt.state.search.results[0].alias.as_deref(), Some("PICK"));
+        assert_eq!(rt.state.search.results[0].enter_hint(), "Pick");
     }
 
     rt.update(|s, _| s.set_query_text("pick a color"));
@@ -1165,9 +1212,9 @@ fn colour_picker_queries_pick_hex_and_open_colour_card() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.query.text, "#3a86ff");
-    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
-    let eval = rt.state.results[0]
+    assert_eq!(rt.state.search.query.text, "#3a86ff");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Calculator);
+    let eval = rt.state.search.results[0]
         .eval
         .as_ref()
         .expect("picked colour should open the colour evaluation card");
@@ -1200,16 +1247,18 @@ fn colour_picker_queries_pick_hex_and_open_colour_card() {
     rt.frame(1.0 / 60.0);
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Pick Colour")
         .expect("typing eyed should surface Pick Colour");
     assert_eq!(
-        rt.state.results[index].action,
+        rt.state.search.results[index].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::ColorPicker)
     );
     let clip_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.kind == RowKind::Clipboard)
@@ -1276,7 +1325,7 @@ fn failed_live_card_reopen_reschedules_live_eval() {
         s.recompute(false);
     });
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.results[0].eval.is_some());
+    assert!(rt.state.search.results[0].eval.is_some());
     rt.update(|s, tx| {
         s.open_panel(tx);
     });
@@ -1305,7 +1354,7 @@ fn failed_live_card_reopen_reschedules_live_eval() {
         "live eval should be re-armed after a failed reopen"
     );
     assert!(
-        rt.state.results[0]
+        rt.state.search.results[0]
             .eval
             .as_ref()
             .is_some_and(|result| result.is_loading()),
@@ -1328,8 +1377,8 @@ fn colour_picker_cancel_error_and_stale_generations() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.query.text, "eyedropper");
-    assert_eq!(rt.state.results[0].title, "Pick Colour");
+    assert_eq!(rt.state.search.query.text, "eyedropper");
+    assert_eq!(rt.state.search.results[0].title, "Pick Colour");
     assert!(rt.state.notice.is_none());
 
     // A stale completion from an earlier pick is ignored.
@@ -1341,7 +1390,7 @@ fn colour_picker_cancel_error_and_stale_generations() {
         s.finish_color_pick(first_generation, Ok(Some("#000000".into())), tx);
     });
     assert!(!rt.state.visible);
-    assert_eq!(rt.state.query.text, "eyedropper");
+    assert_eq!(rt.state.search.query.text, "eyedropper");
     rt.update(|s, tx| {
         s.finish_color_pick(
             second_generation,
@@ -1351,7 +1400,7 @@ fn colour_picker_cancel_error_and_stale_generations() {
     });
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.query.text, "eyedropper");
+    assert_eq!(rt.state.search.query.text, "eyedropper");
     assert!(
         rt.state
             .notice
@@ -1364,7 +1413,7 @@ fn colour_picker_cancel_error_and_stale_generations() {
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.query.text, "eyedropper");
+    assert_eq!(rt.state.search.query.text, "eyedropper");
     assert!(
         rt.state
             .notice
@@ -1377,10 +1426,10 @@ fn colour_picker_cancel_error_and_stale_generations() {
 fn colour_palette_command_opens_grid_and_copies_hex() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "show colours");
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].title, "All Colours");
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].title, "All Colours");
     assert_eq!(
-        rt.state.results[0].action,
+        rt.state.search.results[0].action,
         crate::model::Action::Builtin(crate::model::BuiltinAction::ColorPalette)
     );
     send(&mut rt, key(Key::Enter));
@@ -1397,7 +1446,7 @@ fn colour_palette_command_opens_grid_and_copies_hex() {
         assert!(rt.find(key).is_some(), "missing palette element {key}");
     }
     assert_eq!(
-        rt.state.results[0].title, "All Colours",
+        rt.state.search.results[0].title, "All Colours",
         "opening the palette keeps the previous query results underneath"
     );
 
@@ -1431,8 +1480,8 @@ fn colour_palette_command_opens_grid_and_copies_hex() {
     // Static list: Escape returns to the command row with the query intact.
     send(&mut rt, key(Key::Escape));
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, "show colours");
-    assert_eq!(rt.state.results[0].title, "All Colours");
+    assert_eq!(rt.state.search.query.text, "show colours");
+    assert_eq!(rt.state.search.results[0].title, "All Colours");
 
     // Reopen and Enter on a selected swatch: copies hex, hides overlay, shows HUD.
     send(&mut rt, key(Key::Enter));

@@ -192,7 +192,7 @@ fn screen_ocr_view(s: &AppState) -> El {
                 .on_press(|s: &mut AppState, tx: &mut Tx| s.retry_screen_ocr(tx)),
         );
     }
-    let query_focused = s.query.focused;
+    let query_focused = s.search.query.focused;
     if matches!(&outcome, ScreenOcrOutcome::Text(_)) {
         actions = actions.child(
             text(if query_focused {

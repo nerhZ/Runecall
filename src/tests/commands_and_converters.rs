@@ -26,7 +26,7 @@ fn commands_file_changes_hot_reload_and_keep_last_good_on_error() {
     // Searchable without a manual reload.
     rt.update(|s, _| s.set_query_text("fresh"));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Fresh command");
+    assert_eq!(rt.state.search.results[0].title, "Fresh command");
 
     // Broken edit: last-good catalogue survives and the parse issue is surfaced.
     std::fs::write(&commands, "commands = 7\n").unwrap();
@@ -56,9 +56,9 @@ fn commands_file_changes_hot_reload_and_keep_last_good_on_error() {
 fn converter_cards_copy_results_and_render_prominently() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "10 km to mi");
-    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
-    assert_eq!(rt.state.results[0].title, "6.2137 mi");
-    assert_eq!(rt.state.results[0].subtitle, "10 km to mi");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.search.results[0].title, "6.2137 mi");
+    assert_eq!(rt.state.search.results[0].subtitle, "10 km to mi");
     rt.frame(1.0 / 60.0);
     let card = rt.presented("list-0").expect("calculator card laid out").0;
     assert!(
@@ -73,7 +73,7 @@ fn converter_cards_copy_results_and_render_prominently() {
 
     let (mut rt, _host) = runtime();
     paste(&mut rt, "#7c88ff to rgb");
-    assert_eq!(rt.state.results[0].title, "rgb(124, 136, 255)");
+    assert_eq!(rt.state.search.results[0].title, "rgb(124, 136, 255)");
 
     for (query, hex, rgba) in [
         ("purple", "#800080", [128, 0, 128, 255]),
@@ -82,9 +82,13 @@ fn converter_cards_copy_results_and_render_prominently() {
     ] {
         let (mut rt, _host) = runtime();
         paste(&mut rt, query);
-        assert_eq!(rt.state.results[0].kind, RowKind::Calculator, "{query}");
-        assert_eq!(rt.state.results[0].title, hex, "{query}");
-        let eval = rt.state.results[0]
+        assert_eq!(
+            rt.state.search.results[0].kind,
+            RowKind::Calculator,
+            "{query}"
+        );
+        assert_eq!(rt.state.search.results[0].title, hex, "{query}");
+        let eval = rt.state.search.results[0]
             .eval
             .as_ref()
             .expect("named colour should produce an evaluation card");
@@ -107,8 +111,8 @@ fn converter_cards_copy_results_and_render_prominently() {
     assert_eq!(host.copied(), vec!["#9ACD32".to_owned()]);
     let (mut rt, _host) = runtime();
     paste(&mut rt, "1700000000 to utc");
-    assert_eq!(rt.state.results[0].title, "2023-11-14 22:13:20 UTC");
+    assert_eq!(rt.state.search.results[0].title, "2023-11-14 22:13:20 UTC");
     let (mut rt, _host) = runtime();
     paste(&mut rt, "14:30 utc to jst");
-    assert!(rt.state.results[0].title.contains("23:30"));
+    assert!(rt.state.search.results[0].title.contains("23:30"));
 }

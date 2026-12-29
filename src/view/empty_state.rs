@@ -3,12 +3,12 @@ use super::*;
 // ---- Empty state -----------------------------------------------------------------------------
 
 pub(super) fn empty_state(s: &AppState) -> El {
-    let query = s.query.text.trim();
+    let query = s.search.query.text.trim();
     let file_mode_title = |s: &AppState| -> Option<(String, String)> {
-        if !file_index::has_file_prefix(&s.query.text) {
+        if !file_index::has_file_prefix(&s.search.query.text) {
             return None;
         }
-        let needle = file_index::file_query_needle(&s.query.text)?;
+        let needle = file_index::file_query_needle(&s.search.query.text)?;
         if s.files.index.loading {
             let scanning = s.files.index.dirs_scanned > 0 || s.files.index.files_found > 0;
             return Some((
@@ -43,7 +43,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
                     .to_owned(),
             ));
         }
-        if s.search_status_visible && !s.files.index.entries.is_empty() {
+        if s.search.status_visible && !s.files.index.entries.is_empty() {
             return Some((
                 "Searching files…".to_owned(),
                 format!("Checking indexed files for \"{needle}\"…"),
@@ -83,7 +83,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
             ),
         )
     } else if s.subview.is_none()
-        && s.scope == Scope::All
+        && s.search.scope == Scope::All
         && let Some((title, subtitle)) = file_mode_title(s)
     {
         ("▤", title, subtitle)
@@ -93,11 +93,11 @@ pub(super) fn empty_state(s: &AppState) -> El {
             "No matches".to_owned(),
             format!(
                 "Nothing matched “{query}” in {}. Try fewer letters or another view.",
-                s.scope.label()
+                s.search.scope.label()
             ),
         )
     } else {
-        match s.scope {
+        match s.search.scope {
             Scope::All => {
                 if s.catalog.apps_loading {
                     (
@@ -201,7 +201,7 @@ pub(super) fn empty_state(s: &AppState) -> El {
                         "No files indexed yet".to_owned(),
                         "Add folders in Settings -> Files or click Refresh index.".to_owned(),
                     )
-                } else if s.query.text.trim().is_empty() {
+                } else if s.search.query.text.trim().is_empty() {
                     (
                         "F",
                         "Start typing to search files".to_owned(),

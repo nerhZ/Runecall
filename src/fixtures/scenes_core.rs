@@ -22,34 +22,34 @@ pub fn scene_almost_command(state: &mut AppState) {
 
 pub fn scene_windows(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Windows;
+    state.search.scope = Scope::Windows;
     state.set_query_text("");
 }
 
 pub fn scene_windows_search(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Windows;
+    state.search.scope = Scope::Windows;
     state.set_query_text("rust");
 }
 
 pub fn scene_clipboard(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Clipboard;
+    state.search.scope = Scope::Clipboard;
     state.set_query_text("");
 }
 
 pub fn scene_clipboard_search(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Clipboard;
+    state.search.scope = Scope::Clipboard;
     state.set_query_text("fox");
 }
 
 /// Multi-line clipboard entry selected so the split preview shows wrapped text.
 pub fn scene_clipboard_preview(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Clipboard;
+    state.search.scope = Scope::Clipboard;
     state.set_query_text("");
-    state.selected = 1;
+    state.search.selected = 1;
     state.refresh_overlays();
 }
 
@@ -106,28 +106,38 @@ fn main() {
     let mut entries = state.clipboard.store.read().entries.clone();
     entries.insert(0, long);
     state.clipboard.store.replace_all(entries);
-    state.scope = Scope::Clipboard;
+    state.search.scope = Scope::Clipboard;
     state.set_query_text("");
-    state.selected = 0;
+    state.search.selected = 0;
     state.refresh_overlays();
 }
 
 pub fn scene_clipboard_color(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Clipboard;
+    state.search.scope = Scope::Clipboard;
     state.set_query_text("");
-    if let Some(index) = state.results.iter().position(|r| r.id == "clip-demo-4") {
-        state.selected = index;
+    if let Some(index) = state
+        .search
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-4")
+    {
+        state.search.selected = index;
     }
     state.refresh_overlays();
 }
 
 pub fn scene_clipboard_image(state: &mut AppState) {
     apply_demo(state);
-    state.scope = Scope::Clipboard;
+    state.search.scope = Scope::Clipboard;
     state.set_query_text("");
-    if let Some(index) = state.results.iter().position(|r| r.id == "clip-demo-image") {
-        state.selected = index;
+    if let Some(index) = state
+        .search
+        .results
+        .iter()
+        .position(|r| r.id == "clip-demo-image")
+    {
+        state.search.selected = index;
     }
     state.refresh_overlays();
     state
@@ -140,8 +150,13 @@ pub fn scene_clipboard_image(state: &mut AppState) {
 pub fn scene_action_panel(state: &mut AppState) {
     apply_demo(state);
     state.set_query_text("terminal");
-    if let Some(index) = state.results.iter().position(|r| r.kind == RowKind::Window) {
-        state.selected = index;
+    if let Some(index) = state
+        .search
+        .results
+        .iter()
+        .position(|r| r.kind == RowKind::Window)
+    {
+        state.search.selected = index;
     }
     state.refresh_overlays();
     state.panel_open = true;
@@ -153,7 +168,7 @@ pub(super) fn open_settings_scene(state: &mut AppState, tab: crate::model::Setti
     state.visible = false;
     state.entered = false;
     state.focused_once = false;
-    state.query.focused = false;
+    state.search.query.focused = false;
     state.settings_ui.window_open = true;
     state.settings_ui.tab = tab;
     let key = state.settings_initial_focus_key();
@@ -319,7 +334,7 @@ pub fn scene_theme_paper_settings(state: &mut AppState) {
 
 pub fn scene_theme_paper_confirm(state: &mut AppState) {
     scene_theme(state, "paper");
-    state.scope = Scope::Clipboard;
+    state.search.scope = Scope::Clipboard;
     state.set_query_text("");
     state.modal = Modal::ClearClipboard;
 }
@@ -334,12 +349,12 @@ pub fn scene_emoji(state: &mut AppState) {
         "emoji:1f389".into(),
         "emoji:1f64f".into(),
     ];
-    state.emoji_category = crate::emoji::EmojiCategory::All;
-    state.emoji_menu = None;
-    state.emoji_menu_index = 0;
+    state.search.emoji_category = crate::emoji::EmojiCategory::All;
+    state.search.emoji_menu = None;
+    state.search.emoji_menu_index = 0;
     state.panel_open = false;
-    state.scope = Scope::Emoji;
-    state.selected = 0;
+    state.search.scope = Scope::Emoji;
+    state.search.selected = 0;
     state.invalidate_snapshot();
     state.set_query_text("");
     state.refresh_overlays();
@@ -362,13 +377,13 @@ pub fn scene_emoji_18(state: &mut AppState) {
         "emoji:1f468-200d-1f469-200d-1f467-200d-1f466".into(),
         "emoji:1f469-200d-1f4bb".into(),
     ];
-    state.emoji_category = crate::emoji::EmojiCategory::All;
-    state.emoji_menu = None;
-    state.emoji_menu_index = 0;
+    state.search.emoji_category = crate::emoji::EmojiCategory::All;
+    state.search.emoji_menu = None;
+    state.search.emoji_menu_index = 0;
     state.panel_open = false;
     state.local.emoji_skin_tone = 3;
-    state.scope = Scope::Emoji;
-    state.selected = 0;
+    state.search.scope = Scope::Emoji;
+    state.search.selected = 0;
     state.invalidate_snapshot();
     state.set_query_text("");
     state.refresh_overlays();
@@ -376,13 +391,13 @@ pub fn scene_emoji_18(state: &mut AppState) {
 
 pub fn scene_emoticons(state: &mut AppState) {
     apply_demo(state);
-    state.emoji_tab = crate::emoji::EmojiTab::Emoticons;
-    state.emoticon_category = crate::kaomoji::EmoticonCategory::All;
-    state.emoji_menu = None;
-    state.emoji_menu_index = 0;
+    state.search.emoji_tab = crate::emoji::EmojiTab::Emoticons;
+    state.search.emoticon_category = crate::kaomoji::EmoticonCategory::All;
+    state.search.emoji_menu = None;
+    state.search.emoji_menu_index = 0;
     state.panel_open = false;
-    state.scope = Scope::Emoji;
-    state.selected = 0;
+    state.search.scope = Scope::Emoji;
+    state.search.selected = 0;
     state.invalidate_snapshot();
     state.set_query_text("");
     state.refresh_overlays();
@@ -391,8 +406,8 @@ pub fn scene_emoticons(state: &mut AppState) {
 /// Emoticons tab with the category dropdown open, showing the display order (Classic ASCII last).
 pub fn scene_emoticons_category_menu(state: &mut AppState) {
     scene_emoticons(state);
-    state.emoji_menu = Some(crate::emoji::EmojiDropdown::Category);
-    state.emoji_menu_index = 0;
+    state.search.emoji_menu = Some(crate::emoji::EmojiDropdown::Category);
+    state.search.emoji_menu_index = 0;
     state.refresh_overlays();
 }
 

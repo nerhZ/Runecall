@@ -28,10 +28,10 @@ impl AppState {
     // ---- Activation / actions ----------------------------------------------------------------
 
     pub fn activate_index(&mut self, index: usize, tx: &mut Tx) {
-        if self.modal.is_open() || self.subview.is_some() || index >= self.results.len() {
+        if self.modal.is_open() || self.subview.is_some() || index >= self.search.results.len() {
             return;
         }
-        self.selected = index;
+        self.search.selected = index;
         self.panel_open = false;
         self.activate_selected(tx);
     }
@@ -47,7 +47,7 @@ impl AppState {
         if self.handle_incomplete_invocation_submit(tx) {
             return;
         }
-        let Some(row) = self.results.get(self.selected).cloned() else {
+        let Some(row) = self.search.results.get(self.search.selected).cloned() else {
             return;
         };
         self.run_action(row.id, row.action, tx);
@@ -225,6 +225,7 @@ impl AppState {
                 expression, value, ..
             } => {
                 if let Some(eval) = self
+                    .search
                     .results
                     .iter()
                     .find(|r| r.id == row_id)

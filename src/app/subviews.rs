@@ -124,7 +124,7 @@ impl AppState {
             self.reset_screen_ocr_scroll();
             self.rebuild_entries();
             self.refresh_panel_actions();
-            if self.snapshot_dirty {
+            if self.search.snapshot_dirty {
                 // Background ticks (for example a timer completing while a subview was open)
                 // can invalidate the snapshot without recomputing while the subview is shown.
                 // Entries/panel state are refreshed above so async recompute does not show a

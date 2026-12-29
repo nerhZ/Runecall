@@ -336,10 +336,10 @@ impl AppState {
     }
 
     pub(super) fn set_plugin_query_text(&mut self, text: &str) {
-        let focused = self.query.focused;
+        let focused = self.search.query.focused;
         let mut edit = TextEdit::new(text);
         edit.focused = focused;
-        self.query = edit;
+        self.search.query = edit;
     }
 
     pub(super) fn schedule_active_plugin_toast_dismiss(&mut self) {
@@ -472,8 +472,8 @@ impl AppState {
         view.initial_query = (!query.is_empty()).then_some(query.clone());
         self.plugins.view = Some(view);
         self.sync_plugin_status_ticker();
-        self.query = TextEdit::new(&query);
-        self.query.focused = true;
+        self.search.query = TextEdit::new(&query);
+        self.search.query.focused = true;
         let previous = self.subview;
         if previous == Some(SubView::ScriptOutput) {
             self.abort_script_view();
@@ -671,8 +671,8 @@ impl AppState {
                         let session_id = view.session_id;
                         let generation = view.generation;
                         self.plugins.view = Some(view);
-                        self.query = TextEdit::new(query.clone());
-                        self.query.focused = true;
+                        self.search.query = TextEdit::new(query.clone());
+                        self.search.query.focused = true;
                         self.open_subview(SubView::Plugin, tx);
                         self.host.plugin_request(PluginHostRequest::CommandOpen {
                             plugin_id,

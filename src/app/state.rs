@@ -29,3 +29,5 @@ mod files;
 pub(crate) use files::{
     FileIndexState, FilePreviewState, FilePreviewWindowState, FilesState, PathBrowserState,
 };
+mod search;
+pub(crate) use search::SearchState;

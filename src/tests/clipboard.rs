@@ -6,8 +6,8 @@ use super::*;
 fn clipboard_enter_pastes_and_ctrl_enter_copies_only() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "cb ");
-    assert_eq!(rt.state.scope, Scope::Clipboard);
-    assert_eq!(rt.state.results[0].id, "clip-demo-1");
+    assert_eq!(rt.state.search.scope, Scope::Clipboard);
+    assert_eq!(rt.state.search.results[0].id, "clip-demo-1");
     assert!(rt.find("clip-preview").is_some());
 
     // Enter: copy -> hide -> paste into the restored previous window.
@@ -28,7 +28,7 @@ fn clipboard_enter_pastes_and_ctrl_enter_copies_only() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "cb ");
     send(&mut rt, key(Key::Down));
-    let text = match &rt.state.results[1].action {
+    let text = match &rt.state.search.results[1].action {
         crate::model::Action::PasteClipboard { text, .. } => text.clone(),
         other => panic!("unexpected action {other:?}"),
     };
@@ -58,7 +58,7 @@ fn clipboard_delete_and_clear_confirmation_keep_deck_open() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "cb ");
     send(&mut rt, key(Key::Down));
-    let second_id = rt.state.results[1].id.clone();
+    let second_id = rt.state.search.results[1].id.clone();
     let before = rt.state.clipboard.store.len();
     send(&mut rt, with_mods(Key::Delete, ctrl()));
     assert_eq!(rt.state.clipboard.store.len(), before - 1);
@@ -105,7 +105,7 @@ fn clipboard_split_preview_renders_text_color_and_image_entries() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "cb ");
     // Multi-line text.
-    rt.update(|s, _| s.selected = 1);
+    rt.update(|s, _| s.search.selected = 1);
     rt.frame(1.0 / 60.0);
     assert!(rt.find("clip-preview").is_some());
     assert!(rt.find("clip-preview-body").is_some());
@@ -113,11 +113,12 @@ fn clipboard_split_preview_renders_text_color_and_image_entries() {
     // Colour swatch.
     let color_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| r.id == "clip-demo-4")
         .unwrap();
-    rt.update(|s, _| s.selected = color_index);
+    rt.update(|s, _| s.search.selected = color_index);
     rt.frame(1.0 / 60.0);
     assert!(rt.find("clip-color-swatch").is_some());
     let clip = rt.state.clipboard.store.read().entries.clone();
@@ -126,12 +127,13 @@ fn clipboard_split_preview_renders_text_color_and_image_entries() {
     // Image preview uses cached pixels.
     let image_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| r.id == "clip-demo-image")
         .unwrap();
     rt.update(|s, _| {
-        s.selected = image_index;
+        s.search.selected = image_index;
         s.clipboard.preview = Some((
             "clip-demo-image".into(),
             crate::fixtures::demo_image_pixels(),
@@ -778,8 +780,13 @@ fn closing_a_subview_reloads_cleared_clipboard_preview_and_icons() {
         s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
         s.set_scope(Scope::Clipboard, tx);
         s.set_query_text("");
-        if let Some(index) = s.results.iter().position(|row| row.id == "clip-demo-image") {
-            s.selected = index;
+        if let Some(index) = s
+            .search
+            .results
+            .iter()
+            .position(|row| row.id == "clip-demo-image")
+        {
+            s.search.selected = index;
         }
         s.refresh_panel_actions();
     });
@@ -845,9 +852,10 @@ fn clipboard_files_entries_paste_copy_filter_and_panel() {
         s.set_query_text("");
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results.len(), 2);
+    assert_eq!(rt.state.search.results.len(), 2);
     let files_row = rt
         .state
+        .search
         .results
         .iter()
         .find(|row| row.id == "clip-files")
@@ -856,8 +864,8 @@ fn clipboard_files_entries_paste_copy_filter_and_panel() {
     assert!(files_row.subtitle.contains("2 files"));
     rt.update(|s, tx| s.set_clip_filter(crate::model::ClipFilter::Files, tx));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].id, "clip-files");
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].id, "clip-files");
     assert!(rt.find("clip-files-preview").is_some());
 
     // Action panel offers Copy Files.
@@ -954,8 +962,8 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
     assert!(rt.find("clip-ocr-text").is_some());
 
     paste(&mut rt, "roadmap");
-    assert_eq!(rt.state.results.len(), 1);
-    assert_eq!(rt.state.results[0].id, "clip-ocr");
+    assert_eq!(rt.state.search.results.len(), 1);
+    assert_eq!(rt.state.search.results[0].id, "clip-ocr");
 
     // Turning OCR off clears stored text and search matches; turning it on re-requests OCR.
     rt.update(|s, _| s.toggle_ocr_images());
@@ -966,7 +974,7 @@ fn clipboard_ocr_requests_search_preview_and_toggle() {
             .ocr_text
             .is_none()
     );
-    assert!(rt.state.results.is_empty());
+    assert!(rt.state.search.results.is_empty());
     let before = host.ocr_requests().len();
     rt.update(|s, _| s.toggle_ocr_images());
     rt.frame(1.0 / 60.0);
@@ -1189,7 +1197,7 @@ fn file_preview_requests_and_renders_bounded_preview() {
     std::fs::write(&file, "alpha\nbeta\n").unwrap();
     let (mut rt, host) = runtime();
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
-    assert_eq!(rt.state.results.len(), 1);
+    assert_eq!(rt.state.search.results.len(), 1);
     let request = host.last_file_preview_request().expect("preview request");
     assert_eq!(request.path, file);
     assert!(rt.find("file-preview").is_some());
@@ -1231,12 +1239,13 @@ fn move_modal_validates_and_moves_folders_and_files() {
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
     let folder_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "folder")
         .expect("folder row");
     rt.update(|s, _| {
-        s.selected = folder_index;
+        s.search.selected = folder_index;
         s.refresh_overlays();
     });
     rt.frame(1.0 / 60.0);
@@ -1312,12 +1321,13 @@ fn move_modal_validates_and_moves_folders_and_files() {
     paste(&mut rt, &crate::path_browse::dir_query(dir.path()));
     let file_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "note.txt")
         .expect("file row");
     rt.update(|s, _| {
-        s.selected = file_index;
+        s.search.selected = file_index;
         s.refresh_overlays();
     });
     rt.frame(1.0 / 60.0);
@@ -1407,7 +1417,7 @@ fn snippet_paste_expands_placeholders_and_moves_cursor() {
         s.set_query_text(";hi");
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].kind, RowKind::Snippet);
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Snippet);
     send(&mut rt, key(Key::Enter));
     let copied = &host.copied()[0];
     assert!(copied.starts_with("Hello world on 20"), "copied: {copied}");
@@ -1434,18 +1444,18 @@ fn parameterised_snippets_cycle_arguments_and_expand_placeholders() {
         s.set_query_text(";intro");
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].kind, RowKind::Snippet);
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Snippet);
     assert!(rt.find("quicklink-args").is_some());
     assert_eq!(rt.state.invocation_context().unwrap().active, Some(0));
 
     send(&mut rt, key(Key::Enter));
     assert!(host.pasted().is_empty());
-    assert_eq!(rt.state.query.text, ";intro ");
+    assert_eq!(rt.state.search.query.text, ";intro ");
     assert_eq!(rt.state.invocation_context().unwrap().active, Some(0));
 
     paste(&mut rt, "Alex");
     send(&mut rt, key(Key::Tab));
-    assert_eq!(rt.state.query.text, ";intro Alex ");
+    assert_eq!(rt.state.search.query.text, ";intro Alex ");
     paste(&mut rt, "Engineer");
     assert_eq!(
         rt.state.invocation_context().unwrap().input.values,
@@ -1479,10 +1489,10 @@ fn parameterised_snippets_block_fuzzy_and_copy_activation_without_arguments() {
         s.set_query_text("formal intro");
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].kind, RowKind::Snippet);
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Snippet);
     send(&mut rt, key(Key::Enter));
     assert!(host.pasted().is_empty());
-    assert_eq!(rt.state.query.text, ";intro ");
+    assert_eq!(rt.state.search.query.text, ";intro ");
     assert_eq!(rt.state.invocation_context().unwrap().active, Some(0));
 
     // Ctrl+Enter copy-only also routes into the argument flow while arguments are missing.
@@ -1490,7 +1500,7 @@ fn parameterised_snippets_block_fuzzy_and_copy_activation_without_arguments() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, with_mods(Key::Enter, ctrl()));
     assert!(host.copied().is_empty());
-    assert_eq!(rt.state.query.text, ";intro ");
+    assert_eq!(rt.state.search.query.text, ";intro ");
 
     // A keyword-only snippet must not claim arbitrary trailing text.
     rt.update(|s, _| {
@@ -1508,6 +1518,7 @@ fn parameterised_snippets_block_fuzzy_and_copy_activation_without_arguments() {
     rt.frame(1.0 / 60.0);
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .all(|row| row.id != "snippet:plain-hi"),
@@ -1544,7 +1555,7 @@ fn workflows_run_steps_in_order() {
         s.set_query_text("morning");
     });
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.results[0].title, "Morning setup");
+    assert_eq!(rt.state.search.results[0].title, "Morning setup");
     send(&mut rt, key(Key::Enter));
     assert!(!rt.state.visible);
     let launches = host.launches();
@@ -1637,18 +1648,20 @@ fn web_fallback_searches_duckduckgo_and_run_fallback_is_opt_in() {
     paste(&mut rt, "zzzqqq nonexistent thing");
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
         .expect("weak query offers a web fallback");
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .all(|r| !matches!(r.action, crate::model::Action::RunCommand { .. })),
         "run command fallback is off by default"
     );
-    rt.update(|s, _| s.selected = index);
+    rt.update(|s, _| s.search.selected = index);
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     match &host.launches()[0] {
@@ -1664,15 +1677,19 @@ fn web_fallback_searches_duckduckgo_and_run_fallback_is_opt_in() {
 fn near_command_hints_show_almost_and_fill_before_web_fallback() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "time in");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
-    assert!(rt.state.results[0].almost);
-    assert_eq!(rt.state.results[0].section, crate::model::Section::Top);
+    assert_eq!(rt.state.search.results[0].id, "eval-predict:time ");
+    assert!(rt.state.search.results[0].almost);
+    assert_eq!(
+        rt.state.search.results[0].section,
+        crate::model::Section::Top
+    );
     assert!(
         rt.find("almost-badge-0").is_some(),
         "near command row should render its ALMOST badge"
     );
     let fallback_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
@@ -1681,49 +1698,51 @@ fn near_command_hints_show_almost_and_fill_before_web_fallback() {
 
     // Enter accepts the near command and lets the user finish typing its argument.
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "time in ");
+    assert_eq!(rt.state.search.query.text, "time in ");
     paste(&mut rt, "tokyo");
-    assert_eq!(rt.state.query.text, "time in tokyo");
-    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
-    assert!(!rt.state.results[0].almost);
+    assert_eq!(rt.state.search.query.text, "time in tokyo");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Calculator);
+    assert!(!rt.state.search.results[0].almost);
 
     // Typing an argument directly keeps the hint visible until the evaluator recognizes it.
     let (mut rt, _host) = runtime();
     paste(&mut rt, "time in");
     paste(&mut rt, " mi");
-    assert_eq!(rt.state.query.text, "time in mi");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
-    assert!(rt.state.results[0].almost);
+    assert_eq!(rt.state.search.query.text, "time in mi");
+    assert_eq!(rt.state.search.results[0].id, "eval-predict:time ");
+    assert!(rt.state.search.results[0].almost);
     assert!(matches!(
-        &rt.state.results[0].action,
+        &rt.state.search.results[0].action,
         crate::model::Action::CompleteQuery { query } if query == "time in mi"
     ));
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
     );
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "time in mi");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
+    assert_eq!(rt.state.search.query.text, "time in mi");
+    assert_eq!(rt.state.search.results[0].id, "eval-predict:time ");
     paste(&mut rt, "nnesota");
-    assert_eq!(rt.state.query.text, "time in minnesota");
-    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
-    assert!(!rt.state.results[0].almost);
+    assert_eq!(rt.state.search.query.text, "time in minnesota");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Calculator);
+    assert!(!rt.state.search.results[0].almost);
 
     // Typo hints use the same ALMOST path; the web fallback still works with Down + Enter.
     let (mut rt, host) = runtime();
     paste(&mut rt, "tiem in");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
-    assert!(rt.state.results[0].almost);
+    assert_eq!(rt.state.search.results[0].id, "eval-predict:time ");
+    assert!(rt.state.search.results[0].almost);
     let fallback_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
         .unwrap();
-    rt.update(|s, _| s.selected = fallback_index);
+    rt.update(|s, _| s.search.selected = fallback_index);
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     match &host.launches()[0] {
@@ -1735,88 +1754,91 @@ fn near_command_hints_show_almost_and_fill_before_web_fallback() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "weather in");
     assert!(rt.state.eval.live.is_none());
-    assert_eq!(rt.state.results[0].id, "eval-predict:weather ");
-    assert!(rt.state.results[0].almost);
+    assert_eq!(rt.state.search.results[0].id, "eval-predict:weather ");
+    assert!(rt.state.search.results[0].almost);
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
     );
     let (mut rt, _host) = runtime();
     paste(&mut rt, "json minify");
-    assert_eq!(rt.state.results[0].id, "eval-predict:json minify ");
-    assert!(rt.state.results[0].almost);
+    assert_eq!(rt.state.search.results[0].id, "eval-predict:json minify ");
+    assert!(rt.state.search.results[0].almost);
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
     );
     let (mut rt, _host) = runtime();
     paste(&mut rt, "url encode");
-    assert_eq!(rt.state.results[0].id, "eval-predict:url encode ");
-    assert!(rt.state.results[0].almost);
-    assert!(rt.state.results[0].kind != RowKind::Calculator);
+    assert_eq!(rt.state.search.results[0].id, "eval-predict:url encode ");
+    assert!(rt.state.search.results[0].almost);
+    assert!(rt.state.search.results[0].kind != RowKind::Calculator);
     let (mut rt, _host) = runtime();
     paste(&mut rt, "url decode hello%20world");
-    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
-    assert_eq!(rt.state.results[0].title, "hello world");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.search.results[0].title, "hello world");
 
     // Enter on a partial-argument hint preserves trailing whitespace and the typed prefix.
     let (mut rt, _host) = runtime();
     paste(&mut rt, "time in zzz ");
-    assert_eq!(rt.state.query.text, "time in zzz ");
-    assert_eq!(rt.state.results[0].id, "eval-predict:time ");
+    assert_eq!(rt.state.search.query.text, "time in zzz ");
+    assert_eq!(rt.state.search.results[0].id, "eval-predict:time ");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "time in zzz ");
+    assert_eq!(rt.state.search.query.text, "time in zzz ");
     paste(&mut rt, "abc");
-    assert_eq!(rt.state.query.text, "time in zzz abc");
+    assert_eq!(rt.state.search.query.text, "time in zzz abc");
 }
 
 #[test]
 fn mid_command_hints_persist_and_transition_to_eval_cards() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "45 yen in");
-    assert_eq!(rt.state.results[0].id, "eval-hint:currency");
-    assert!(rt.state.results[0].almost);
-    assert_eq!(rt.state.results[0].title, "45 yen in <currency>");
+    assert_eq!(rt.state.search.results[0].id, "eval-hint:currency");
+    assert!(rt.state.search.results[0].almost);
+    assert_eq!(rt.state.search.results[0].title, "45 yen in <currency>");
     assert!(rt.find("almost-badge-0").is_some());
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. }))
     );
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "45 yen in ");
+    assert_eq!(rt.state.search.query.text, "45 yen in ");
     paste(&mut rt, "gbp");
-    assert_eq!(rt.state.query.text, "45 yen in gbp");
-    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
-    assert!(!rt.state.results[0].almost);
+    assert_eq!(rt.state.search.query.text, "45 yen in gbp");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Calculator);
+    assert!(!rt.state.search.results[0].almost);
 
     let (mut rt, _host) = runtime();
     paste(&mut rt, "45 yen in gb");
-    assert_eq!(rt.state.results[0].id, "eval-hint:currency");
+    assert_eq!(rt.state.search.results[0].id, "eval-hint:currency");
     assert!(matches!(
-        &rt.state.results[0].action,
+        &rt.state.search.results[0].action,
         crate::model::Action::CompleteQuery { query } if query == "45 yen in gb"
     ));
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "45 yen in gb");
+    assert_eq!(rt.state.search.query.text, "45 yen in gb");
     paste(&mut rt, "p");
-    assert_eq!(rt.state.query.text, "45 yen in gbp");
-    assert_eq!(rt.state.results[0].kind, RowKind::Calculator);
+    assert_eq!(rt.state.search.query.text, "45 yen in gbp");
+    assert_eq!(rt.state.search.results[0].kind, RowKind::Calculator);
 
     let (mut rt, _host) = runtime();
     paste(&mut rt, "45 yen in gb ");
-    assert_eq!(rt.state.query.text, "45 yen in gb ");
-    assert_eq!(rt.state.results[0].id, "eval-hint:currency");
+    assert_eq!(rt.state.search.query.text, "45 yen in gb ");
+    assert_eq!(rt.state.search.results[0].id, "eval-hint:currency");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "45 yen in gb ");
+    assert_eq!(rt.state.search.query.text, "45 yen in gb ");
     paste(&mut rt, "p");
-    assert_eq!(rt.state.query.text, "45 yen in gb p");
-    assert!(rt.state.results.iter().all(|r| !r.almost));
+    assert_eq!(rt.state.search.query.text, "45 yen in gb p");
+    assert!(rt.state.search.results.iter().all(|r| !r.almost));
 
     let (mut rt, _host) = runtime();
     paste(&mut rt, "forecast for london");
@@ -1834,11 +1856,11 @@ fn mid_command_hints_persist_and_transition_to_eval_cards() {
 
     let (mut rt, _host) = runtime();
     paste(&mut rt, "time  at mi");
-    assert_eq!(rt.state.results[0].id, "eval-hint:datetime-location");
+    assert_eq!(rt.state.search.results[0].id, "eval-hint:datetime-location");
     send(&mut rt, key(Key::Enter));
-    assert_eq!(rt.state.query.text, "time  at mi");
+    assert_eq!(rt.state.search.query.text, "time  at mi");
     paste(&mut rt, "x");
-    assert_eq!(rt.state.query.text, "time  at mix");
+    assert_eq!(rt.state.search.query.text, "time  at mix");
 
     for query in [
         "10 km to",
@@ -1858,11 +1880,12 @@ fn mid_command_hints_persist_and_transition_to_eval_cards() {
         let (mut rt, _host) = runtime();
         paste(&mut rt, query);
         assert!(
-            rt.state.results[0].almost,
+            rt.state.search.results[0].almost,
             "{query} should keep an ALMOST hint"
         );
         assert!(
             rt.state
+                .search
                 .results
                 .iter()
                 .any(|r| matches!(r.action, crate::model::Action::SearchWeb { .. })),
@@ -1876,17 +1899,18 @@ fn image_clipboard_enter_pastes_image_and_ctrl_enter_copies_image() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
-        s.scope = Scope::Clipboard;
+        s.search.scope = Scope::Clipboard;
         s.set_query_text("");
     });
     rt.frame(1.0 / 60.0);
     let image_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| r.id == "clip-demo-image")
         .expect("demo image clip present");
-    rt.update(|s, _| s.selected = image_index);
+    rt.update(|s, _| s.search.selected = image_index);
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_images().len(), 1);
@@ -1911,17 +1935,18 @@ fn image_clipboard_enter_pastes_image_and_ctrl_enter_copies_image() {
     let (mut rt, host) = runtime();
     rt.update(|s, _| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
-        s.scope = Scope::Clipboard;
+        s.search.scope = Scope::Clipboard;
         s.set_query_text("");
     });
     rt.frame(1.0 / 60.0);
     let image_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| r.id == "clip-demo-image")
         .unwrap();
-    rt.update(|s, _| s.selected = image_index);
+    rt.update(|s, _| s.search.selected = image_index);
     rt.frame(1.0 / 60.0);
     send(&mut rt, with_mods(Key::Enter, ctrl()));
     assert_eq!(host.copied_images().len(), 1);
@@ -1934,17 +1959,18 @@ fn image_clipboard_enter_pastes_image_and_ctrl_enter_copies_image() {
     host.set_paste_error(Some("the previous window did not regain focus"));
     rt.update(|s, _| {
         s.paths.clipboard_images = Some(std::path::PathBuf::from("C:/data/clipboard-images"));
-        s.scope = Scope::Clipboard;
+        s.search.scope = Scope::Clipboard;
         s.set_query_text("");
     });
     rt.frame(1.0 / 60.0);
     let image_index = rt
         .state
+        .search
         .results
         .iter()
         .position(|r| r.id == "clip-demo-image")
         .unwrap();
-    rt.update(|s, _| s.selected = image_index);
+    rt.update(|s, _| s.search.selected = image_index);
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(host.copied_images().len(), 1);

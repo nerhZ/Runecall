@@ -538,7 +538,7 @@ fn settings_text_field_escape_and_backspace_resume_search() {
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, key(Key::Backspace));
     assert!(rt.state.settings_ui.window_open);
-    assert_eq!(rt.state.query.text, "cod");
+    assert_eq!(rt.state.search.query.text, "cod");
 }
 
 #[test]
@@ -553,8 +553,8 @@ fn settings_guide_alias_enter_opens_view_and_closes() {
     assert!(!rt.state.settings_ui.window_open);
     assert!(rt.state.visible);
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.scope, Scope::Clipboard);
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.scope, Scope::Clipboard);
+    assert_eq!(rt.state.search.query.text, "");
     assert_eq!(rt.presented_focus_key(), Some("query"));
     assert!(rt.find("view-breadcrumb").is_some());
 }
@@ -758,8 +758,8 @@ fn settings_hotkeys_section_aliases_and_app_aliases_link_work() {
     assert!(rt.find("guide-alias-s").is_some());
     tap_key(&mut rt, "guide-alias-s");
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.scope, Scope::System);
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.scope, Scope::System);
+    assert_eq!(rt.state.search.query.text, "");
 }
 
 #[test]
@@ -813,7 +813,7 @@ fn eval_history_keyboard_uses_and_removes_entries() {
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Enter));
     assert_eq!(rt.state.subview, None);
-    assert_eq!(rt.state.query.text, "3*3");
+    assert_eq!(rt.state.search.query.text, "3*3");
     assert_eq!(rt.presented_focus_key(), Some("query"));
 
     // Remove deletes the entry and stays in the view with focus somewhere useful.
@@ -938,12 +938,12 @@ fn screen_ocr_buttons_are_keyboard_reachable() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.subview, Some(SubView::ScreenOcr));
     assert_eq!(rt.presented_focus_key(), Some("query"));
-    assert!(rt.state.query.focused);
+    assert!(rt.state.search.query.focused);
 
     // Tab reaches Back and the action group; Enter on Copy Text copies and keeps the view open.
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("screen-ocr-back"));
-    assert!(!rt.state.query.focused);
+    assert!(!rt.state.search.query.focused);
     send(&mut rt, key(Key::Tab));
     assert_eq!(rt.presented_focus_key(), Some("screen-ocr-copy"));
     send(&mut rt, key(Key::Enter));
@@ -1041,7 +1041,7 @@ fn subview_content_arrows_stay_out_of_headers() {
 fn modal_outside_click_and_os_close_reset_state() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "clear");
-    assert_eq!(rt.state.results[0].title, "Clear clipboard history…");
+    assert_eq!(rt.state.search.results[0].title, "Clear clipboard history…");
     send(&mut rt, key(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert!(rt.find("clear-dialog").is_some());
@@ -1187,7 +1187,7 @@ fn tray_controls_still_work_hidden() {
     rt.update(|s, tx| s.tray_clear_clipboard(tx));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.visible);
-    assert_eq!(rt.state.scope, Scope::Clipboard);
+    assert_eq!(rt.state.search.scope, Scope::Clipboard);
     assert_eq!(rt.state.modal, Modal::ClearClipboard);
     assert!(rt.find("clear-dialog").is_some());
     assert_eq!(rt.presented_focus_key(), Some("modal-clear"));
@@ -1324,5 +1324,5 @@ fn clipboard_capture_updates_open_split_view() {
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.clipboard.count, 8);
-    assert_eq!(rt.state.results[0].id, "clip-live");
+    assert_eq!(rt.state.search.results[0].id, "clip-live");
 }

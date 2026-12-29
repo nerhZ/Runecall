@@ -345,13 +345,13 @@ pub fn apply_demo(state: &mut AppState) {
     state.files.index.entries = std::sync::Arc::new(Vec::new());
     state.files.index.loading = false;
     state.files.index.issues.clear();
-    state.query = rune::TextEdit::new("");
-    state.query.focused = true;
-    state.scope = Scope::All;
-    state.emoji_category = crate::emoji::EmojiCategory::All;
-    state.emoji_menu = None;
-    state.emoji_menu_index = 0;
-    state.selected = 0;
+    state.search.query = rune::TextEdit::new("");
+    state.search.query.focused = true;
+    state.search.scope = Scope::All;
+    state.search.emoji_category = crate::emoji::EmojiCategory::All;
+    state.search.emoji_menu = None;
+    state.search.emoji_menu_index = 0;
+    state.search.selected = 0;
     state.catalog.apps_loading = false;
     state.invalidate_snapshot();
     state.set_query_text("");
@@ -366,5 +366,5 @@ pub fn arm_hidden(state: &mut AppState) {
     state.entered = false;
     state.focused_once = false;
     state.visible_signal.store(false, Ordering::Release);
-    state.query.focused = false;
+    state.search.query.focused = false;
 }

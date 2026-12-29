@@ -267,7 +267,7 @@ impl AppState {
     }
 
     pub(super) fn browse_parent_target(&self) -> Option<PathBuf> {
-        let parsed = crate::path_browse::parse_path_query(&self.query.text)?;
+        let parsed = crate::path_browse::parse_path_query(&self.search.query.text)?;
         crate::path_browse::parent_dir(&parsed.path)
     }
 

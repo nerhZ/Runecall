@@ -30,9 +30,12 @@ impl AppState {
         if !pattern.has_arguments() {
             return None;
         }
-        let input = crate::quicklink::parse_input_with(&pattern, &self.query.text)?;
-        let active =
-            crate::quicklink::active_arg_index(&input, self.query.anchor, self.query.focus);
+        let input = crate::quicklink::parse_input_with(&pattern, &self.search.query.text)?;
+        let active = crate::quicklink::active_arg_index(
+            &input,
+            self.search.query.anchor,
+            self.search.query.focus,
+        );
         Some(InvocationContext {
             pattern,
             input,
@@ -47,7 +50,7 @@ impl AppState {
 
     #[cfg(test)]
     pub fn search_generation_for_test(&self) -> u64 {
-        self.search_generation
+        self.search.generation
     }
 
     /// Select an argument range in the query field (or position the caret for a missing value).
@@ -60,22 +63,24 @@ impl AppState {
         };
         if range.is_empty() {
             let mut appended = false;
-            if !self.query.text.is_empty() && !self.query.text.ends_with(char::is_whitespace) {
-                self.query.text.push(' ');
+            if !self.search.query.text.is_empty()
+                && !self.search.query.text.ends_with(char::is_whitespace)
+            {
+                self.search.query.text.push(' ');
                 appended = true;
             }
-            let end = self.query.text.len();
-            self.query.anchor = end;
-            self.query.focus = end;
+            let end = self.search.query.text.len();
+            self.search.query.anchor = end;
+            self.search.query.focus = end;
             tx.focus("query", false);
             if appended {
-                self.query.focused = true;
+                self.search.query.focused = true;
                 self.on_query_changed(tx);
             }
             return true;
         }
-        self.query.anchor = range.start;
-        self.query.focus = range.end;
+        self.search.query.anchor = range.start;
+        self.search.query.focus = range.end;
         tx.focus("query", false);
         true
     }
@@ -156,7 +161,7 @@ impl AppState {
         if !pattern.has_arguments() {
             return false;
         }
-        if let Some(input) = crate::quicklink::parse_input_with(&pattern, &self.query.text) {
+        if let Some(input) = crate::quicklink::parse_input_with(&pattern, &self.search.query.text) {
             if input.is_complete() {
                 return false;
             }
@@ -165,10 +170,10 @@ impl AppState {
             return true;
         }
         let text = format!("{} ", pattern.keyword);
-        self.query = TextEdit::new(text);
-        self.query.focused = true;
-        self.query.anchor = self.query.text.len();
-        self.query.focus = self.query.text.len();
+        self.search.query = TextEdit::new(text);
+        self.search.query.focused = true;
+        self.search.query.anchor = self.search.query.text.len();
+        self.search.query.focus = self.search.query.text.len();
         self.on_query_changed(tx);
         if self.invocation_context().is_some() {
             self.focus_invocation_arg(0, tx);
@@ -179,17 +184,20 @@ impl AppState {
     }
 
     pub(super) fn previous_row_id(&self) -> Option<String> {
-        self.results.get(self.selected).map(|row| row.id.clone())
+        self.search
+            .results
+            .get(self.search.selected)
+            .map(|row| row.id.clone())
     }
 
     pub(super) fn select_preserving_id(&mut self, previous_id: Option<String>) {
         if let Some(id) = previous_id
-            && let Some(pos) = self.results.iter().position(|row| row.id == id)
+            && let Some(pos) = self.search.results.iter().position(|row| row.id == id)
         {
-            self.selected = pos;
+            self.search.selected = pos;
         }
-        if self.selected >= self.results.len() {
-            self.selected = self.results.len().saturating_sub(1);
+        if self.search.selected >= self.search.results.len() {
+            self.search.selected = self.search.results.len().saturating_sub(1);
         }
         self.rebuild_entries();
         self.refresh_panel_actions();
@@ -200,10 +208,10 @@ impl AppState {
         if !self.modal.is_open()
             && self.subview.is_none()
             && !self.panel_open
-            && index < self.results.len()
-            && self.selected != index
+            && index < self.search.results.len()
+            && self.search.selected != index
         {
-            self.selected = index;
+            self.search.selected = index;
             self.reset_preview_scroll();
             self.refresh_panel_actions();
         }
@@ -224,7 +232,7 @@ impl AppState {
         }
         let mut starts = Vec::new();
         let mut after_header = false;
-        for entry in &self.entries {
+        for entry in &self.search.entries {
             match entry {
                 ListEntry::Header { .. } => after_header = true,
                 ListEntry::Row(index) if after_header => {
@@ -239,12 +247,12 @@ impl AppState {
         }
         let current = starts
             .iter()
-            .rposition(|&start| start <= self.selected)
+            .rposition(|&start| start <= self.search.selected)
             .unwrap_or(0);
         let next = (current as isize + delta).rem_euclid(starts.len() as isize) as usize;
         let target = starts[next];
-        if target != self.selected {
-            self.selected = target;
+        if target != self.search.selected {
+            self.search.selected = target;
             self.reset_preview_scroll();
             self.refresh_panel_actions();
             tx.scroll_into_view(self.anchor_key(target));
@@ -263,12 +271,12 @@ impl AppState {
             if let Some(ch) = ch {
                 match ch.to_ascii_lowercase() {
                     'p' => {
-                        self.emoji_menu = None;
+                        self.search.emoji_menu = None;
                         self.run_panel_action(PanelAction::TogglePin, tx);
                         return true;
                     }
                     'v' => {
-                        self.emoji_menu = None;
+                        self.search.emoji_menu = None;
                         self.run_panel_action(PanelAction::PasteEmoji, tx);
                         return true;
                     }
@@ -276,7 +284,7 @@ impl AppState {
                 }
             }
         }
-        if let Some(dropdown) = self.emoji_menu {
+        if let Some(dropdown) = self.search.emoji_menu {
             if let Some(ch) = ctrl_char(ev) {
                 match ch {
                     't' => {
@@ -288,7 +296,7 @@ impl AppState {
                         return true;
                     }
                     _ => {
-                        self.emoji_menu = None;
+                        self.search.emoji_menu = None;
                         return false;
                     }
                 }
@@ -304,11 +312,11 @@ impl AppState {
                         return true;
                     }
                     Key::Home => {
-                        self.emoji_menu_index = 0;
+                        self.search.emoji_menu_index = 0;
                         return true;
                     }
                     Key::End => {
-                        self.emoji_menu_index =
+                        self.search.emoji_menu_index =
                             self.emoji_menu_option_count(dropdown).saturating_sub(1);
                         return true;
                     }
@@ -328,7 +336,7 @@ impl AppState {
                     _ => {}
                 }
             }
-            self.emoji_menu = None;
+            self.search.emoji_menu = None;
         }
         if let Some(ch) = ctrl_char(ev) {
             match ch {
@@ -337,7 +345,7 @@ impl AppState {
                     return true;
                 }
                 'y' => {
-                    if self.emoji_tab == crate::emoji::EmojiTab::Emoji {
+                    if self.search.emoji_tab == crate::emoji::EmojiTab::Emoji {
                         self.toggle_emoji_dropdown(crate::emoji::EmojiDropdown::Tone, tx);
                     }
                     return true;
@@ -363,19 +371,19 @@ impl AppState {
             Key::End => "end",
             _ => return false,
         };
-        let len = self.results.len();
+        let len = self.search.results.len();
         if len == 0 {
             return true;
         }
         if let Some((next, row)) = crate::emoji::move_grid_selection(
-            self.selected,
+            self.search.selected,
             len,
             self.emoji_pinned_count(),
             self.emoji_grid_columns(),
             direction,
         ) {
-            if next != self.selected {
-                self.selected = next;
+            if next != self.search.selected {
+                self.search.selected = next;
                 self.refresh_panel_actions();
             }
             tx.scroll_into_view(format!("emoji-grid-row-{row}"));
@@ -391,12 +399,12 @@ impl AppState {
             self.move_panel(delta, tx);
             return;
         }
-        let len = self.results.len();
+        let len = self.search.results.len();
         if len == 0 {
             return;
         }
-        let next = (self.selected as isize + delta).rem_euclid(len as isize) as usize;
-        self.selected = next;
+        let next = (self.search.selected as isize + delta).rem_euclid(len as isize) as usize;
+        self.search.selected = next;
         self.reset_preview_scroll();
         self.refresh_panel_actions();
         tx.scroll_into_view(self.anchor_key(next));
@@ -409,14 +417,14 @@ impl AppState {
             self.plugins.view = None;
         }
         self.subview = None;
-        if self.scope == scope {
+        if self.search.scope == scope {
             self.rebuild_entries();
             tx.focus("query", false);
             return;
         }
-        self.scope = scope;
-        self.tab_switch_anim = true;
-        self.selected = 0;
+        self.search.scope = scope;
+        self.search.tab_switch_anim = true;
+        self.search.selected = 0;
         self.notice = None;
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();
@@ -438,15 +446,15 @@ impl AppState {
 
     pub fn set_clip_filter(&mut self, filter: ClipFilter, tx: &mut Tx) {
         self.reset_panel_state();
-        if self.clip_filter == filter {
-            self.query.focused = true;
+        if self.search.clip_filter == filter {
+            self.search.query.focused = true;
             tx.focus("query", false);
             return;
         }
-        self.query.focused = true;
-        self.clip_filter = filter;
-        self.tab_switch_anim = true;
-        self.selected = 0;
+        self.search.query.focused = true;
+        self.search.clip_filter = filter;
+        self.search.tab_switch_anim = true;
+        self.search.selected = 0;
         self.notice = None;
         self.reset_list_scroll();
         self.reset_preview_scroll();
@@ -457,7 +465,7 @@ impl AppState {
     }
 
     pub fn cycle_clip_filter(&mut self, tx: &mut Tx) {
-        self.set_clip_filter(self.clip_filter.next(), tx);
+        self.set_clip_filter(self.search.clip_filter.next(), tx);
     }
 
     #[cfg(test)]
@@ -466,10 +474,10 @@ impl AppState {
     }
 
     pub fn delete_selected_clip(&mut self, tx: &mut Tx) -> bool {
-        if self.scope != Scope::Clipboard || self.panel_open || self.subview.is_some() {
+        if self.search.scope != Scope::Clipboard || self.panel_open || self.subview.is_some() {
             return false;
         }
-        let Some(row) = self.results.get(self.selected) else {
+        let Some(row) = self.search.results.get(self.search.selected) else {
             return false;
         };
         let id = match &row.action {
@@ -486,7 +494,7 @@ impl AppState {
         self.notice = Some(Notice::success("Removed clipboard entry"));
         self.invalidate_snapshot();
         self.recompute(false);
-        tx.scroll_into_view(self.anchor_key(self.selected));
+        tx.scroll_into_view(self.anchor_key(self.search.selected));
         tx.focus("query", false);
         true
     }

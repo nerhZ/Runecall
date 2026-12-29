@@ -18,14 +18,14 @@ impl AppState {
             self.open_plugin_command_without_tx(plugin_id, command_id, query);
             return;
         }
-        let focused = self.query.focused;
-        self.query = TextEdit::new(text);
-        self.query.focused = focused;
+        let focused = self.search.query.focused;
+        self.search.query = TextEdit::new(text);
+        self.search.query.focused = focused;
         self.notice = None;
         self.panel_open = false;
         self.abort_script_view();
         self.subview = None;
-        self.tab_switch_anim = false;
+        self.search.tab_switch_anim = false;
         self.hotkeys.recording = None;
         self.files.browser.multi_selected.clear();
         self.reset_list_scroll();
@@ -55,7 +55,7 @@ impl AppState {
         if self.panel_open {
             return self.handle_panel_filter_key(ev, tx);
         }
-        if self.scope == Scope::Emoji
+        if self.search.scope == Scope::Emoji
             && self.subview.is_none()
             && self.handle_emoji_picker_key(ev, tx)
         {
@@ -125,7 +125,7 @@ impl AppState {
         // Alt+1..9 opens the corresponding numbered result directly. Action Drawer, modals,
         // subviews, and the Emoji grid keep their own keyboard models.
         if let Some(index) = alt_result_index(ev) {
-            if self.scope != Scope::Emoji && index < self.results.len() {
+            if self.search.scope != Scope::Emoji && index < self.search.results.len() {
                 self.activate_index(index, tx);
             }
             return true;
@@ -174,8 +174,9 @@ impl AppState {
         }
         if ev.key == Key::Right
             && !(ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.shift)
-            && self.query.anchor == self.query.focus
-            && (self.query.text.is_empty() || self.query.focus == self.query.text.len())
+            && self.search.query.anchor == self.search.query.focus
+            && (self.search.query.text.is_empty()
+                || self.search.query.focus == self.search.query.text.len())
             && self.selected_row().is_some()
             && self.open_panel(tx)
         {
@@ -199,7 +200,7 @@ impl AppState {
                     self.move_selection(-1, tx);
                     return true;
                 }
-                't' if self.scope == Scope::Clipboard => {
+                't' if self.search.scope == Scope::Clipboard => {
                     self.cycle_clip_filter(tx);
                     return true;
                 }
@@ -298,7 +299,7 @@ impl AppState {
             self.toggle_settings(tx);
             return true;
         }
-        if self.scope == Scope::Emoji
+        if self.search.scope == Scope::Emoji
             && let Some(ch) = ctrl_char(ev)
         {
             let dropdown = match ch {

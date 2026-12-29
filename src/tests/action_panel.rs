@@ -26,7 +26,7 @@ fn action_panel_drawer_is_hidden_by_default_and_opens_from_triggers() {
     send(&mut rt, key(Key::Left));
     assert!(!rt.state.panel_open);
     assert_eq!(rt.presented_focus_key(), Some("query"));
-    assert_eq!(rt.state.query.text, "");
+    assert_eq!(rt.state.search.query.text, "");
     assert!(rt.state.visible);
     assert!(rt.find("action-panel").is_none());
 
@@ -88,28 +88,28 @@ fn right_arrow_only_enters_action_panel_at_query_end() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "visual code");
     rt.update(|s, _| {
-        s.query.anchor = 2;
-        s.query.focus = 2;
+        s.search.query.anchor = 2;
+        s.search.query.focus = 2;
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
     assert!(!rt.state.panel_open, "Right inside query moves the caret");
-    assert_eq!(rt.state.query.focus, 3);
-    assert_eq!(rt.state.query.text, "visual code");
+    assert_eq!(rt.state.search.query.focus, 3);
+    assert_eq!(rt.state.search.query.text, "visual code");
 
     // A selection also keeps normal text editing behaviour.
     rt.update(|s, _| {
-        s.query.anchor = 0;
-        s.query.focus = 6;
+        s.search.query.anchor = 0;
+        s.search.query.focus = 6;
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
     assert!(!rt.state.panel_open);
 
     rt.update(|s, _| {
-        let end = s.query.text.len();
-        s.query.anchor = end;
-        s.query.focus = end;
+        let end = s.search.query.text.len();
+        s.search.query.anchor = end;
+        s.search.query.focus = end;
     });
     rt.frame(1.0 / 60.0);
     send(&mut rt, key(Key::Right));
@@ -136,14 +136,14 @@ fn clipboard_view_keeps_preview_and_action_panel_side_by_side() {
     assert!(!rt.state.panel_open);
     assert!(rt.find("action-panel").is_none());
     assert_eq!(rt.presented_focus_key(), Some("query"));
-    assert_eq!(rt.state.scope, Scope::Clipboard);
+    assert_eq!(rt.state.search.scope, Scope::Clipboard);
 }
 
 #[test]
 fn ctrl_k_opens_contextual_action_panel_and_executes_copy_path() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "visual");
-    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    assert_eq!(rt.state.search.results[0].title, "Visual Studio Code");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(rt.state.panel_open);
     assert!(rt.find("action-panel").is_some());
@@ -254,11 +254,12 @@ fn action_panel_uninstall_flow_confirms_and_reports_errors() {
     paste(&mut rt, "uninstall");
     let index = rt
         .state
+        .search
         .results
         .iter()
         .position(|row| row.title == "Uninstall Helper" && row.kind == RowKind::App)
         .expect("noise app row should be revealed by searching uninstall");
-    rt.update(|s, _| s.selected = index);
+    rt.update(|s, _| s.search.selected = index);
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(rt.state.panel_open);
     assert!(
@@ -311,7 +312,7 @@ fn packaged_app_uninstall_starts_background_removal_and_completes() {
     });
     host.set_uninstall_outcome(crate::platform::UninstallOutcome::Started);
     paste(&mut rt, "zcalc");
-    assert_eq!(rt.state.results[0].id, "uwp-zeta");
+    assert_eq!(rt.state.search.results[0].id, "uwp-zeta");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     paste(&mut rt, "uninstall");
     send(&mut rt, key(Key::Enter));
@@ -391,7 +392,7 @@ fn packaged_app_uninstall_starts_background_removal_and_completes() {
 fn classic_uninstall_completion_prunes_cached_app_immediately() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "visual");
-    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    assert_eq!(rt.state.search.results[0].title, "Visual Studio Code");
     let shortcut = rt
         .state
         .catalog
@@ -414,6 +415,7 @@ fn classic_uninstall_completion_prunes_cached_app_immediately() {
     );
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .all(|row| row.title != "Visual Studio Code"),
@@ -474,7 +476,7 @@ fn launching_dead_shortcut_with_existing_lnk_prunes_catalog_entry() {
     host.set_shortcut_dead(&shortcut, true);
     host.set_launch_error(Some("file not found (error 2)"));
     paste(&mut rt, "visual");
-    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    assert_eq!(rt.state.search.results[0].title, "Visual Studio Code");
     let before_refresh = host.refresh_apps_calls();
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
@@ -489,6 +491,7 @@ fn launching_dead_shortcut_with_existing_lnk_prunes_catalog_entry() {
     );
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .all(|row| row.title != "Visual Studio Code")
@@ -507,7 +510,7 @@ fn launching_missing_app_shortcut_prunes_stale_catalog_entry() {
     let (mut rt, host) = runtime();
     host.set_launch_error(Some("file not found (error 2)"));
     paste(&mut rt, "visual");
-    assert_eq!(rt.state.results[0].title, "Visual Studio Code");
+    assert_eq!(rt.state.search.results[0].title, "Visual Studio Code");
     let before_refresh = host.refresh_apps_calls();
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.visible);
@@ -521,6 +524,7 @@ fn launching_missing_app_shortcut_prunes_stale_catalog_entry() {
     );
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .all(|row| row.title != "Visual Studio Code")
@@ -539,7 +543,7 @@ fn action_panel_filters_actions_by_typing_and_clears_on_close() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "win ");
     paste(&mut rt, "terminal");
-    assert_eq!(rt.state.results[0].title, "Windows Terminal");
+    assert_eq!(rt.state.search.results[0].title, "Windows Terminal");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(rt.state.panel_open);
     assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
@@ -641,7 +645,7 @@ fn action_panel_filters_and_runs_clipboard_transform() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "cb ");
     send(&mut rt, key(Key::Down));
-    assert_eq!(rt.state.results[1].id, "clip-demo-2");
+    assert_eq!(rt.state.search.results[1].id, "clip-demo-2");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     assert!(
         rt.state.panel_actions.len() > 10,
@@ -711,8 +715,8 @@ fn action_panel_runs_as_administrator_and_handles_cancellation() {
 fn action_panel_pins_hides_and_restores_items() {
     let (mut rt, _host) = runtime();
     paste(&mut rt, "calculator");
-    assert_eq!(rt.state.results[0].title, "Calculator");
-    let app_id = rt.state.results[0].id.clone();
+    assert_eq!(rt.state.search.results[0].title, "Calculator");
+    let app_id = rt.state.search.results[0].id.clone();
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     let index = rt
         .state
@@ -725,7 +729,7 @@ fn action_panel_pins_hides_and_restores_items() {
     }
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.local.is_pinned(&app_id));
-    assert_eq!(rt.state.query.text, "calculator", "pin keeps query");
+    assert_eq!(rt.state.search.query.text, "calculator", "pin keeps query");
     assert!(!rt.state.panel_open);
 
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
@@ -741,7 +745,7 @@ fn action_panel_pins_hides_and_restores_items() {
     send(&mut rt, key(Key::Enter));
     assert!(rt.state.local.is_hidden(&app_id));
     assert!(!rt.state.local.is_pinned(&app_id), "hiding unpins");
-    assert!(rt.state.results.iter().all(|r| r.id != app_id));
+    assert!(rt.state.search.results.iter().all(|r| r.id != app_id));
 
     // Restore from Settings → Hidden & Pinned.
     rt.update(|s, tx| s.open_subview(SubView::HiddenPinned, tx));
@@ -758,7 +762,7 @@ fn kill_process_requires_confirmation_and_then_terminates() {
     let (mut rt, host) = runtime();
     paste(&mut rt, "win ");
     paste(&mut rt, "terminal");
-    assert_eq!(rt.state.results[0].title, "Windows Terminal");
+    assert_eq!(rt.state.search.results[0].title, "Windows Terminal");
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
     let index = rt
         .state

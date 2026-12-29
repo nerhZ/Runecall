@@ -478,15 +478,15 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
         && !s.plugin_view_is_form()
     {
         if let Some(text) = plain_text_key(ev) {
-            s.query.focused = true;
-            s.query.insert(&text);
+            s.search.query.focused = true;
+            s.search.query.insert(&text);
             s.on_query_changed(tx);
             tx.focus("query", false);
             return true;
         }
         if plain_edit_key(ev) {
-            s.query.focused = true;
-            let _ = s.query.key(ev, None);
+            s.search.query.focused = true;
+            let _ = s.search.query.key(ev, None);
             s.on_query_changed(tx);
             tx.focus("query", false);
             return true;

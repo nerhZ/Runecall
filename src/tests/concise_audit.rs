@@ -289,9 +289,14 @@ fn concise_command_audit_covers_builtins_and_system_commands() {
         rt.update(|s, _| s.set_query_text(query));
         rt.frame(1.0 / 60.0);
         assert!(
-            rt.state.results.iter().any(|row| row.action == expected),
+            rt.state
+                .search
+                .results
+                .iter()
+                .any(|row| row.action == expected),
             "missing result {expected:?} for {query:?}; got {:?}",
             rt.state
+                .search
                 .results
                 .iter()
                 .map(|row| row.title.as_str())
@@ -420,6 +425,7 @@ fn concise_command_audit_covers_builtins_and_system_commands() {
         rt.frame(1.0 / 60.0);
         let row = rt
             .state
+            .search
             .results
             .first()
             .unwrap_or_else(|| panic!("missing result for {query:?}"));
@@ -434,6 +440,7 @@ fn concise_command_audit_covers_builtins_and_system_commands() {
     rt.frame(1.0 / 60.0);
     assert!(
         rt.state
+            .search
             .results
             .iter()
             .any(|row| row.kind == RowKind::Emoji),
