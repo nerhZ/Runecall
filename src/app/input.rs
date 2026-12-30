@@ -89,6 +89,9 @@ impl AppState {
             return true;
         }
         if self.overlays.subview == Some(SubView::Weather) {
+            if self.handle_weather_shortcut(ev, tx) {
+                return true;
+            }
             if ev.key == Key::Tab && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift
             {
                 let unit = if self.weather_display_imperial() {
@@ -300,6 +303,24 @@ impl AppState {
             Key::Tab => true,
             _ => false,
         }
+    }
+
+    pub(crate) fn handle_weather_shortcut(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.overlays.subview != Some(SubView::Weather)
+            || self.overlays.modal != Modal::None
+            || self.overlays.panel_open
+        {
+            return false;
+        }
+        if ctrl_char(ev) == Some('p') {
+            self.toggle_weather_pin(tx);
+            return true;
+        }
+        if let Some(index) = alt_result_index(ev) {
+            self.select_weather_pin(index, tx);
+            return true;
+        }
+        false
     }
 
     /// Key handler for the Action Panel filter input. Unhandled keys edit the filter text.

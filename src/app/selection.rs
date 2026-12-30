@@ -286,6 +286,11 @@ impl AppState {
 
     pub(super) fn handle_emoji_picker_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let ctrl = ev.mods.ctrl || ev.mods.cmd;
+        if ctrl_char(ev) == Some('p') {
+            self.search.emoji_menu = None;
+            self.run_panel_action(PanelAction::TogglePin, tx);
+            return true;
+        }
         if ctrl && ev.mods.shift && !ev.mods.alt {
             let ch = match &ev.key {
                 Key::Command(c) => Some(*c),
@@ -294,16 +299,14 @@ impl AppState {
             };
             if let Some(ch) = ch {
                 match ch.to_ascii_lowercase() {
-                    'p' => {
-                        self.search.emoji_menu = None;
-                        self.run_panel_action(PanelAction::TogglePin, tx);
-                        return true;
-                    }
                     'v' => {
                         self.search.emoji_menu = None;
                         self.run_panel_action(PanelAction::PasteEmoji, tx);
                         return true;
                     }
+                    // Pin moved to plain Ctrl+P; keep the old chord from reaching the shared
+                    // Action Panel pin shortcut in the emoji grid.
+                    'p' => return true,
                     _ => {}
                 }
             }

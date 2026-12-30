@@ -117,6 +117,22 @@ pub fn scene_weather_view(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+pub fn scene_weather_pins(state: &mut AppState) {
+    scene_weather_view(state);
+    for (name, code, latitude, longitude) in [
+        ("London", "GB", 51.5072, -0.1276),
+        ("New York", "US", 40.7128, -74.0060),
+        ("Tokyo", "JP", 35.6762, 139.6503),
+        ("Paris", "FR", 48.8566, 2.3522),
+        ("Sydney", "AU", -33.8688, 151.2093),
+    ] {
+        let snapshot = demo_weather_snapshot(state.now, Some((name, code, latitude, longitude)));
+        state.weather.cache.upsert(snapshot.clone());
+        state.weather.cache.toggle_pin(snapshot.place);
+    }
+    state.refresh_overlays();
+}
+
 /// Exercises the rolling two-digit temperature transition (9 -> 11).
 pub fn scene_weather_roll(state: &mut AppState) {
     scene_weather_view(state);

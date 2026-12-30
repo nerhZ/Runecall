@@ -677,7 +677,7 @@ pub(super) fn emoji_footer(s: &AppState) -> El {
                 "Tab",
                 if is_emoticons { "Emoji" } else { "Emoticons" },
             ))
-            .child(footer_hint("Ctrl+Shift+P", pin_label))
+            .child(footer_hint("Ctrl+P", pin_label))
             .child(footer_hint("Ctrl+Shift+V", "Paste"))
             .child(footer_hint("Ctrl+T", "Category"));
         if !is_emoticons {

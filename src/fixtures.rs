@@ -110,6 +110,7 @@ pub const SCENES: &[Scene] = &[
     ("color-palette", scene_color_palette),
     ("weather-card", scene_weather_card),
     ("weather-view", scene_weather_view),
+    ("weather-pins", scene_weather_pins),
     ("weather-roll", scene_weather_roll),
     ("weather-city-search", scene_weather_city_search),
     ("patch-notes", scene_patch_notes),

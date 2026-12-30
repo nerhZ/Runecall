@@ -30,6 +30,8 @@ pub const HOURLY_COLUMNS: usize = 8;
 pub const DAILY_DAYS: usize = 5;
 /// Maximum number of recent place snapshots kept in the on-disk cache.
 pub const MAX_CACHED_SNAPSHOTS: usize = 8;
+/// Maximum number of pinned locations shown in the weather view.
+pub const MAX_PINNED_LOCATIONS: usize = 5;
 
 const CACHE_VERSION: u32 = 1;
 
@@ -101,6 +103,36 @@ impl WeatherPlace {
             self.name.clone()
         } else {
             format!("{}, {}", self.name, self.country_code)
+        }
+    }
+
+    /// Compact uppercase label for pinned-location chips, e.g. `LON, GB` or `NY, US`.
+    pub fn pin_label(&self) -> String {
+        let words: Vec<&str> = self
+            .name
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let mut label = String::new();
+        if words.len() <= 1 {
+            for ch in self.name.chars().filter(|c| c.is_alphanumeric()).take(3) {
+                label.extend(ch.to_uppercase());
+            }
+        } else {
+            for word in words.iter().take(3) {
+                if let Some(ch) = word.chars().next() {
+                    label.extend(ch.to_uppercase());
+                }
+            }
+        }
+        if label.is_empty() {
+            label.push('?');
+        }
+        let country = self.country_code.trim();
+        if country.is_empty() {
+            label
+        } else {
+            format!("{label}, {}", country.to_uppercase())
         }
     }
 
@@ -221,7 +253,15 @@ impl WeatherSnapshot {
     }
 }
 
-/// Persisted weather cache: the last auto-location plus recent forecast snapshots.
+/// Outcome of toggling a location in the pinned-location list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinToggle {
+    Pinned,
+    Unpinned,
+    Full,
+}
+
+/// Persisted weather cache: the last auto-location, pinned locations, and recent forecasts.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WeatherCache {
@@ -232,6 +272,8 @@ pub struct WeatherCache {
     pub auto_source: Option<String>,
     /// User-chosen city. `None` follows the auto-located place.
     pub selected_location: Option<WeatherPlace>,
+    /// Locations pinned in the weather view, in shortcut order.
+    pub pinned_locations: Vec<WeatherPlace>,
     pub snapshots: Vec<WeatherSnapshot>,
 }
 
@@ -245,6 +287,33 @@ impl WeatherCache {
     pub fn snapshot_at(&self, place: &WeatherPlace) -> Option<&WeatherSnapshot> {
         let key = place.key();
         self.snapshots.iter().find(|s| s.place.key() == key)
+    }
+
+    pub fn is_pinned(&self, place: &WeatherPlace) -> bool {
+        let key = place.key();
+        self.pinned_locations
+            .iter()
+            .any(|pinned| pinned.key() == key)
+    }
+
+    /// Toggle a location in the pinned list, capped at [`MAX_PINNED_LOCATIONS`].
+    pub fn toggle_pin(&mut self, place: WeatherPlace) -> PinToggle {
+        let key = place.key();
+        if let Some(index) = self
+            .pinned_locations
+            .iter()
+            .position(|pinned| pinned.key() == key)
+        {
+            self.pinned_locations.remove(index);
+            self.version = CACHE_VERSION;
+            PinToggle::Unpinned
+        } else if self.pinned_locations.len() >= MAX_PINNED_LOCATIONS {
+            PinToggle::Full
+        } else {
+            self.pinned_locations.push(place);
+            self.version = CACHE_VERSION;
+            PinToggle::Pinned
+        }
     }
 
     /// Find a cached city forecast by query, newest first, using Unicode-aware lowercase
@@ -323,6 +392,17 @@ pub fn load_cache(path: &Path) -> Result<WeatherCache, String> {
         return Ok(WeatherCache::default());
     }
     cache.snapshots.truncate(MAX_CACHED_SNAPSHOTS);
+    let mut seen = Vec::new();
+    cache.pinned_locations.retain(|place| {
+        let key = place.key();
+        if seen.contains(&key) {
+            false
+        } else {
+            seen.push(key);
+            true
+        }
+    });
+    cache.pinned_locations.truncate(MAX_PINNED_LOCATIONS);
     Ok(cache)
 }
 
@@ -1369,5 +1449,109 @@ mod tests {
         let mut updated = loaded;
         updated.upsert(snapshot.clone());
         assert_eq!(updated.snapshots[0].place.name, "London");
+    }
+
+    #[test]
+    fn pin_label_uses_three_letters_or_word_initials_with_country() {
+        assert_eq!(place().pin_label(), "LON, GB");
+        let new_york = WeatherPlace {
+            name: "New York".to_owned(),
+            admin1: Some("New York".to_owned()),
+            country: Some("United States".to_owned()),
+            country_code: "us".to_owned(),
+            latitude: 40.7128,
+            longitude: -74.0060,
+        };
+        assert_eq!(new_york.pin_label(), "NY, US");
+        let san_francisco = WeatherPlace {
+            name: "San Francisco".to_owned(),
+            country_code: "US".to_owned(),
+            ..new_york.clone()
+        };
+        assert_eq!(san_francisco.pin_label(), "SF, US");
+        let local = WeatherPlace {
+            name: "Dunstable".to_owned(),
+            country_code: String::new(),
+            ..place()
+        };
+        assert_eq!(local.pin_label(), "DUN");
+    }
+
+    #[test]
+    fn pinned_locations_toggle_cap_persist_and_load_cleanly() {
+        let mut cache = WeatherCache::default();
+        let places: Vec<WeatherPlace> = (0..6)
+            .map(|index| WeatherPlace {
+                name: format!("City {index}"),
+                country_code: "GB".to_owned(),
+                latitude: 51.0 + index as f64,
+                longitude: -0.1,
+                ..WeatherPlace::default()
+            })
+            .collect();
+        for place in &places[..MAX_PINNED_LOCATIONS] {
+            assert_eq!(cache.toggle_pin(place.clone()), PinToggle::Pinned);
+        }
+        assert_eq!(cache.pinned_locations.len(), MAX_PINNED_LOCATIONS);
+        assert_eq!(
+            cache.toggle_pin(places[MAX_PINNED_LOCATIONS].clone()),
+            PinToggle::Full
+        );
+        assert_eq!(cache.toggle_pin(places[0].clone()), PinToggle::Unpinned);
+        assert!(!cache.is_pinned(&places[0]));
+        assert_eq!(cache.toggle_pin(places[0].clone()), PinToggle::Pinned);
+        assert!(cache.is_pinned(&places[0]));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("weather_cache.json");
+        // Oversized or duplicated pin lists are normalized when loaded.
+        let mut oversized = cache.clone();
+        oversized.pinned_locations.push(places[5].clone());
+        oversized.pinned_locations.push(places[0].clone());
+        save_cache(&path, &oversized).unwrap();
+        let loaded = load_cache(&path).unwrap();
+        assert_eq!(loaded.pinned_locations.len(), MAX_PINNED_LOCATIONS);
+        assert_eq!(
+            loaded
+                .pinned_locations
+                .iter()
+                .filter(|place| place.key() == places[0].key())
+                .count(),
+            1
+        );
+
+        // Duplicates before the cap must not displace later unique pins when loading.
+        let mut duplicate_first = cache.clone();
+        duplicate_first.pinned_locations = vec![
+            places[0].clone(),
+            places[0].clone(),
+            places[1].clone(),
+            places[2].clone(),
+            places[3].clone(),
+            places[4].clone(),
+        ];
+        save_cache(&path, &duplicate_first).unwrap();
+        let loaded = load_cache(&path).unwrap();
+        assert_eq!(
+            loaded
+                .pinned_locations
+                .iter()
+                .map(|place| place.key())
+                .collect::<Vec<_>>(),
+            places[..MAX_PINNED_LOCATIONS]
+                .iter()
+                .map(|place| place.key())
+                .collect::<Vec<_>>()
+        );
+
+        let legacy_value = serde_json::json!({
+            "version": CACHE_VERSION,
+            "auto_location": place(),
+            "snapshots": [],
+        });
+        let legacy_path = dir.path().join("legacy_weather_cache.json");
+        std::fs::write(&legacy_path, serde_json::to_vec(&legacy_value).unwrap()).unwrap();
+        let legacy = load_cache(&legacy_path).unwrap();
+        assert!(legacy.pinned_locations.is_empty());
     }
 }

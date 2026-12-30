@@ -833,6 +833,256 @@ fn compact_city_error_clears_loading_with_cached_local() {
 }
 
 #[test]
+fn weather_pins_toggle_with_ctrl_p_and_persist() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache_path = temp.path().join("weather_cache.json");
+    let (mut rt, _host) = runtime();
+    rt.state.paths.weather_cache = Some(cache_path.clone());
+    rt.update(|s, _| fixtures::scene_weather_view(s));
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.find("weather-pin-toggle").is_some());
+    assert!(rt.find("weather-footer-pins").is_none());
+    let ctrl_p = with_mods(
+        Key::Text("p".into()),
+        Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        },
+    );
+
+    send(&mut rt, ctrl_p.clone());
+    assert_eq!(
+        rt.state
+            .weather
+            .cache
+            .pinned_locations
+            .iter()
+            .map(|place| place.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["London"]
+    );
+    assert!(rt.find("weather-pin-1").is_some());
+    assert!(rt.find("weather-footer-pins").is_some());
+    let persisted = crate::eval::live::weather::load_cache(&cache_path).unwrap();
+    assert_eq!(persisted.pinned_locations.len(), 1);
+    assert_eq!(persisted.pinned_locations[0].name, "London");
+
+    send(&mut rt, ctrl_p);
+    assert!(rt.state.weather.cache.pinned_locations.is_empty());
+    assert!(rt.find("weather-footer-pins").is_none());
+    let persisted = crate::eval::live::weather::load_cache(&cache_path).unwrap();
+    assert!(persisted.pinned_locations.is_empty());
+
+    // The pin button next to the location toggles the same state.
+    tap_key(&mut rt, "weather-pin-toggle");
+    assert_eq!(rt.state.weather.cache.pinned_locations.len(), 1);
+    tap_key(&mut rt, "weather-pin-toggle");
+    assert!(rt.state.weather.cache.pinned_locations.is_empty());
+}
+
+#[test]
+fn weather_alt_number_and_chips_navigate_pinned_locations() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        fixtures::scene_weather_view(s);
+        for (name, code, latitude, longitude) in [
+            ("New York", "US", 40.7128, -74.0060),
+            ("Tokyo", "JP", 35.6762, 139.6503),
+        ] {
+            let snapshot =
+                fixtures::demo_weather_snapshot(s.now, Some((name, code, latitude, longitude)));
+            s.weather.cache.upsert(snapshot.clone());
+            s.weather.cache.toggle_pin(snapshot.place);
+        }
+        let london = s.weather.cache.auto_location.clone().unwrap();
+        s.weather.cache.pinned_locations.insert(0, london);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find("weather-pin-1").is_some());
+    assert!(rt.find("weather-pin-2").is_some());
+    assert!(rt.find("weather-pin-3").is_some());
+
+    let alt_2 = with_mods(
+        Key::Text("2".into()),
+        Mods {
+            alt: true,
+            ..Mods::NONE
+        },
+    );
+    send(&mut rt, alt_2);
+    assert_eq!(
+        rt.state
+            .weather
+            .selected
+            .as_ref()
+            .map(|place| place.name.as_str()),
+        Some("New York")
+    );
+    assert_eq!(
+        rt.state
+            .weather
+            .cache
+            .selected_location
+            .as_ref()
+            .map(|place| place.name.as_str()),
+        Some("New York")
+    );
+
+    tap_key(&mut rt, "weather-pin-1");
+    assert_eq!(
+        rt.state
+            .weather
+            .selected
+            .as_ref()
+            .map(|place| place.name.as_str()),
+        Some("London")
+    );
+
+    let alt_9 = with_mods(
+        Key::Text("9".into()),
+        Mods {
+            alt: true,
+            ..Mods::NONE
+        },
+    );
+    send(&mut rt, alt_9);
+    assert_eq!(
+        rt.state
+            .weather
+            .selected
+            .as_ref()
+            .map(|place| place.name.as_str()),
+        Some("London"),
+        "an unbound Alt+number must not change the selected location"
+    );
+}
+
+#[test]
+fn weather_limits_pins_to_five_and_fits_the_bottom_bar() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        fixtures::scene_weather_view(s);
+        let london = s.weather.cache.auto_location.clone().unwrap();
+        s.weather.cache.toggle_pin(london);
+        for (index, (name, code, latitude, longitude)) in [
+            ("New York", "US", 40.7128, -74.0060),
+            ("Tokyo", "JP", 35.6762, 139.6503),
+            ("Paris", "FR", 48.8566, 2.3522),
+            ("Sydney", "AU", -33.8688, 151.2093),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let snapshot =
+                fixtures::demo_weather_snapshot(s.now, Some((name, code, latitude, longitude)));
+            s.weather.cache.upsert(snapshot.clone());
+            s.weather.cache.toggle_pin(snapshot.place);
+            assert_eq!(s.weather.cache.pinned_locations.len(), index + 2);
+        }
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.weather.cache.pinned_locations.len(), 5);
+    let footer = rt.presented("footer").expect("footer laid out").0;
+    let right = rt
+        .presented("footer-right")
+        .expect("footer right laid out")
+        .0;
+    assert!(rt.find("weather-footer-pins").is_some());
+    let pins_group = rt
+        .presented("weather-footer-pins")
+        .expect("pins group laid out")
+        .0;
+    let first = rt.presented("weather-pin-1").expect("pin 1 laid out").0;
+    let fifth = rt.presented("weather-pin-5").expect("pin 5 laid out").0;
+    assert!(
+        (pins_group[0] - (footer[0] + 14.0)).abs() < 0.5,
+        "pins should be stuck to the left edge: footer={footer:?} pins={pins_group:?}"
+    );
+    assert!(
+        first[0] >= footer[0] && fifth[0] + fifth[2] <= right[0] - 1.0,
+        "five pins should fit in the footer before the right-side controls: footer={footer:?} right={right:?} first={first:?} fifth={fifth:?}"
+    );
+    assert!(
+        first[0] >= footer[0] + 13.5
+            && right[0] >= footer[0] + footer[2] / 2.0
+            && right[0] + right[2] <= footer[0] + footer[2] - 13.5,
+        "standard controls should stay right-aligned: footer={footer:?} right={right:?}"
+    );
+    assert!(
+        fifth[0] >= first[0] + first[2] + 3.0,
+        "pin items should not overlap: first={first:?} fifth={fifth:?}"
+    );
+
+    rt.update(|s, _| {
+        let place = s
+            .weather
+            .cache
+            .snapshot_for_city("London")
+            .expect("London snapshot")
+            .place
+            .clone();
+        s.weather.city_query = rune::TextEdit::new("London");
+        s.weather.search_results = vec![place];
+        s.weather.search_selected = 0;
+        s.invalidate_snapshot();
+        s.recompute(false);
+    });
+    settle(&mut rt);
+    assert!(rt.state.weather_search_active());
+    let right = rt
+        .presented("footer-right")
+        .expect("footer right laid out")
+        .0;
+    let fifth = rt.presented("weather-pin-5").expect("pin 5 laid out").0;
+    assert!(
+        fifth[0] + fifth[2] <= right[0] - 1.0,
+        "pins should remain clear of the search controls on the right: right={right:?} fifth={fifth:?}"
+    );
+    assert!(
+        right[0] >= footer[0] + footer[2] / 2.0
+            && right[0] + right[2] <= footer[0] + footer[2] - 13.5,
+        "search controls should stay right-aligned: footer={footer:?} right={right:?}"
+    );
+    rt.update(|s, tx| s.clear_weather_city_search(tx));
+    rt.frame(1.0 / 60.0);
+
+    rt.update(|s, tx| {
+        let extra = fixtures::demo_weather_snapshot(s.now, Some(("Berlin", "DE", 52.52, 13.405)));
+        let place = extra.place.clone();
+        s.weather.cache.upsert(extra);
+        s.select_weather_place(place, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    send(
+        &mut rt,
+        with_mods(
+            Key::Text("p".into()),
+            Mods {
+                ctrl: true,
+                cmd: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(rt.state.weather.cache.pinned_locations.len(), 5);
+    assert!(
+        !rt.state
+            .weather
+            .cache
+            .is_pinned(rt.state.weather.selected.as_ref().unwrap())
+    );
+    assert!(
+        rt.state
+            .overlays
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("5 pinned locations"))
+    );
+}
+
+#[test]
 fn weather_view_preserves_height_and_renders_details_in_the_existing_chrome() {
     let (mut rt, _host) = runtime();
     let assert_header = |rt: &Runtime<AppState>, symmetric: bool| {

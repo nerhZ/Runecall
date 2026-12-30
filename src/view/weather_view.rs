@@ -145,6 +145,51 @@ fn weather_metric(label: &'static str, value: String) -> El {
         )
 }
 
+fn weather_pin_toggle(s: &AppState, place: &weather::WeatherPlace) -> El {
+    let pinned = s.weather.cache.is_pinned(place);
+    let label = if pinned {
+        format!("Unpin {} (Ctrl+P)", place.short_label())
+    } else {
+        format!("Pin {} (Ctrl+P)", place.short_label())
+    };
+    row()
+        .key("weather-pin-toggle")
+        .role("button")
+        .label(label)
+        .size(22.0, 22.0)
+        .radius(6.0)
+        .center()
+        .fill(if pinned {
+            theme::alpha(theme::accent(), 0.18)
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if pinned {
+                theme::alpha(theme::accent(), 0.42)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover_fill(if pinned {
+            theme::alpha(theme::accent(), 0.24)
+        } else {
+            theme::veil(0.08)
+        })
+        .preserve_focus_on_press(true)
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.toggle_weather_pin(tx))
+        .child(crate::ui_icons::icon(
+            "pin",
+            12.0,
+            if pinned {
+                theme::accent_soft()
+            } else {
+                theme::muted()
+            },
+        ))
+}
+
 fn weather_hero(s: &AppState, snapshot: &weather::WeatherSnapshot, imperial: bool) -> El {
     let current = &snapshot.current;
     let unit = weather::temp_unit_label(imperial);
@@ -189,7 +234,7 @@ fn weather_hero(s: &AppState, snapshot: &weather::WeatherSnapshot, imperial: boo
                                         .color(theme::ink())
                                         .truncate(),
                                 )
-                                .child(crate::ui_icons::icon("chevron-down", 12.0, theme::muted())),
+                                .child(weather_pin_toggle(s, &snapshot.place)),
                         )
                         .child(
                             text(condition)

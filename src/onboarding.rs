@@ -876,7 +876,7 @@ fn slide_emoji_art(s: &AppState) -> El {
                         .truncate(),
                 )
                 .child(
-                    text("Enter Copy · Ctrl+Shift+P Pin".to_owned())
+                    text("Enter Copy · Ctrl+P Pin".to_owned())
                         .font(theme::style(8.5, 480.0))
                         .color(theme::faint()),
                 ),
@@ -1391,7 +1391,7 @@ fn slide_extra(s: &AppState, index: usize) -> El {
         6 => hint_row(&[
             ("Enter", "Copy emoji"),
             ("Ctrl+Shift+V", "Paste emoji"),
-            ("Ctrl+Shift+P", "Pin"),
+            ("Ctrl+P", "Pin"),
         ]),
         _ => hint_row(&[("Ctrl+,", "Settings"), ("Ctrl+/", "Guide & replay")]),
     }

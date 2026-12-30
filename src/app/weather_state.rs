@@ -559,6 +559,40 @@ impl AppState {
         self.select_weather_place(place, tx);
     }
 
+    pub fn toggle_weather_pin(&mut self, tx: &mut Tx) {
+        let Some(place) = self
+            .displayed_weather_snapshot()
+            .map(|snapshot| snapshot.place)
+        else {
+            return;
+        };
+        match self.weather.cache.toggle_pin(place) {
+            weather::PinToggle::Full => {
+                self.overlays.notice = Some(Notice::info(format!(
+                    "Up to {} pinned locations",
+                    weather::MAX_PINNED_LOCATIONS
+                )));
+            }
+            weather::PinToggle::Pinned | weather::PinToggle::Unpinned => {
+                self.overlays.notice = None;
+                self.persist_weather_cache();
+            }
+        }
+        self.invalidate_snapshot();
+        if self.visible {
+            self.recompute(false);
+        }
+        tx.focus("query", false);
+    }
+
+    pub fn select_weather_pin(&mut self, index: usize, tx: &mut Tx) -> bool {
+        let Some(place) = self.weather.cache.pinned_locations.get(index).cloned() else {
+            return false;
+        };
+        self.select_weather_place(place, tx);
+        true
+    }
+
     pub fn set_weather_unit(&mut self, unit: weather::WeatherUnit, tx: &mut Tx) {
         if self.settings.evaluation.weather_unit == unit {
             return;

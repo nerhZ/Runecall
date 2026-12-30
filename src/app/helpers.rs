@@ -475,6 +475,9 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
     if s.overlays.subview == Some(SubView::Plugin) && s.handle_plugin_key(ev, tx) {
         return true;
     }
+    if s.overlays.subview == Some(SubView::Weather) && s.handle_weather_shortcut(ev, tx) {
+        return true;
+    }
     if ev.key == Key::Escape {
         s.handle_escape(tx);
         return true;

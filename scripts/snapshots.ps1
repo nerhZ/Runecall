@@ -90,6 +90,7 @@ $allScenes = @(
     "files",
     "weather-card",
     "weather-view",
+    "weather-pins",
     "weather-city-search",
     "preview-window",
     "paused",

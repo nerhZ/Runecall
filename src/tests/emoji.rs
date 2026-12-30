@@ -175,13 +175,18 @@ fn emoji_pin_and_paste_keybinds_work() {
         shift: true,
         ..Mods::NONE
     };
-    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    send(&mut rt, with_mods(Key::Command('p'), ctrl()));
     assert!(rt.state.local.is_pinned(&pinned_id));
     assert!(rt.state.search.results[0].pinned);
     assert!(rt.state.visible);
-    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    send(&mut rt, with_mods(Key::Command('p'), ctrl()));
     assert!(!rt.state.local.is_pinned(&pinned_id));
     send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    assert!(
+        !rt.state.local.is_pinned(&pinned_id),
+        "Ctrl+Shift+P must no longer pin emoji"
+    );
+    send(&mut rt, with_mods(Key::Command('p'), ctrl()));
     assert!(rt.state.local.is_pinned(&pinned_id));
 
     send(&mut rt, with_mods(Key::Command('v'), ctrl_shift));
@@ -220,15 +225,9 @@ fn emoji_variant_pin_state_matches_toggled_identity() {
         s.set_query_text("waving hand");
     });
     rt.frame(1.0 / 60.0);
-    let ctrl_shift = Mods {
-        ctrl: true,
-        cmd: true,
-        shift: true,
-        ..Mods::NONE
-    };
     let base_id = rt.state.search.results[0].id.clone();
     assert_eq!(base_id, "emoji:1f44b");
-    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    send(&mut rt, with_mods(Key::Command('p'), ctrl()));
     assert!(rt.state.local.is_pinned(&base_id));
 
     rt.update(|s, _| s.set_query_text("waving hand dark skin"));
@@ -246,7 +245,7 @@ fn emoji_variant_pin_state_matches_toggled_identity() {
         "pinning the base emoji must not mark a variant row pinned"
     );
     rt.update(|s, _| s.search.selected = variant_pos);
-    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    send(&mut rt, with_mods(Key::Command('p'), ctrl()));
     assert!(rt.state.local.is_pinned(variant_id));
     assert!(
         rt.state
@@ -256,7 +255,7 @@ fn emoji_variant_pin_state_matches_toggled_identity() {
             .find(|row| row.id == variant_id)
             .is_some_and(|row| row.pinned)
     );
-    send(&mut rt, with_mods(Key::Command('p'), ctrl_shift));
+    send(&mut rt, with_mods(Key::Command('p'), ctrl()));
     assert!(!rt.state.local.is_pinned(variant_id));
     assert!(rt.state.local.is_pinned(&base_id));
 }

@@ -121,6 +121,61 @@ pub(super) fn contextual_footer_shortcuts(s: &AppState) -> Vec<(&'static str, &'
     out
 }
 
+fn weather_footer_pins(s: &AppState, active_key: Option<&str>) -> Option<El> {
+    if s.weather.cache.pinned_locations.is_empty() {
+        return None;
+    }
+    let mut pins = row()
+        .key("weather-footer-pins")
+        .gap(6.0)
+        .center_y()
+        .child(footer_keycap("Alt"));
+    for (index, place) in s.weather.cache.pinned_locations.iter().enumerate() {
+        let active = active_key.is_some_and(|key| key == place.key());
+        let place_on_press = place.clone();
+        pins = pins.child(
+            row()
+                .key(format!("weather-pin-{}", index + 1))
+                .role("button")
+                .label(format!(
+                    "Go to pinned location {}: {}",
+                    index + 1,
+                    place.short_label()
+                ))
+                .h(24.0)
+                .px(4.0)
+                .gap(4.0)
+                .radius(5.0)
+                .center_y()
+                .fill(if active {
+                    theme::alpha(theme::accent(), 0.14)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(if active {
+                    theme::alpha(theme::accent(), 0.20)
+                } else {
+                    theme::veil(0.07)
+                })
+                .preserve_focus_on_press(true)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                    s.select_weather_place(place_on_press.clone(), tx);
+                })
+                .child(footer_keycap(&(index + 1).to_string()))
+                .child(
+                    text(place.pin_label())
+                        .font(theme::style(10.0, 620.0))
+                        .color(if active {
+                            theme::accent_soft()
+                        } else {
+                            theme::muted()
+                        }),
+                ),
+        );
+    }
+    Some(pins)
+}
+
 pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
     if s.search.scope == Scope::Emoji && s.overlays.subview.is_none() && !s.overlays.panel_open {
         return emoji_footer(s);
@@ -179,16 +234,33 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 .weather
                 .inflight
                 .contains(&s.weather_inflight_key_selected());
-            hints = hints
+            let active_place = s
+                .displayed_weather_snapshot()
+                .map(|snapshot| snapshot.place);
+            let active_key = active_place.as_ref().map(|place| place.key());
+            if let Some(pins) = weather_footer_pins(s, active_key.as_deref()) {
+                hints = hints.child(pins);
+            }
+            right = right
                 .child(weather_attribution(loading))
                 .child(footer_hint("Tab", "Units"));
             if s.weather_search_active() {
-                hints = hints
+                right = right
                     .child(footer_hint("Esc", "Clear"))
                     .child(footer_hint("↑↓", "Select"))
                     .child(footer_hint("Enter", "Select city"));
             } else {
-                hints = hints.child(footer_hint("Esc", "Back"));
+                right = right.child(footer_hint("Esc", "Back"));
+                if let Some(place) = active_place.as_ref() {
+                    right = right.child(footer_hint(
+                        "Ctrl+P",
+                        if s.weather.cache.is_pinned(place) {
+                            "Unpin"
+                        } else {
+                            "Pin"
+                        },
+                    ));
+                }
             }
             right = right.child(weather_data_attribution());
         } else if s.overlays.subview == Some(SubView::Plugin) {
