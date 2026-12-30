@@ -1,4 +1,12 @@
-use super::*;
+use super::AppState;
+use super::plugin_notice_from_toast;
+use crate::model::Notice;
+use crate::model::SubView;
+use crate::plugins::PluginHostEvent;
+use crate::plugins::PluginHostRequest;
+use rune::TextEdit;
+use rune::Tx;
+use runecall_plugin_proto::rpc::SearchChangedParams;
 
 impl AppState {
     /// Apply an async result delivered by the plugin worker.

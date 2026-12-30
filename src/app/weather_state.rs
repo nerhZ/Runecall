@@ -1,4 +1,10 @@
-use super::*;
+use super::AppState;
+use crate::eval::live::weather;
+use crate::model::Notice;
+use crate::model::Scope;
+use crate::model::SubView;
+use rune::TextEdit;
+use rune::Tx;
 
 impl AppState {
     pub(super) fn weather_result(

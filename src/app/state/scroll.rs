@@ -1,6 +1,7 @@
 //! Scroll viewport substate for AppState.
 
-use super::super::*;
+use crate::app::{ScrollFades, list_scrollbar_thumb};
+use rune::Live;
 
 /// Offset, range, measurement flag, and edge fades for a standard scrolling surface.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

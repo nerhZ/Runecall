@@ -1,4 +1,6 @@
-use super::*;
+use super::AppState;
+use crate::model::Notice;
+use rune::Tx;
 
 impl AppState {
     pub fn toggle_auto_update(&mut self) {

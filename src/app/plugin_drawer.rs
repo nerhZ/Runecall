@@ -1,4 +1,10 @@
-use super::*;
+use super::AppState;
+use super::ScrollFades;
+use super::preview_line;
+use crate::plugins::PluginHostRequest;
+use rune::Tx;
+use runecall_plugin_proto::rpc::ActionInvokedParams;
+use runecall_plugin_proto::ui::ActionKind as PluginActionKind;
 
 impl AppState {
     /// Stable identity of the top plugin view, used to detect navigation during drawer actions.

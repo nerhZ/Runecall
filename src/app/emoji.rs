@@ -1,4 +1,7 @@
-use super::*;
+use super::AppState;
+use crate::model::RowKind;
+use crate::model::Scope;
+use rune::Tx;
 
 impl AppState {
     pub fn emoji_pinned_count(&self) -> usize {

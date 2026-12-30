@@ -1,4 +1,8 @@
-use super::*;
+use super::AppState;
+use crate::model::SubView;
+use rune::Key;
+use rune::KeyEvent;
+use rune::Tx;
 
 impl AppState {
     /// Copy the selected palette colour hex and close with the shared HUD toast.

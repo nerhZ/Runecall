@@ -1,4 +1,10 @@
-use super::*;
+use super::AppState;
+use crate::plugins::PluginHostRequest;
+use rune::TextEdit;
+use rune::Tx;
+use runecall_plugin_proto::rpc::LoadMoreParams;
+use runecall_plugin_proto::rpc::SearchChangedParams;
+use runecall_plugin_proto::rpc::SelectionChangedParams;
 
 impl AppState {
     pub(super) fn clear_plugin_query(&mut self, tx: &mut Tx) {

@@ -1,4 +1,8 @@
-use super::*;
+use super::AppState;
+use crate::model::Notice;
+use rune::Tx;
+use runecall_plugin_proto::ui::Toast;
+use runecall_plugin_proto::ui::ToastStyle;
 
 impl AppState {
     pub(super) fn schedule_active_plugin_toast_dismiss(&mut self) {

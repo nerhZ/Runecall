@@ -1,4 +1,14 @@
-use super::*;
+use super::AppState;
+use super::is_uninstallable_app_target;
+use crate::model::Action;
+use crate::model::ClipEntry;
+use crate::model::LaunchTarget;
+use crate::model::PanelAction;
+use crate::model::ResultRow;
+use crate::model::RowKind;
+use rune::Tx;
+use std::path::Path;
+use std::path::PathBuf;
 
 impl AppState {
     pub(super) fn panel_actions_for(&self, row: &ResultRow) -> Vec<PanelAction> {

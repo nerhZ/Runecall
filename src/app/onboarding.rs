@@ -1,4 +1,9 @@
-use super::*;
+use super::AppState;
+use super::shortcut_string_from_event;
+use crate::model::Modal;
+use rune::Key;
+use rune::KeyEvent;
+use rune::Tx;
 
 impl AppState {
     pub(super) fn maybe_show_onboarding(&mut self, tx: &mut Tx) {

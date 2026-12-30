@@ -1,4 +1,16 @@
-use super::*;
+use super::AppState;
+use super::PluginPreferenceDraft;
+use crate::model::Notice;
+use crate::model::SettingsTab;
+use crate::model::SubView;
+use crate::plugins::DiscoveredPlugin;
+use crate::plugins::PluginHostRequest;
+use crate::plugins::PluginPaths;
+use crate::plugins::store::PluginStore;
+use rune::TextEdit;
+use rune::Tx;
+use runecall_plugin_proto::manifest::CommandMode;
+use std::collections::BTreeMap;
 
 impl AppState {
     /// Discovered plugins that are not disabled in local state.

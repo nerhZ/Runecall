@@ -1,4 +1,9 @@
-use super::*;
+use super::AppState;
+use crate::model::LaunchTarget;
+use crate::model::Notice;
+use crate::model::SubView;
+use rune::Tx;
+use std::sync::atomic::Ordering;
 
 impl AppState {
     pub fn start_screen_ocr(&mut self, tx: &mut Tx) {

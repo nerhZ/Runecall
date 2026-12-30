@@ -1,4 +1,13 @@
-use super::*;
+use super::AppState;
+use crate::model::FileEntry;
+use crate::model::Notice;
+use crate::model::SettingsTab;
+use crate::platform::FileScanRequest;
+use crate::platform::FileWatchRequest;
+use crate::platform::PrivilegedScanRequest;
+use rune::Tx;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 impl AppState {
     pub fn refresh_system_drives(&mut self) {

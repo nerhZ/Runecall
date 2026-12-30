@@ -1,4 +1,6 @@
-use super::*;
+use super::AppState;
+use crate::model::SubView;
+use rune::Tx;
 
 impl AppState {
     pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {

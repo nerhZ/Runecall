@@ -1,4 +1,25 @@
-use super::*;
+use super::AppState;
+use super::FileClipboard;
+use super::LibAddMode;
+use super::is_uninstallable_app_target;
+use super::preview_line;
+use super::unique_copy_target;
+use super::unique_zip_target;
+use crate::model::Action;
+use crate::model::LaunchTarget;
+use crate::model::Modal;
+use crate::model::NewEntryKind;
+use crate::model::Notice;
+use crate::model::PanelAction;
+use crate::model::RowKind;
+use crate::model::SettingsTab;
+use crate::model::SubView;
+use crate::platform::ClipboardCommand;
+use rune::TextEdit;
+use rune::Tx;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 impl AppState {
     pub(super) fn run_panel_action(&mut self, action: PanelAction, tx: &mut Tx) {

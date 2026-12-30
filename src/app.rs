@@ -3,42 +3,18 @@
 //! Views are pure functions of this state. Host calls are funneled through [`UiHost`] so tests
 //! and headless runs use the exact same logic against recorded fakes.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rune::{Key, KeyEvent, Live, Pixels, TextEdit, Tx};
-use runecall_plugin_proto::manifest::CommandMode;
-use runecall_plugin_proto::rpc::{
-    ActionInvokedParams, CommandIndexSyncParams, CommandNoViewParams, CommandOpenParams,
-    FormSubmittedParams, LoadMoreParams, SearchChangedParams, SelectionChangedParams,
-};
-use runecall_plugin_proto::ui::{ActionKind as PluginActionKind, IconSource, Toast, ToastStyle};
+use rune::{Pixels, TextEdit};
 
 use crate::clipboard::ClipboardStore;
-use crate::eval::live::weather;
-use crate::model::{
-    Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipFilter, FileEntry, HotkeyTarget,
-    LaunchTarget, LocalPrefs, Modal, NewEntryKind, Notice, PanelAction, ResultRow, RowKind, Scope,
-    ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction,
-};
-use crate::platform::{
-    AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
-    FileScanRequest, FileWatchRequest, HotkeyErrorKind, IconRequest, OcrRequest,
-    PrivilegedScanRequest, ScriptRunRequest, ScriptRunResult, UiHost, UninstallOutcome,
-};
-use crate::plugins::artwork::{
-    ArtworkLifecycle, MARKETPLACE_ARTWORK_GENERATION, MARKETPLACE_ICON_SIZE, PluginArtworkRequest,
-    PluginArtworkResult, artwork_cache_key, marketplace_icon_cache_key,
-    marketplace_icon_network_host,
-};
-use crate::plugins::store::PluginStore;
-use crate::plugins::ui_state::PluginViewState;
-use crate::plugins::{DiscoveredPlugin, PluginHostEvent, PluginHostRequest, PluginPaths};
-use crate::search::worker::{SearchRequest, SearchService};
-use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
+use crate::model::{Catalog, LaunchTarget, LocalPrefs, Section, Settings};
+use crate::platform::UiHost;
+use crate::search::worker::SearchService;
 use crate::usage::Usage;
 
 mod actions;
@@ -116,7 +92,7 @@ pub fn local_date_time() -> (String, String) {
 }
 
 /// Extra breathing room at the end of scrollable surfaces so the bottom fade mask never sits on
-/// the last interactive row or its label. Shared with `src/view.rs` and `ScrollFades::from_metrics`.
+/// the last interactive row or its label. Shared with the view modules and `ScrollFades::from_metrics`.
 pub const SCROLL_END_PAD: f32 = 28.0;
 /// Number of leading results reachable directly with `Alt+1` through `Alt+9`.
 pub const RESULT_SHORTCUT_LIMIT: usize = 9;

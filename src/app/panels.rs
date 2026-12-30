@@ -1,4 +1,15 @@
-use super::*;
+use super::AppState;
+use super::ctrl_char;
+use crate::model::Action;
+use crate::model::Modal;
+use crate::model::PanelAction;
+use crate::model::Scope;
+use crate::platform::FilePreviewRequest;
+use rune::Key;
+use rune::KeyEvent;
+use rune::TextEdit;
+use rune::Tx;
+use std::path::PathBuf;
 
 impl AppState {
     pub fn open_panel(&mut self, tx: &mut Tx) -> bool {

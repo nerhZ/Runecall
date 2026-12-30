@@ -1,4 +1,9 @@
-use super::*;
+use super::AppState;
+use super::MANUAL_UPDATE_CHECKING_STATUS;
+use crate::model::Notice;
+use crate::model::SettingsTab;
+use rune::Tx;
+use std::collections::VecDeque;
 
 impl AppState {
     pub fn toggle_auto_update_plugins(&mut self, tx: &mut Tx) {

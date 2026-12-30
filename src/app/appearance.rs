@@ -1,4 +1,10 @@
-use super::*;
+use super::AppState;
+use super::AppearanceField;
+use crate::model::Notice;
+use rune::Key;
+use rune::KeyEvent;
+use rune::TextEdit;
+use rune::Tx;
 
 impl AppState {
     pub(super) fn activate_aero_backdrop(&mut self, tx: &mut Tx) {

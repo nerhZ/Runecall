@@ -1,4 +1,4 @@
-use super::*;
+use super::AppState;
 
 impl AppState {
     pub(super) fn record_usage(&mut self, id: &str) {

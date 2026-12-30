@@ -1,4 +1,14 @@
-use super::*;
+use super::AppState;
+use super::LibAddMode;
+use crate::model::ClipFilter;
+use crate::model::Modal;
+use crate::model::Notice;
+use crate::model::Scope;
+use crate::platform::ClipboardCommand;
+use crate::plugins::PluginHostRequest;
+use rune::TextEdit;
+use rune::Tx;
+use std::sync::atomic::Ordering;
 
 impl AppState {
     pub fn show(&mut self, tx: &mut Tx) {

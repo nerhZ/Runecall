@@ -1,4 +1,8 @@
-use super::*;
+use super::AppState;
+use crate::model::Action;
+use crate::model::Notice;
+use crate::model::ResultRow;
+use rune::Tx;
 
 impl AppState {
     pub fn set_currency_rates(&mut self, rates: crate::eval::CurrencyRates, notify: bool) {

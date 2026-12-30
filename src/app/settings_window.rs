@@ -1,4 +1,18 @@
-use super::*;
+use super::AppState;
+use super::LibAddMode;
+use super::cmp_ascii_case_insensitive;
+use super::contains_ascii_case_insensitive;
+use super::ctrl_tab_shortcut;
+use super::hotkey_record_key;
+use crate::model::HotkeyTarget;
+use crate::model::Modal;
+use crate::model::Notice;
+use crate::model::Scope;
+use crate::model::SettingsTab;
+use rune::Key;
+use rune::KeyEvent;
+use rune::TextEdit;
+use rune::Tx;
 
 impl AppState {
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {

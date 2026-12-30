@@ -1,4 +1,17 @@
-use super::*;
+use super::AppState;
+use super::app_uninstall_request;
+use super::ctrl_char;
+use super::packaged_family_prefix;
+use crate::model::Modal;
+use crate::model::Notice;
+use crate::model::SystemAction;
+use crate::platform::ClipboardCommand;
+use crate::platform::UninstallOutcome;
+use rune::Key;
+use rune::KeyEvent;
+use rune::Tx;
+use std::path::Path;
+use std::path::PathBuf;
 
 impl AppState {
     pub fn open_clear_modal(&mut self, tx: &mut Tx) {

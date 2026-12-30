@@ -1,4 +1,4 @@
-use super::*;
+use super::AppState;
 
 impl AppState {
     /// Append an issue to the persistent startup warning banner.

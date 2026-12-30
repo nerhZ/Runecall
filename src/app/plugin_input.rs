@@ -1,4 +1,16 @@
-use super::*;
+use super::AppState;
+use super::ScrollFades;
+use super::ctrl_char;
+use super::is_text_edit_shortcut;
+use super::plugin_shortcut_matches;
+use crate::model::SubView;
+use crate::plugins::PluginHostRequest;
+use crate::plugins::ui_state::PluginViewState;
+use rune::Key;
+use rune::KeyEvent;
+use rune::TextEdit;
+use rune::Tx;
+use runecall_plugin_proto::rpc::SearchChangedParams;
 
 impl AppState {
     pub fn exit_plugin_view(&mut self, tx: &mut Tx) {

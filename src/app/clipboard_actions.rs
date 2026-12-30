@@ -1,4 +1,10 @@
-use super::*;
+use super::AppState;
+use super::preview_line;
+use crate::model::Notice;
+use crate::platform::ClipboardCommand;
+use rune::Tx;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 impl AppState {
     pub fn copy_with_hud(&mut self, text: &str, hud_title: &str, tx: &mut Tx) {
@@ -304,7 +310,7 @@ impl AppState {
         if !self.visible {
             self.show(tx);
         }
-        self.set_scope(Scope::Clipboard, tx);
+        self.set_scope(crate::model::Scope::Clipboard, tx);
         self.open_clear_modal(tx);
     }
     // ---- Clipboard controls ------------------------------------------------------------------

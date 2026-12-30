@@ -1,4 +1,20 @@
-use super::*;
+use super::AppState;
+use super::path_contains;
+use super::unique_copy_target;
+use crate::model::Action;
+use crate::model::Modal;
+use crate::model::NewEntryKind;
+use crate::model::Notice;
+use crate::model::ResultRow;
+use crate::model::Scope;
+use crate::platform::FileWatchRequest;
+use rune::Key;
+use rune::KeyEvent;
+use rune::TextEdit;
+use rune::Tx;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 impl AppState {
     /// Current folder when the query is a path-browsing directory listing.

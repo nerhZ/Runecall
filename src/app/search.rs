@@ -1,4 +1,10 @@
-use super::*;
+use super::AppState;
+use crate::plugins::DiscoveredPlugin;
+use crate::search::MAX_ROWS;
+use crate::search::SearchOptions;
+use crate::search::SearchSnapshot;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 impl AppState {
     pub fn invalidate_snapshot(&mut self) {

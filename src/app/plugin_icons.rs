@@ -1,4 +1,7 @@
-use super::*;
+use super::AppState;
+use rune::Pixels;
+use std::collections::HashSet;
+use std::path::PathBuf;
 
 impl AppState {
     /// Look up a decoded plugin icon, preferring a per-command override over the manifest icon.
