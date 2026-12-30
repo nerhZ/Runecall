@@ -2,7 +2,7 @@
   <img src="packaging/linux/runecall.svg" width="88" height="88" alt="Runecall logo" />
 </p>
 
-<h1 align="center">Runecall<br><img src="docs/images/stats.svg" alt="Runecall at a glance: about 5 MB of resident private memory while hidden, an approximately 20 MB download (14-16 MB on Windows, 21-22 MB on Linux), x64 and ARM64 builds for Windows and Linux, and automatic updates for Runecall and verified Marketplace plugins; new plugin permissions still require review." /></h1>
+<h1 align="center">Runecall<img src="docs/images/stats.svg" alt="Runecall at a glance: about 5 MB of resident private memory while hidden, an approximately 20 MB download (14-16 MB on Windows, 21-22 MB on Linux), x64 and ARM64 builds for Windows and Linux, and automatic updates for Runecall and verified Marketplace plugins; new plugin permissions still require review." /></h1>
 
 A fast, keyboard-first launcher for Windows and Linux - launch apps, switch and snap windows, search clipboard history, convert currencies, check the weather, and run instant calculations from one frosted dark overlay.
 
