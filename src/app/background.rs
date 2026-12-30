@@ -1,6 +1,16 @@
 use super::*;
 
 impl AppState {
+    pub fn refresh_clock(&mut self) {
+        if !self.freeze_clock {
+            let now = now_unix();
+            if now != self.now {
+                self.now = now;
+                self.invalidate_snapshot();
+            }
+        }
+    }
+
     /// Advance running timers to the current wall clock, unless the clock is frozen for tests.
     pub(super) fn tick_timers(&mut self, tx: &mut Tx) {
         if self.freeze_clock {

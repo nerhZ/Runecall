@@ -199,7 +199,7 @@ impl WcagGrade {
     }
 }
 
-/// Structured visual metadata used by `eval_card` in `src/view.rs`.
+/// Structured visual metadata used by `calc_card` in `src/view/results.rs`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum VisualMetadata {
     ColorSwatch {

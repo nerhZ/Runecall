@@ -1,4 +1,4 @@
 [dev]
-patch = ["src/view.rs", "src/view/**/*.rs", "src/theme.rs", "src/theme/**/*.rs", "src/hud.rs"]
+patch = ["src/view.rs", "src/view/**/*.rs", "src/plugin_view.rs", "src/plugin_view/**/*.rs", "src/theme.rs", "src/theme/**/*.rs", "src/onboarding.rs", "src/settings_window.rs", "src/hud.rs"]
 features = []
 bin = "runecall"

@@ -168,5 +168,14 @@ impl AppState {
         tx.focus("query", false);
     }
 
-    // ---- Display brightness ----------------------------------------------------------------
+    /// Keep the timer worker parked while the overlay is hidden and no timer is running.
+    /// While visible it ticks once per second so the clock, relative ages, and timestamped
+    /// actions stay current.
+    pub(super) fn sync_timer_worker(&self) {
+        if let Some(service) = &self.timers.service {
+            service.set_active(
+                self.visible || self.timers.data.has_running() || self.timers.data.has_reminders(),
+            );
+        }
+    }
 }

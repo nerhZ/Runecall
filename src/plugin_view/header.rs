@@ -138,10 +138,6 @@ pub(super) fn plugin_header(
     header
 }
 
-fn plugin_viz_phase(s: &AppState) -> u8 {
-    s.plugins.viz_phase
-}
-
 pub(super) fn equalizer_bars(s: &AppState, active: bool) -> El {
     const WAVE: [[f32; 5]; 8] = [
         [4.0, 9.0, 6.0, 12.0, 5.0],
@@ -157,7 +153,7 @@ pub(super) fn equalizer_bars(s: &AppState, active: bool) -> El {
         if s.settings.reduced_motion {
             [5.0, 10.0, 7.0, 12.0, 6.0]
         } else {
-            WAVE[usize::from(plugin_viz_phase(s) / 7) % WAVE.len()]
+            WAVE[usize::from(s.plugins.viz_phase / 7) % WAVE.len()]
         }
     } else {
         [3.0, 4.0, 3.0, 4.0, 3.0]
@@ -573,7 +569,7 @@ pub(super) fn loading_pill(s: &AppState, label: &str, gpu_spinner: bool) -> El {
         .fill(theme::alpha(theme::accent(), 0.12))
         .border(1.0, theme::alpha(theme::accent(), 0.32))
         .child(crate::ui_icons::spinner(
-            plugin_viz_phase(s),
+            s.plugins.viz_phase,
             s.settings.reduced_motion,
             gpu_spinner,
             12.0,
@@ -595,7 +591,7 @@ pub(super) fn loading_state_el(s: &AppState, label: String, gpu_spinner: bool) -
         .center()
         .gap(10.0)
         .child(crate::ui_icons::spinner(
-            plugin_viz_phase(s),
+            s.plugins.viz_phase,
             s.settings.reduced_motion,
             gpu_spinner,
             24.0,
@@ -617,7 +613,7 @@ pub(super) fn inline_auto_loading_banner(s: &AppState, gpu_spinner: bool) -> El 
         .gap(7.0)
         .center_y()
         .child(crate::ui_icons::spinner(
-            plugin_viz_phase(s),
+            s.plugins.viz_phase,
             s.settings.reduced_motion,
             gpu_spinner,
             13.0,

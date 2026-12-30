@@ -83,7 +83,6 @@ mod subviews;
 mod system_controls;
 mod timers;
 mod updates;
-mod view_state;
 mod weather_state;
 mod workflows;
 
