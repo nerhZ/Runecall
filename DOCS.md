@@ -462,7 +462,9 @@ src/
   settings_window.rs             shared SettingsWindowSpec (key, size, placement restore, keep-running lifecycle hooks, focus and placement persistence)
   onboarding.rs                  eight-slide animated first-run walkthrough: slide UI/illustrations, progress dots, navigation controls, reduced-motion fallbacks, onboarding tour versioning
   view.rs                        module root re-exporting the pure Rune view
-  view/                          header, results, previews, modal, subviews, footer, and settings tabs (view/settings/)
+  view/                          header, results, previews, subviews, footer, and settings tabs (view/settings/)
+  view/modal/                    modal overlay dispatcher and shared, content, file, and settings dialogs
+  view/settings/plugins/         plugin Settings views split into shared, installed, and marketplace modules
   aero.rs                        Frutiger Aero hybrid backdrop helper (baked base texture + lightweight live shader; static snapshot for loading/reduced motion)
   aero_bake.wgsl                 offline static Frutiger Aero panorama bake shader (rendered once to src/aero_base.png)
   aero_base.png                  embedded 960x608 baked static panorama sampled on t_tex0 by aero_water.wgsl
@@ -547,7 +549,8 @@ src/
   platform/
     mod.rs                       UiHost trait, IconRequest, bounded ClipImageRequest, clipboard commands, script run request/result types
     fake.rs                      recorded in-memory host for tests and headless runs
-    real.rs                      RealHost Rune window/placement, live hotkeys, and UiHost implementation
+    real.rs                      RealHost state fields and UiHost trait implementation
+    real/host.rs                 RealHost constructor and inherent helpers (HUD toast, foreground restore, file scan/watcher, hidden trim, stored-hotkey cleanup)
     real/                        background workers, plugin services, file cache, and tests
     windows/
       reparse.rs                 read-only reparse-tag query used to allow OneDrive cloud entries while skipping links
