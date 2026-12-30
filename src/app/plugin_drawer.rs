@@ -1,4 +1,5 @@
 use super::AppState;
+use super::ContextMenuState;
 use super::ScrollFades;
 use super::preview_line;
 use crate::plugins::PluginHostRequest;
@@ -45,14 +46,26 @@ impl AppState {
             self.close_plugin_action_panel(tx);
             return;
         }
+        let inherited_return_focus = self.plugins.view.as_mut().and_then(|view| {
+            if view.context_menu.take().is_some() {
+                view.context_menu_scroll_fades = ScrollFades::default();
+                view.context_menu_return_focus.take()
+            } else {
+                None
+            }
+        });
         let Some(view) = self.plugins.view.as_mut() else {
             return;
         };
         if view.flattened_actions().is_empty() {
+            if let Some(key) = inherited_return_focus {
+                self.restore_plugin_focus_key(&key, tx);
+            }
             self.animate_if_enabled(tx);
             return;
         }
-        let return_focus = self.plugin_drawer_return_focus_key(tx);
+        let return_focus =
+            inherited_return_focus.or_else(|| self.plugin_drawer_return_focus_key(tx));
         // Record the exact field for hide/show restoration before focus moves to the drawer.
         if let Some(key) = return_focus.as_deref()
             && let Some(index) = self.plugin_form_field_index_for_key(key)
@@ -73,6 +86,209 @@ impl AppState {
         view.action_panel_return_focus = return_focus;
         tx.focus("plugin-action-drawer", false);
         self.animate_if_enabled(tx);
+    }
+
+    /// Open the floating right-click context menu for a plugin view or specific list/grid item.
+    pub fn open_plugin_context_menu(
+        &mut self,
+        item_index: Option<usize>,
+        x: f32,
+        y: f32,
+        tx: &mut Tx,
+    ) -> bool {
+        if self.overlays.modal.is_open()
+            || self.overlays.subview != Some(crate::model::SubView::Plugin)
+        {
+            return false;
+        }
+        let selection_changed = {
+            let Some(view) = self.plugins.view.as_mut() else {
+                return false;
+            };
+            if view.pending_confirm.is_some() {
+                return false;
+            }
+            if let Some(index) = item_index {
+                let total = view.current_item_count();
+                if index >= total {
+                    return false;
+                }
+                let changed = if let Some(entry) = view.top_mut() {
+                    let prev = entry.selected_index;
+                    entry.selected_index = index;
+                    if !entry.is_grid() {
+                        entry.split_detail_focused = false;
+                    }
+                    if prev != index {
+                        entry.split_detail_scroll.restart();
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if view.selected_is_load_more() {
+                    view.context_menu = None;
+                    view.context_menu_scroll_fades = ScrollFades::default();
+                    view.context_menu_return_focus = None;
+                    return false;
+                }
+                changed
+            } else {
+                false
+            }
+        };
+        if selection_changed {
+            tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, 0.0);
+            self.send_plugin_selection_changed();
+            self.queue_plugin_view_artwork();
+        }
+        let Some(view) = self.plugins.view.as_mut() else {
+            return false;
+        };
+        if view.flattened_actions().is_empty() {
+            view.context_menu = None;
+            view.context_menu_scroll_fades = ScrollFades::default();
+            view.context_menu_return_focus = None;
+            return false;
+        }
+        let inherited_return_focus = if view.action_panel_open {
+            view.action_panel_open = false;
+            view.action_panel_index = 0;
+            view.action_panel_scroll_fades = ScrollFades::default();
+            view.action_panel_return_focus.take()
+        } else {
+            view.context_menu_return_focus.take()
+        };
+        let return_focus =
+            inherited_return_focus.or_else(|| self.plugin_drawer_return_focus_key(tx));
+        if let Some(key) = return_focus.as_deref()
+            && let Some(index) = self.plugin_form_field_index_for_key(key)
+            && let Some(entry) = self.plugins.view.as_mut().and_then(|view| view.top_mut())
+        {
+            entry.form_focus_index = index;
+        }
+        self.search.query.focused = false;
+        let Some(view) = self.plugins.view.as_mut() else {
+            return false;
+        };
+        for edit in view.form_edits.values_mut() {
+            edit.focused = false;
+        }
+        view.context_menu = Some(ContextMenuState { x, y, selected: 0 });
+        view.context_menu_scroll_fades = ScrollFades::default();
+        view.context_menu_return_focus = return_focus;
+        tx.focus("plugin-context-menu", false);
+        self.animate_if_enabled(tx);
+        true
+    }
+
+    pub fn close_plugin_context_menu(&mut self, tx: &mut Tx) {
+        let Some(view) = self.plugins.view.as_mut() else {
+            return;
+        };
+        if view.context_menu.take().is_none() {
+            return;
+        }
+        view.context_menu_scroll_fades = ScrollFades::default();
+        let return_focus = view.context_menu_return_focus.take();
+        if let Some(key) = return_focus {
+            self.restore_plugin_focus_key(&key, tx);
+        }
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn hover_plugin_context_menu(&mut self, index: usize) {
+        let Some(view) = self.plugins.view.as_mut() else {
+            return;
+        };
+        let count = view.flattened_actions().len();
+        if let Some(menu) = view.context_menu.as_mut()
+            && index < count
+            && menu.selected != index
+        {
+            menu.selected = index;
+        }
+    }
+
+    pub(super) fn move_plugin_context_menu(&mut self, delta: isize, tx: &mut Tx) {
+        let Some(view) = self.plugins.view.as_mut() else {
+            return;
+        };
+        let count = view.flattened_actions().len();
+        if count == 0 {
+            return;
+        }
+        let Some(menu) = view.context_menu.as_mut() else {
+            return;
+        };
+        menu.selected = (menu.selected as isize + delta).rem_euclid(count as isize) as usize;
+        tx.scroll_into_view(format!("plugin-ctx-{}", menu.selected));
+    }
+
+    pub(super) fn set_plugin_context_menu_selected(&mut self, index: usize, tx: &mut Tx) {
+        let Some(view) = self.plugins.view.as_mut() else {
+            return;
+        };
+        let count = view.flattened_actions().len();
+        if count == 0 {
+            return;
+        }
+        let Some(menu) = view.context_menu.as_mut() else {
+            return;
+        };
+        menu.selected = index.min(count - 1);
+        tx.scroll_into_view(format!("plugin-ctx-{}", menu.selected));
+    }
+
+    pub fn activate_plugin_context_menu_index(&mut self, index: usize, tx: &mut Tx) {
+        if let Some(view) = self.plugins.view.as_mut()
+            && let Some(menu) = view.context_menu.as_mut()
+        {
+            menu.selected = index;
+        }
+        self.activate_plugin_context_menu(tx);
+    }
+
+    pub(super) fn activate_plugin_context_menu(&mut self, tx: &mut Tx) {
+        let (action, item_id, return_focus) = {
+            let Some(view) = self.plugins.view.as_mut() else {
+                return;
+            };
+            let Some(menu) = view.context_menu.take() else {
+                return;
+            };
+            let rows = view.flattened_actions();
+            let Some(row) = rows.get(menu.selected.min(rows.len().saturating_sub(1))) else {
+                view.context_menu_scroll_fades = ScrollFades::default();
+                view.context_menu_return_focus = None;
+                return;
+            };
+            let action = row.action.clone();
+            let item_id = view.selected_item_id();
+            view.context_menu_scroll_fades = ScrollFades::default();
+            let return_focus = view.context_menu_return_focus.take();
+            (action, item_id, return_focus)
+        };
+        self.run_selected_plugin_action(action, item_id, return_focus, tx);
+    }
+
+    pub fn update_plugin_context_menu_scroll(&mut self, offset: f32, max: f32) -> bool {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        let Some(view) = self.plugins.view.as_mut() else {
+            return false;
+        };
+        let next = ScrollFades {
+            top: offset > 4.0,
+            bottom: max - offset > 4.0,
+        };
+        if view.context_menu_scroll_fades == next {
+            return false;
+        }
+        view.context_menu_scroll_fades = next;
+        true
     }
 
     pub(super) fn close_plugin_action_panel(&mut self, tx: &mut Tx) {
@@ -102,7 +318,6 @@ impl AppState {
     }
 
     pub(super) fn activate_plugin_drawer(&mut self, tx: &mut Tx) {
-        let before_identity = self.plugin_top_view_identity();
         let (action, item_id, return_focus) = {
             let Some(view) = self.plugins.view.as_mut() else {
                 return;
@@ -120,6 +335,17 @@ impl AppState {
             let return_focus = view.action_panel_return_focus.take();
             (action, item_id, return_focus)
         };
+        self.run_selected_plugin_action(action, item_id, return_focus, tx);
+    }
+
+    fn run_selected_plugin_action(
+        &mut self,
+        action: runecall_plugin_proto::ui::Action,
+        item_id: String,
+        return_focus: Option<String>,
+        tx: &mut Tx,
+    ) {
+        let before_identity = self.plugin_top_view_identity();
         self.animate_if_enabled(tx);
         if let Some(view) = self.plugins.view.as_mut() {
             view.action_took_focus = false;

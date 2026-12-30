@@ -835,3 +835,419 @@ fn kill_process_requires_confirmation_and_then_terminates() {
         Some(NoticeTone::Success)
     );
 }
+
+// ---- Floating right-click context menu -------------------------------------------------------
+
+#[test]
+fn context_menu_placement_flips_clamps_and_sanitizes() {
+    let win = (960.0, 608.0);
+    let menu = (264.0, 200.0);
+    let margin = 10.0;
+
+    assert_eq!(
+        crate::view::place_context_menu((180.0, 120.0), menu, win, margin),
+        (180.0, 120.0)
+    );
+    assert_eq!(
+        crate::view::place_context_menu((900.0, 120.0), menu, win, margin),
+        (636.0, 120.0),
+        "right edge should flip menu to the left of the cursor"
+    );
+    assert_eq!(
+        crate::view::place_context_menu((180.0, 520.0), menu, win, margin),
+        (180.0, 320.0),
+        "bottom edge should flip menu above the cursor"
+    );
+    assert_eq!(
+        crate::view::place_context_menu((180.0, 300.0), (264.0, 460.0), win, margin),
+        (180.0, 138.0),
+        "tall menu should shift upward to stay inside the window"
+    );
+    assert_eq!(
+        crate::view::place_context_menu((f32::NAN, f32::INFINITY), menu, win, margin),
+        (10.0, 10.0),
+        "non-finite coordinates sanitize to the safe margin"
+    );
+}
+
+#[test]
+fn right_click_opens_floating_context_menu_with_exact_actions_and_runs_pin() {
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.search.results.len() >= 3);
+    assert_eq!(rt.state.search.selected, 0);
+
+    // Capture the second row's expected actions via the keyboard action list first.
+    let target_id = rt.state.search.results[1].id.clone();
+    let target_key = result_row_layout_key(&rt, &target_id);
+    rt.update(|s, _| {
+        s.search.selected = 1;
+        s.refresh_panel_actions();
+    });
+    let expected_actions = rt.state.overlays.panel_actions.clone();
+    let expected_labels: Vec<String> = expected_actions
+        .iter()
+        .map(|a| rt.state.panel_label(*a))
+        .collect();
+    assert!(expected_actions.contains(&PanelAction::TogglePin));
+
+    // Return selection to row 0, then right-click row 1 directly.
+    rt.update(|s, _| {
+        s.search.selected = 0;
+        s.refresh_panel_actions();
+    });
+    rt.frame(1.0 / 60.0);
+    right_click_key(&mut rt, &target_key);
+
+    assert_eq!(rt.state.search.selected, 1, "right-click selects row");
+    assert!(rt.state.overlays.context_menu.is_some());
+    assert!(
+        !rt.state.overlays.panel_open,
+        "right-click opens floating menu instead of side drawer"
+    );
+    assert!(rt.find("context-menu").is_some());
+    assert!(rt.find("action-panel").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("context-menu"));
+    assert_eq!(rt.state.esc_layer(), EscLayer::ContextMenu);
+    assert_eq!(rt.state.overlays.panel_actions, expected_actions);
+    let actual_labels: Vec<String> = rt
+        .state
+        .overlays
+        .panel_actions
+        .iter()
+        .map(|a| rt.state.panel_label(*a))
+        .collect();
+    assert_eq!(actual_labels, expected_labels);
+
+    // Clicking Pin inside the floating context menu pins the right-clicked row and closes.
+    let pin_index = expected_actions
+        .iter()
+        .position(|a| *a == PanelAction::TogglePin)
+        .unwrap();
+    tap_key(&mut rt, &format!("context-menu-{pin_index}"));
+    assert!(rt.state.overlays.context_menu.is_none());
+    assert!(rt.find("context-menu").is_none());
+    assert!(rt.state.local.is_pinned(&target_id));
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn context_menu_scrim_dismisses_blocks_hover_and_moves_on_second_right_click() {
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    let row0_id = rt.state.search.results[0].id.clone();
+    let row1_id = rt.state.search.results[1].id.clone();
+    let row2_id = rt.state.search.results[2].id.clone();
+    let row0_key = result_row_layout_key(&rt, &row0_id);
+    let row1_key = result_row_layout_key(&rt, &row1_id);
+    let row2_key = result_row_layout_key(&rt, &row2_id);
+
+    right_click_key(&mut rt, &row0_key);
+    assert_eq!(rt.state.search.selected, 0);
+    assert!(rt.state.overlays.context_menu.is_some());
+
+    // Hovering another row while the context menu is open keeps selection locked.
+    if let Some((rx, ry)) = rt.find(&row2_key) {
+        rt.pointer_move(rx, ry);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.search.selected, 0);
+
+    // Right-clicking outside the open menu dismisses it (matching browser scrim behavior),
+    // and the next right-click on row 1 opens row 1's menu cleanly.
+    let (_, row1_y) = rt.find(&row1_key).expect("row 1 laid out");
+    rt.secondary_down(120.0, row1_y);
+    rt.secondary_up(120.0, row1_y);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.overlays.context_menu.is_none());
+    assert_eq!(rt.state.search.selected, 0);
+
+    rt.secondary_down(120.0, row1_y);
+    rt.secondary_up(120.0, row1_y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.search.selected, 1);
+    assert!(rt.state.overlays.context_menu.is_some());
+
+    // Left-clicking outside on the scrim closes the menu without activating any row.
+    rt.pointer_down(900.0, 500.0);
+    rt.pointer_up(900.0, 500.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.overlays.context_menu.is_none());
+    assert!(rt.find("context-menu").is_none());
+    assert!(rt.state.visible);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn context_menu_keyboard_navigation_swallows_typing_and_switches_to_drawer() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "visual");
+    let row0_id = rt.state.search.results[0].id.clone();
+    let row0_key = result_row_layout_key(&rt, &row0_id);
+    right_click_key(&mut rt, &row0_key);
+    assert!(rt.state.overlays.context_menu.is_some());
+    assert_eq!(rt.state.overlays.context_menu.unwrap().selected, 0);
+
+    // Typing while the context menu is open must not mutate the query behind it.
+    send(&mut rt, key(Key::Text("z".into())));
+    assert_eq!(rt.state.search.query.text, "visual");
+    assert!(rt.state.overlays.context_menu.is_some());
+
+    // Arrow keys, Home, and End navigate menu options.
+    send(&mut rt, key(Key::Down));
+    assert_eq!(rt.state.overlays.context_menu.unwrap().selected, 1);
+    send(&mut rt, key(Key::End));
+    let last = rt.state.overlays.panel_actions.len() - 1;
+    assert_eq!(rt.state.overlays.context_menu.unwrap().selected, last);
+    send(&mut rt, key(Key::Home));
+    assert_eq!(rt.state.overlays.context_menu.unwrap().selected, 0);
+
+    // Ctrl+K transitions from the floating context menu into the filterable Action Drawer.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    assert!(rt.state.overlays.context_menu.is_none());
+    assert!(rt.state.overlays.panel_open);
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
+
+    send(&mut rt, key(Key::Escape));
+    assert!(!rt.state.overlays.panel_open);
+
+    // Reopen and verify Escape closes the floating context menu cleanly.
+    right_click_key(&mut rt, &row0_key);
+    assert!(rt.state.overlays.context_menu.is_some());
+    send(&mut rt, key(Key::Escape));
+    assert!(rt.state.overlays.context_menu.is_none());
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn right_click_works_on_clipboard_emoji_and_file_preview() {
+    // Clipboard scope.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "cb ");
+    let clip_id = rt.state.search.results[0].id.clone();
+    let clip_key = result_row_layout_key(&rt, &clip_id);
+    right_click_key(&mut rt, &clip_key);
+    assert!(rt.state.overlays.context_menu.is_some());
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::DeleteClipboard)
+    );
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::TogglePin)
+    );
+    let del_index = rt
+        .state
+        .overlays
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::DeleteClipboard)
+        .unwrap();
+    assert!(
+        rt.find(&format!("context-menu-sep-{del_index}")).is_some(),
+        "destructive Delete Clipboard Item should have a separator above it"
+    );
+    send(&mut rt, key(Key::Escape));
+    assert!(rt.state.overlays.context_menu.is_none());
+
+    // Emoji scope.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "em ");
+    let emoji_id = rt.state.search.results[0].id.clone();
+    let tile_key = format!("emoji-cell-{}", emoji_id.replace(':', "-"));
+    right_click_key(&mut rt, &tile_key);
+    assert!(rt.state.overlays.context_menu.is_some());
+    assert_eq!(
+        rt.state.overlays.panel_actions,
+        vec![
+            PanelAction::Primary,
+            PanelAction::PasteEmoji,
+            PanelAction::TogglePin,
+        ]
+    );
+    send(&mut rt, key(Key::Escape));
+    assert!(rt.state.overlays.context_menu.is_none());
+
+    // File preview pane.
+    let (mut rt, _host) = runtime();
+    rt.update(|s, tx| {
+        s.files.index.entries = std::sync::Arc::new(vec![crate::model::FileEntry::from_path(
+            std::path::PathBuf::from(r"C:\Users\Demo\notes.txt"),
+        )]);
+        s.set_scope(Scope::Files, tx);
+    });
+    paste(&mut rt, "notes");
+    assert!(rt.find("file-preview").is_some());
+    right_click_key(&mut rt, "file-preview");
+    assert!(rt.state.overlays.context_menu.is_some());
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::PreviewFile)
+    );
+    assert!(
+        rt.state
+            .overlays
+            .panel_actions
+            .contains(&PanelAction::OpenFileLocation)
+    );
+}
+
+fn assert_no_hover_flash(rt: &mut Runtime<AppState>, key_a: &str, key_b: &str) {
+    let (ax, ay) = rt
+        .find(key_a)
+        .unwrap_or_else(|| panic!("missing element {key_a}"));
+    let (bx, by) = rt
+        .find(key_b)
+        .unwrap_or_else(|| panic!("missing element {key_b}"));
+    rt.pointer_move(ax, ay);
+    settle(rt);
+    rt.pointer_move(bx, by);
+    let mut saw_a = false;
+    let mut saw_b = false;
+    for frame in 0..20 {
+        rt.frame(1.0 / 60.0);
+        for (key, seen) in [(key_a, &mut saw_a), (key_b, &mut saw_b)] {
+            if let Some(el) = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+            {
+                *seen = true;
+                if let Some(eff) = el.effective_fill {
+                    assert_eq!(
+                        eff, el.fill,
+                        "frame {frame} {key} blended hover_fill over fill: eff={eff:?} fill={:?}",
+                        el.fill
+                    );
+                }
+            }
+        }
+    }
+    assert!(saw_a, "never inspected painted element {key_a}");
+    assert!(saw_b, "never inspected painted element {key_b}");
+}
+
+#[test]
+fn context_menu_hover_switch_does_not_flash_brighter_than_selection() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "visual");
+    let row0_id = rt.state.search.results[0].id.clone();
+    let row0_key = result_row_layout_key(&rt, &row0_id);
+    right_click_key(&mut rt, &row0_key);
+    settle(&mut rt);
+
+    assert_no_hover_flash(&mut rt, "context-menu-0", "context-menu-1");
+}
+
+#[test]
+fn results_clipboard_and_action_drawer_hover_switches_do_not_flash() {
+    // Main results list (virtual_rows keys rows as list-{entry_index}).
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    let id0 = rt.state.search.results[0].id.clone();
+    let id1 = rt.state.search.results[1].id.clone();
+    let r0 = result_row_layout_key(&rt, &id0);
+    let r1 = result_row_layout_key(&rt, &id1);
+    assert_no_hover_flash(&mut rt, &r0, &r1);
+
+    // Action Drawer options.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    settle(&mut rt);
+    assert_no_hover_flash(&mut rt, "panel-0", "panel-1");
+
+    // Clipboard rows.
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "cb ");
+    settle(&mut rt);
+    let cid0 = rt.state.search.results[0].id.clone();
+    let cid1 = rt.state.search.results[1].id.clone();
+    let c0 = result_row_layout_key(&rt, &cid0);
+    let c1 = result_row_layout_key(&rt, &cid1);
+    assert_no_hover_flash(&mut rt, &c0, &c1);
+}
+
+#[test]
+fn context_menu_closes_and_restores_focus_when_refresh_changes_or_empties_target() {
+    use crate::search::SearchOutput;
+
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    let row0_id = rt.state.search.results[0].id.clone();
+    let row0_key = result_row_layout_key(&rt, &row0_id);
+    let alt_row = rt.state.search.results[1].clone();
+    let alt_id = alt_row.id.clone();
+    assert_ne!(row0_id, alt_id);
+
+    // 1. Background refresh replaces row 0 with a different item: menu must close and restore
+    //    query focus instead of retargeting to the new row 0.
+    right_click_key(&mut rt, &row0_key);
+    assert!(rt.state.overlays.context_menu.is_some());
+    assert_eq!(
+        rt.state.overlays.context_menu_target_id.as_deref(),
+        Some(row0_id.as_str())
+    );
+    assert!(!rt.state.search.query.focused);
+    rt.update(|s, tx| {
+        let generation = s.search.generation;
+        let snapshot = std::sync::Arc::new(crate::search::SearchSnapshot::default());
+        s.finish_search(
+            generation,
+            SearchOutput {
+                rows: vec![alt_row],
+                calc_error: None,
+            },
+            snapshot,
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.overlays.context_menu.is_none());
+    assert!(rt.state.overlays.context_menu_target_id.is_none());
+    assert!(rt.state.search.query.focused);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // 2. Background refresh empties results: menu must close and restore query focus.
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    let row0_id = rt.state.search.results[0].id.clone();
+    let row0_key = result_row_layout_key(&rt, &row0_id);
+    right_click_key(&mut rt, &row0_key);
+    assert!(rt.state.overlays.context_menu.is_some());
+    rt.update(|s, tx| {
+        let generation = s.search.generation;
+        let snapshot = std::sync::Arc::new(crate::search::SearchSnapshot::default());
+        s.finish_search(generation, SearchOutput::default(), snapshot, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.overlays.context_menu.is_none());
+    assert!(rt.state.search.query.focused);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // 3. Guard direct activation if target_id does not match the selected row.
+    let (mut rt, _host) = runtime();
+    rt.frame(1.0 / 60.0);
+    let row0_id = rt.state.search.results[0].id.clone();
+    let row1_id = rt.state.search.results[1].id.clone();
+    let row0_key = result_row_layout_key(&rt, &row0_id);
+    right_click_key(&mut rt, &row0_key);
+    let pin_index = rt
+        .state
+        .overlays
+        .panel_actions
+        .iter()
+        .position(|a| *a == PanelAction::TogglePin)
+        .unwrap();
+    rt.update(|s, tx| {
+        s.search.selected = 1;
+        s.activate_context_menu_index(pin_index, tx);
+    });
+    assert!(rt.state.overlays.context_menu.is_none());
+    assert!(!rt.state.local.is_pinned(&row1_id));
+    assert!(!rt.state.local.is_pinned(&row0_id));
+}

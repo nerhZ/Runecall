@@ -130,7 +130,10 @@ pub(super) fn split_detail_pane(
     }
     pane = pane
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_plugin_split_detail_focus(true, tx));
+        .on_press(|s: &mut AppState, tx: &mut Tx| s.set_plugin_split_detail_focus(true, tx))
+        .on_secondary_press(|s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+            let _ = s.open_plugin_context_menu(None, press.x, press.y, tx);
+        });
     pane.child({
         let scroll = col()
             .key("plugin-split-detail-scroll")
@@ -355,6 +358,9 @@ pub(super) fn detail_view_body(
             .grow(1.0)
             .min_w(0.0)
             .min_h(0.0)
+            .on_secondary_press(|s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+                let _ = s.open_plugin_context_menu(None, press.x, press.y, tx);
+            })
             .child(main_pane);
     }
     let main_focused = !entry.detail_meta_focused;
@@ -435,6 +441,9 @@ pub(super) fn detail_view_body(
         .min_w(0.0)
         .min_h(0.0)
         .gap(12.0)
+        .on_secondary_press(|s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+            let _ = s.open_plugin_context_menu(None, press.x, press.y, tx);
+        })
         .child(main_pane)
         .child(metadata_panel)
 }

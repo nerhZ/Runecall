@@ -51,11 +51,6 @@ fn emoji_menu_option(
                 Color::TRANSPARENT
             },
         )
-        .hover_fill(if highlighted {
-            theme::alpha(theme::accent(), 0.20)
-        } else {
-            theme::veil(0.06)
-        })
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_emoji_menu(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.select_emoji_menu_option(index, tx));
@@ -424,7 +419,7 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
     } else {
         crate::emoji::GRID_TILE_HEIGHT
     };
-    let row_count = crate::emoji::grid_rows(total, pinned, cols).len();
+    let row_count = crate::emoji::grid_row_count(total, pinned, cols);
     // Keyed per tab+category so a switch remounts the grid cleanly instead of reusing elements
     // across the 9-column emoji and 3-column emoticon geometries. The switch itself is landed
     // instantly by the tab/category handlers (tx.instant): the two layouts share no geometry,
@@ -457,9 +452,9 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
             } else {
                 crate::emoji::GRID_TILE_HEIGHT
             };
-            let rows =
-                crate::emoji::grid_rows(s.search.results.len(), s.emoji_pinned_count(), cols);
-            if rows.get(i).is_some_and(|row| row.header.is_some()) {
+            if crate::emoji::grid_row_at(s.search.results.len(), s.emoji_pinned_count(), cols, i)
+                .is_some_and(|row| row.header.is_some())
+            {
                 crate::emoji::GRID_HEADER_HEIGHT
             } else {
                 tile_h
@@ -522,8 +517,7 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
     } else {
         crate::emoji::GRID_TILE_HEIGHT
     };
-    let rows = crate::emoji::grid_rows(total, pinned, cols);
-    let Some(layout_row) = rows.get(row_index).copied() else {
+    let Some(layout_row) = crate::emoji::grid_row_at(total, pinned, cols, row_index) else {
         return el().h(tile_h);
     };
     if let Some(header) = layout_row.header {
@@ -610,14 +604,14 @@ fn emoji_grid_row_view(s: &AppState, row_index: usize) -> El {
                     theme::border_faint()
                 },
             )
-            .hover_fill(if selected {
-                theme::selection_tint()
-            } else {
-                theme::veil(0.065)
-            })
             .preserve_focus_on_press(true)
             .on_hover(move |s: &mut AppState| s.hover_index(index))
-            .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx));
+            .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
+            .on_secondary_press(
+                move |s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+                    let _ = s.open_context_menu_for_index(index, press.x, press.y, tx);
+                },
+            );
         if is_emoticons {
             tile = tile.px(8.0);
         }
@@ -654,7 +648,13 @@ pub(super) fn emoji_footer(s: &AppState) -> El {
                 .min_w(0.0)
                 .truncate(),
         );
-    if s.search.emoji_menu.is_some() {
+    if s.overlays.context_menu.is_some() {
+        footer = footer
+            .child(footer_hint("↑↓", "Select"))
+            .child(footer_hint("Enter", "Run"))
+            .child(footer_hint("Ctrl+K", "Actions"))
+            .child(footer_hint("Esc", "Close menu"));
+    } else if s.search.emoji_menu.is_some() {
         footer = footer
             .child(footer_hint("↑↓", "Select"))
             .child(footer_hint("Enter", "Apply"))

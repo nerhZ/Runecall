@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn path_browse_output(
     input: &SearchInput<'_>,
+    ids: &IdSets<'_>,
     listing: crate::path_browse::BrowseListing,
 ) -> SearchOutput {
     let mut rows = Vec::new();
@@ -10,10 +11,10 @@ pub(super) fn path_browse_output(
             break;
         }
         let id = crate::model::FileEntry::from_path(entry.path.clone()).id();
-        if input.hidden.iter().any(|hidden| hidden == &id) {
+        if ids.is_hidden(&id) {
             continue;
         }
-        let pinned = input.pinned.iter().any(|pinned| pinned == &id);
+        let pinned = ids.is_pinned(&id);
         let subtitle = if entry.is_dir {
             "Folder".to_owned()
         } else {
@@ -242,6 +243,23 @@ pub(super) fn mtime_recency_boost(modified: u64, now: u64) -> f32 {
     1.0 + 0.45 * mtime_recency_factor(modified, now)
 }
 
+fn file_path_in_set(file: &FileEntry, set: &HashSet<&str>, scratch: &mut String) -> bool {
+    if set.is_empty() {
+        return false;
+    }
+    let path = file.path.to_string_lossy();
+    if cfg!(windows) && path.contains('/') {
+        scratch.clear();
+        scratch.reserve(path.len());
+        for ch in path.chars() {
+            scratch.push(if ch == '/' { '\\' } else { ch });
+        }
+        set.contains(scratch.as_str())
+    } else {
+        set.contains(path.as_ref())
+    }
+}
+
 pub(super) fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str) -> SearchOutput {
     let needle_storage = compact_query(raw_needle);
     let needle: &str = &needle_storage;
@@ -281,21 +299,26 @@ pub(super) fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str)
             .map_or(1.0, |factor| 1.0 + 0.35 * factor)
     };
 
-    let has_hidden = !input.hidden.is_empty();
-    let pinned_file_ids: Vec<&str> = input
+    let hidden_file_paths: HashSet<&str> = input
+        .hidden
+        .iter()
+        .filter_map(|id| id.strip_prefix("file:"))
+        .collect();
+    let has_hidden = !hidden_file_paths.is_empty();
+    let pinned_file_paths: HashSet<&str> = input
         .pinned
         .iter()
-        .filter(|id| id.starts_with("file:"))
-        .map(String::as_str)
+        .filter_map(|id| id.strip_prefix("file:"))
         .collect();
-    let pinned_indices: HashSet<usize> = if pinned_file_ids.is_empty() {
+    let mut path_scratch = String::new();
+    let pinned_indices: HashSet<usize> = if pinned_file_paths.is_empty() {
         HashSet::new()
     } else {
         input
             .files
             .iter()
             .enumerate()
-            .filter(|(_, file)| pinned_file_ids.iter().any(|pinned| file.id_matches(pinned)))
+            .filter(|(_, file)| file_path_in_set(file, &pinned_file_paths, &mut path_scratch))
             .map(|(index, _)| index)
             .collect()
     };
@@ -305,7 +328,7 @@ pub(super) fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str)
             if index & 0x1fff == 0 && input.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
                 return SearchOutput::default();
             }
-            if has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)) {
+            if has_hidden && file_path_in_set(file, &hidden_file_paths, &mut path_scratch) {
                 continue;
             }
             direct_count += 1;
@@ -334,7 +357,7 @@ pub(super) fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str)
             if index & 0x1fff == 0 && input.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
                 return SearchOutput::default();
             }
-            if has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)) {
+            if has_hidden && file_path_in_set(file, &hidden_file_paths, &mut path_scratch) {
                 continue;
             }
             if let Some(base) = direct_file_name_score(file.lower_name(), &tokens) {
@@ -367,7 +390,7 @@ pub(super) fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str)
                     return SearchOutput::default();
                 }
                 if direct_indices.contains(&index)
-                    || (has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)))
+                    || (has_hidden && file_path_in_set(file, &hidden_file_paths, &mut path_scratch))
                 {
                     continue;
                 }
@@ -403,7 +426,7 @@ pub(super) fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str)
                 return SearchOutput::default();
             }
             if direct_indices.contains(&index)
-                || (has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)))
+                || (has_hidden && file_path_in_set(file, &hidden_file_paths, &mut path_scratch))
             {
                 continue;
             }
@@ -437,7 +460,7 @@ pub(super) fn file_search_with_needle(input: &SearchInput<'_>, raw_needle: &str)
             let Some(file) = input.files.get(index) else {
                 continue;
             };
-            if has_hidden && input.hidden.iter().any(|hidden| file.id_matches(hidden)) {
+            if has_hidden && file_path_in_set(file, &hidden_file_paths, &mut path_scratch) {
                 continue;
             }
             let name_lower = file.lower_name();

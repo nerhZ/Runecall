@@ -485,6 +485,9 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
     if s.overlays.panel_open {
         return s.handle_panel_filter_key(ev, tx);
     }
+    if s.overlays.context_menu.is_some() {
+        return s.handle_context_menu_key(ev, tx);
+    }
     if s.overlays.modal == Modal::None
         && s.overlays.subview == Some(SubView::ScreenOcr)
         && (ev.mods.ctrl || ev.mods.cmd)
@@ -496,6 +499,7 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
     }
     if s.overlays.modal == Modal::None
         && !s.overlays.panel_open
+        && s.overlays.context_menu.is_none()
         && s.overlays.subview == Some(SubView::Plugin)
         && !s.plugin_view_is_form()
     {
@@ -514,7 +518,11 @@ pub(crate) fn handle_app_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bo
             return true;
         }
     }
-    if s.overlays.modal == Modal::None && !s.overlays.panel_open && s.overlays.subview.is_some() {
+    if s.overlays.modal == Modal::None
+        && !s.overlays.panel_open
+        && s.overlays.context_menu.is_none()
+        && s.overlays.subview.is_some()
+    {
         if let Some(text) = plain_text_key(ev) {
             return s.type_to_search_from_subview(&text, tx);
         }

@@ -2,17 +2,18 @@ use super::*;
 
 pub(super) fn clipboard_list_output(
     input: &SearchInput<'_>,
+    ids: &IdSets<'_>,
     paused: bool,
     has_clips: bool,
 ) -> SearchOutput {
     let mut rows: Vec<ResultRow> = input
         .clipboard
         .iter()
-        .filter(|c| !input.hidden.iter().any(|h| h == &c.id) && input.clip_filter.matches(c.kind))
+        .filter(|c| !ids.is_hidden(&c.id) && input.clip_filter.matches(c.kind))
         .map(|clip| clip_row(clip, input.now).with_alias(alias_for(input, &clip.id)))
         .collect();
     for row in &mut rows {
-        row.pinned = input.pinned.iter().any(|p| p == &row.id);
+        row.pinned = ids.is_pinned(&row.id);
         row.section = Section::Clipboard;
     }
     // Pinned clipboard entries sort first, preserving recency inside each group, before truncating.

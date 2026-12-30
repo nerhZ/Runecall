@@ -24,7 +24,7 @@ mod onboarding;
 pub(crate) use onboarding::OnboardingState;
 
 mod overlays;
-pub(crate) use overlays::OverlayState;
+pub(crate) use overlays::{ContextMenuState, OverlayState};
 
 mod plugins;
 pub(crate) use plugins::{

@@ -46,8 +46,9 @@ fn emoji_picker_renders_grid_pinned_tiles_without_sidebar() {
     assert_eq!(first.id, "emoji:1f680");
 
     send(&mut rt, with_mods(Key::Command('k'), ctrl()));
-    assert!(!rt.state.overlays.panel_open);
-    assert!(rt.find("action-panel").is_none());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.overlays.panel_open);
+    assert!(rt.find("action-panel").is_some());
     assert_eq!(rt.state.search.scope, Scope::Emoji);
     assert!(
         !rt.state
@@ -853,4 +854,181 @@ fn emoji_scroll_metrics_use_active_tab_geometry() {
         (emoticon_max - (emoticon_content - emoticon_viewport).max(0.0)).abs() < 0.01,
         "emoticon tab estimate uses emoticon grid geometry, not the emoji constants"
     );
+}
+
+#[test]
+fn emoji_grid_and_dropdown_hover_switches_do_not_flash() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "em ");
+    settle(&mut rt);
+
+    // Emoji grid tiles (rest fill is veil(0.028), selected fill is selection_tint()).
+    let e0 = format!(
+        "emoji-cell-{}",
+        rt.state.search.results[0].id.replace(':', "-")
+    );
+    let e1 = format!(
+        "emoji-cell-{}",
+        rt.state.search.results[1].id.replace(':', "-")
+    );
+    let (x0, y0) = rt.find(&e0).unwrap();
+    let (x1, y1) = rt.find(&e1).unwrap();
+    rt.pointer_move(x0, y0);
+    settle(&mut rt);
+    rt.pointer_move(x1, y1);
+    let mut saw_tile = false;
+    for frame in 0..20 {
+        rt.frame(1.0 / 60.0);
+        if let Some(el) = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(e0.as_str()))
+        {
+            saw_tile = true;
+            assert_eq!(
+                el.effective_fill,
+                Some(el.fill),
+                "frame {frame} deselected emoji tile must not blend hover_fill over fill"
+            );
+        }
+    }
+    assert!(saw_tile, "never inspected painted emoji tile {e0}");
+
+    // Emoji category dropdown options.
+    tap_key(&mut rt, "emoji-category-button");
+    settle(&mut rt);
+    let (dx0, dy0) = rt.find("emoji-category-0").unwrap();
+    let (dx1, dy1) = rt.find("emoji-category-1").unwrap();
+    rt.pointer_move(dx0, dy0);
+    settle(&mut rt);
+    rt.pointer_move(dx1, dy1);
+    let mut saw_opt = false;
+    for frame in 0..20 {
+        rt.frame(1.0 / 60.0);
+        for key in ["emoji-category-0", "emoji-category-1"] {
+            if let Some(el) = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                && el.fill.a > 0.0
+            {
+                saw_opt = true;
+                assert_eq!(
+                    el.effective_fill,
+                    Some(el.fill),
+                    "frame {frame} {key} must not blend hover_fill over fill"
+                );
+            }
+        }
+    }
+    assert!(saw_opt, "never inspected painted emoji dropdown option");
+}
+
+#[test]
+fn emoji_scope_enter_and_exit_avoid_stale_rows_with_detached_worker() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.visible = true;
+        s.search.service = Some(crate::search::worker::SearchService::detached());
+    });
+
+    // Entering Scope::Emoji computes inline so dashboard rows are never left stale.
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    assert_eq!(rt.state.search.scope, Scope::Emoji);
+    assert!(!rt.state.search.pending);
+    assert!(rt.state.search.results.len() > 100);
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .all(|r| r.kind == crate::model::RowKind::Emoji)
+    );
+
+    // Exiting via back_to_all computes the empty root dashboard inline instead of handing
+    // ~2k emoji rows to results-list while waiting on an async search.
+    rt.update(|s, tx| s.back_to_all(tx));
+    assert_eq!(rt.state.search.scope, Scope::All);
+    assert!(!rt.state.search.pending);
+    assert!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .all(|r| r.kind != crate::model::RowKind::Emoji)
+    );
+    assert!(!rt.state.search.results.is_empty());
+
+    // Leaving Scope::Emoji for an async scope clears stale emoji rows immediately.
+    rt.update(|s, tx| s.set_scope(Scope::Emoji, tx));
+    assert!(rt.state.search.results.len() > 100);
+    rt.update(|s, tx| s.set_scope(Scope::Clipboard, tx));
+    assert_eq!(rt.state.search.scope, Scope::Clipboard);
+    assert!(rt.state.search.pending);
+    assert!(rt.state.search.results.is_empty());
+    assert!(rt.state.search.entries.is_empty());
+}
+
+#[test]
+fn emoji_context_menu_ctrl_k_opens_drawer_menu_key_opens_and_footer_matches() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "em ");
+    settle(&mut rt);
+
+    // Menu key and Shift+F10 both open the context menu via active_descendant on the tile.
+    send(&mut rt, key(Key::ContextMenu));
+    assert!(rt.state.overlays.context_menu.is_some());
+    assert!(rt.find("context-menu").is_some());
+
+    // Footer reflects context-menu navigation hints instead of normal emoji shortcuts.
+    let footer_text: String = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.contains("footer"))
+        .filter_map(|e| e.text)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(
+        footer_text.contains("Close menu"),
+        "expected Close menu hint in footer, got: {footer_text}"
+    );
+    assert!(
+        footer_text.contains("Ctrl+K") && footer_text.contains("Actions"),
+        "expected Ctrl+K Actions hint in footer, got: {footer_text}"
+    );
+    assert!(
+        !footer_text.contains("Emoticons"),
+        "emoji tab hint must not appear while context menu is open: {footer_text}"
+    );
+    assert!(
+        !footer_text.contains("Category"),
+        "category hint must not appear while context menu is open: {footer_text}"
+    );
+    assert!(
+        !footer_text.contains("Tone"),
+        "tone hint must not appear while context menu is open: {footer_text}"
+    );
+
+    // Escape closes and Shift+F10 reopens.
+    send(&mut rt, key(Key::Escape));
+    assert!(rt.state.overlays.context_menu.is_none());
+    send(
+        &mut rt,
+        with_mods(
+            Key::Function(10),
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert!(rt.state.overlays.context_menu.is_some());
+
+    // Ctrl+K switches cleanly from the emoji context menu to the mounted Action Drawer.
+    send(&mut rt, with_mods(Key::Command('k'), ctrl()));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.overlays.context_menu.is_none());
+    assert!(rt.state.overlays.panel_open);
+    assert!(rt.find("action-panel").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("panel-filter"));
 }

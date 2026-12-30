@@ -118,6 +118,7 @@ impl AppState {
     pub fn open_backup_modal(&mut self, mode: crate::model::BackupMode, tx: &mut Tx) {
         use crate::model::BackupMode;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.settings_ui.notice = None;
         self.overlays.backup_error = None;
         let draft = match mode {

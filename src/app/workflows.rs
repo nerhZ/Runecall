@@ -239,6 +239,7 @@ impl AppState {
                 if sys.destructive() {
                     self.overlays.modal = Modal::ConfirmSystem(sys);
                     self.overlays.panel_open = false;
+                    self.overlays.context_menu = None;
                     self.overlays.notice = None;
                     tx.focus_when_shown("modal-system-confirm", true);
                 } else {

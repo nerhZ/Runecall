@@ -409,7 +409,9 @@ fn file_list_key(files: &[String]) -> Vec<String> {
 }
 
 pub fn prune_entries_with_pins(entries: &mut Vec<ClipEntry>, now: u64, pinned: &[String]) {
-    let is_pinned = |entry: &ClipEntry| pinned.iter().any(|p| p == &entry.id);
+    let pinned_set: HashSet<&str> = pinned.iter().map(String::as_str).collect();
+    let is_pinned =
+        |entry: &ClipEntry| !pinned_set.is_empty() && pinned_set.contains(entry.id.as_str());
     let mut kept_non_pinned = 0usize;
     entries.retain(|entry| {
         let structurally_valid = if entry.is_image() {

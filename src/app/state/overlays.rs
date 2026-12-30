@@ -5,6 +5,14 @@ use crate::model::{Modal, Notice, PanelAction, SubView};
 use rune::TextEdit;
 use std::collections::HashMap;
 
+/// Floating right-click context menu anchor (window logical points) and highlighted option index.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextMenuState {
+    pub x: f32,
+    pub y: f32,
+    pub selected: usize,
+}
+
 /// Modal forms, notices, action panels, subviews, scripts, screen capture, and palette state.
 pub struct OverlayState {
     pub alias_draft: TextEdit,
@@ -28,6 +36,8 @@ pub struct OverlayState {
     pub panel_selected: usize,
     pub panel_actions: Vec<PanelAction>,
     pub panel_filter: TextEdit,
+    pub context_menu: Option<ContextMenuState>,
+    pub context_menu_target_id: Option<String>,
     pub subview: Option<SubView>,
     pub script_view: Option<ScriptViewState>,
     pub screen_ocr: Option<crate::screen_ocr::ScreenOcrOutcome>,

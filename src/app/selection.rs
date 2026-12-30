@@ -226,6 +226,7 @@ impl AppState {
         if !self.overlays.modal.is_open()
             && self.overlays.subview.is_none()
             && !self.overlays.panel_open
+            && self.overlays.context_menu.is_none()
             && index < self.search.results.len()
             && self.search.selected != index
         {
@@ -251,6 +252,7 @@ impl AppState {
         if self.overlays.subview.is_some()
             || self.overlays.modal.is_open()
             || self.overlays.panel_open
+            || self.overlays.context_menu.is_some()
         {
             return false;
         }
@@ -426,6 +428,10 @@ impl AppState {
             self.move_panel(delta, tx);
             return;
         }
+        if self.overlays.context_menu.is_some() {
+            self.move_context_menu(delta, tx);
+            return;
+        }
         let len = self.search.results.len();
         if len == 0 {
             return;
@@ -449,8 +455,16 @@ impl AppState {
             tx.focus("query", false);
             return;
         }
+        let was_emoji = self.search.scope == Scope::Emoji;
+        let is_emoji = scope == Scope::Emoji;
+        let emoji_transition = was_emoji || is_emoji;
+        if emoji_transition {
+            // The emoji grid and list views share no geometry; land transitions in one frame
+            // instead of animating across unrelated layouts (mirrors set_emoji_tab/category).
+            tx.instant();
+        }
         self.search.scope = scope;
-        self.search.tab_switch_anim = true;
+        self.search.tab_switch_anim = !emoji_transition;
         self.search.selected = 0;
         self.overlays.notice = None;
         self.files.browser.multi_selected.clear();
@@ -463,9 +477,22 @@ impl AppState {
         self.scroll.preview.reset();
         self.invalidate_snapshot();
         self.maybe_schedule_live_eval();
-        self.recompute(true);
+        let sync_emoji = (self.visible || self.search.service.is_none())
+            && (is_emoji
+                || (was_emoji && scope == Scope::All && self.search.query.text.trim().is_empty()));
+        if sync_emoji {
+            self.recompute_sync(true);
+        } else {
+            if was_emoji {
+                // Never leave stale ~2k emoji rows in `results` while an async scope switch runs;
+                // body() leaves emoji_picker_view immediately and would mount them in results-list.
+                self.search.results.clear();
+                self.search.entries.clear();
+            }
+            self.recompute(true);
+        }
         tx.scroll_to_instant("results-scroll", 0.0, 0.0);
-        if scope == Scope::Emoji {
+        if is_emoji {
             tx.scroll_to_instant("emoji-scroll", 0.0, 0.0);
         }
         tx.focus("query", false);
@@ -503,6 +530,7 @@ impl AppState {
     pub fn delete_selected_clip(&mut self, tx: &mut Tx) -> bool {
         if self.search.scope != Scope::Clipboard
             || self.overlays.panel_open
+            || self.overlays.context_menu.is_some()
             || self.overlays.subview.is_some()
         {
             return false;

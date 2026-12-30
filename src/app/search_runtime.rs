@@ -238,10 +238,10 @@ impl AppState {
         }
         self.animate_if_enabled(tx);
         let reset = self.search.pending_reset;
-        let panel_was_open = self.overlays.panel_open;
+        let overlay_was_open = self.overlays.panel_open || self.overlays.context_menu.is_some();
         self.apply_search_output(output, reset, true, &snapshot);
         self.finish_search_status(tx);
-        if panel_was_open && !self.overlays.panel_open {
+        if overlay_was_open && !self.overlays.panel_open && self.overlays.context_menu.is_none() {
             tx.focus("query", false);
         }
     }
@@ -393,8 +393,11 @@ impl AppState {
         self.overlays.panel_open = false;
         self.overlays.panel_selected = 0;
         self.overlays.panel_filter = TextEdit::new("");
+        self.overlays.context_menu = None;
+        self.overlays.context_menu_target_id = None;
         self.search.emoji_menu = None;
         self.scroll.panel.reset();
+        self.scroll.context_menu.reset();
         self.abort_script_view();
         self.overlays.subview = None;
         self.search.tab_switch_anim = false;
@@ -418,6 +421,7 @@ impl AppState {
         if self.overlays.subview.is_none()
             || self.overlays.modal.is_open()
             || self.overlays.panel_open
+            || self.overlays.context_menu.is_some()
             || self.hotkeys.recording.is_some()
         {
             return false;
@@ -468,6 +472,7 @@ impl AppState {
         self.abort_script_view();
         self.overlays.subview = None;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.overlays.modal = Modal::None;
         if let Some((scope, rest)) =
             crate::model::route_view_prefix(text, &self.local.view_keywords)

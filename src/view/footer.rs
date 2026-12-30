@@ -53,8 +53,10 @@ pub(super) fn esc_label(s: &AppState) -> &'static str {
     match s.esc_layer() {
         crate::app::EscLayer::Modal => "Cancel",
         crate::app::EscLayer::ActionPanel => "Close panel",
+        crate::app::EscLayer::ContextMenu => "Close menu",
         crate::app::EscLayer::PluginConfirm => "Cancel",
         crate::app::EscLayer::PluginActionPanel => "Close panel",
+        crate::app::EscLayer::PluginContextMenu => "Close menu",
         crate::app::EscLayer::PluginSplitDetail => "Back",
         crate::app::EscLayer::PluginQuery => "Clear",
         crate::app::EscLayer::PluginPop => "Back",
@@ -299,7 +301,15 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
             });
             // Left: default framework navigation hints.
             let split_focused = top.is_some_and(|entry| entry.split_detail_focused);
-            hints = hints.child(footer_hint("Esc", "Back"));
+            let context_menu_open = plugin.is_some_and(|view| view.context_menu.is_some());
+            hints = hints.child(footer_hint(
+                "Esc",
+                if context_menu_open {
+                    "Close menu"
+                } else {
+                    "Back"
+                },
+            ));
             if is_grid {
                 hints = hints.child(footer_hint("Arrows", "Select"));
             } else if is_list && split_focused {

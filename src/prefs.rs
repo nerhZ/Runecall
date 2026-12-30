@@ -3,7 +3,7 @@
 //! Kept in `%LOCALAPPDATA%\runecall\state.json` so config edits and pin changes never
 //! overwrite each other.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use crate::model::LocalPrefs;
@@ -28,7 +28,8 @@ pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
     prefs.hidden.sort();
     prefs.hidden.dedup();
     // A hidden item cannot also be pinned.
-    prefs.pinned.retain(|id| !prefs.hidden.contains(id));
+    let hidden_set: HashSet<&str> = prefs.hidden.iter().map(String::as_str).collect();
+    prefs.pinned.retain(|id| !hidden_set.contains(id.as_str()));
     prefs.aliases.retain(|_, v| !v.trim().is_empty());
     prefs.app_hotkeys.retain(|id, chord| {
         let chord = chord.trim();
@@ -133,7 +134,8 @@ pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     normalize_disabled_plugins(&mut clean.disabled_plugins);
     normalize_plugin_hotkeys(&mut clean.plugin_hotkeys);
     normalize_tool_hotkeys(&mut clean.tool_hotkeys);
-    clean.pinned.retain(|id| !clean.hidden.contains(id));
+    let hidden_set: HashSet<&str> = clean.hidden.iter().map(String::as_str).collect();
+    clean.pinned.retain(|id| !hidden_set.contains(id.as_str()));
     clean.app_hotkeys.retain(|id, chord| {
         let chord = chord.trim();
         !id.trim().is_empty() && !chord.is_empty()

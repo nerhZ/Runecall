@@ -467,6 +467,33 @@ impl AppState {
             self.toggle_plugin_action_panel(tx);
             return true;
         }
+        if view.context_menu.is_some() {
+            if ev.key == Key::Escape {
+                self.close_plugin_context_menu(tx);
+                return true;
+            }
+            if !ev.mods.alt {
+                match ev.key {
+                    Key::Up => self.move_plugin_context_menu(-1, tx),
+                    Key::Down => self.move_plugin_context_menu(1, tx),
+                    Key::PageUp => self.move_plugin_context_menu(-4, tx),
+                    Key::PageDown => self.move_plugin_context_menu(4, tx),
+                    Key::Home => self.set_plugin_context_menu_selected(0, tx),
+                    Key::End => {
+                        let last = view.flattened_actions().len().saturating_sub(1);
+                        self.set_plugin_context_menu_selected(last, tx);
+                    }
+                    Key::Enter if !ev.mods.shift => self.activate_plugin_context_menu(tx),
+                    _ if ctrl && !ev.mods.shift => match ctrl_char(ev) {
+                        Some('n') => self.move_plugin_context_menu(1, tx),
+                        Some('p') => self.move_plugin_context_menu(-1, tx),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+            return true;
+        }
         if view.action_panel_open {
             if ev.key == Key::Escape {
                 self.close_plugin_action_panel(tx);
@@ -540,6 +567,20 @@ impl AppState {
         }
         if self.plugin_view_is_form() {
             return false;
+        }
+        let is_detail = view
+            .top()
+            .is_some_and(|entry| matches!(entry.view, runecall_plugin_proto::ui::View::Detail(_)));
+        let menu_key = !ctrl
+            && !ev.mods.alt
+            && match ev.key {
+                Key::ContextMenu => !ev.mods.shift,
+                Key::Function(10) => ev.mods.shift,
+                _ => false,
+            };
+        if menu_key && is_detail {
+            self.open_plugin_context_menu(None, 260.0, 140.0, tx);
+            return true;
         }
         if ev.key == Key::Backspace
             && !ctrl

@@ -8,10 +8,6 @@ pub(super) struct Candidate {
     pub(super) id: String,
 }
 
-pub(super) fn noexcept_pinned(input: &SearchInput<'_>, id: &str) -> bool {
-    input.pinned.iter().any(|p| p == id)
-}
-
 /// Section ordering for query results. Dynamic rows are emitted first, then grouped.
 pub(super) fn section_order(section: Section) -> u8 {
     match section {
@@ -479,10 +475,14 @@ pub(super) fn view_keyword_match(
     None
 }
 
-pub(super) fn has_exact_route_prompt(input: &SearchInput<'_>, raw_query: &str) -> bool {
+pub(super) fn has_exact_route_prompt(
+    input: &SearchInput<'_>,
+    ids: &IdSets<'_>,
+    raw_query: &str,
+) -> bool {
     if let Some(scope) = crate::model::exact_view_keyword(raw_query, input.view_keywords) {
         let view_id = format!("view:{}", scope.key());
-        if !input.hidden.iter().any(|hidden| hidden == &view_id) {
+        if !ids.is_hidden(&view_id) {
             return true;
         }
     }
@@ -493,7 +493,7 @@ pub(super) fn has_exact_route_prompt(input: &SearchInput<'_>, raw_query: &str) -
         input.plugin_keywords,
     ) {
         let cmd_id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
-        if !input.hidden.iter().any(|hidden| hidden == &cmd_id) {
+        if !ids.is_hidden(&cmd_id) {
             return true;
         }
     }

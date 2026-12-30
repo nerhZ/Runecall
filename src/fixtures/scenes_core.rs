@@ -164,6 +164,34 @@ pub fn scene_action_panel(state: &mut AppState) {
     state.refresh_overlays();
 }
 
+pub fn scene_context_menu(state: &mut AppState) {
+    apply_demo(state);
+    state.set_query_text("visual");
+    state.refresh_overlays();
+    state.overlays.context_menu = Some(crate::app::ContextMenuState {
+        x: 310.0,
+        y: 122.0,
+        selected: 3,
+    });
+    state.overlays.context_menu_target_id = state.selected_row().map(|row| row.id.clone());
+    state.search.query.focused = false;
+    state.refresh_overlays();
+}
+
+pub fn scene_context_menu_paper(state: &mut AppState) {
+    scene_theme(state, "paper");
+    state.set_query_text("visual");
+    state.refresh_overlays();
+    state.overlays.context_menu = Some(crate::app::ContextMenuState {
+        x: 310.0,
+        y: 122.0,
+        selected: 3,
+    });
+    state.overlays.context_menu_target_id = state.selected_row().map(|row| row.id.clone());
+    state.search.query.focused = false;
+    state.refresh_overlays();
+}
+
 pub(super) fn open_settings_scene(state: &mut AppState, tab: crate::model::SettingsTab) {
     state.visible = false;
     state.entered = false;

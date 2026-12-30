@@ -11,7 +11,11 @@ pub(super) fn body(s: &AppState, gpu_spinner: bool) -> El {
     }
     let show_drawer = s.overlays.panel_open && s.selected_row().is_some();
     if s.search.scope == Scope::Emoji {
-        return row_el.child(emoji_picker_view(s));
+        row_el = row_el.child(emoji_picker_view(s));
+        if show_drawer {
+            row_el = row_el.child(action_drawer_overlay(s));
+        }
+        return row_el;
     }
     if s.search.scope == Scope::Clipboard {
         let list_pane = col()
@@ -111,6 +115,9 @@ fn file_preview_pane(s: &AppState) -> El {
         .gap(8.0)
         .fill(theme::inset_tint())
         .drag_out(|s: &AppState| s.selected_file_drag_item())
+        .on_secondary_press(|s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+            let _ = s.open_context_menu(press.x, press.y, tx);
+        })
         .child(
             row()
                 .w_full()
@@ -438,22 +445,13 @@ pub(crate) fn list_scroll_metrics(s: &AppState) -> (f32, f32) {
         } else {
             crate::emoji::GRID_TILE_HEIGHT
         };
-        let rows = crate::emoji::grid_rows(
-            s.search.results.len(),
-            s.emoji_pinned_count(),
-            s.emoji_grid_columns(),
-        );
-        let content: f32 = rows
-            .iter()
-            .map(|row| {
-                if row.header.is_some() {
-                    crate::emoji::GRID_HEADER_HEIGHT
-                } else {
-                    tile_h
-                }
-            })
-            .sum::<f32>()
-            + 12.0;
+        let total = s.search.results.len();
+        let pinned = s.emoji_pinned_count().min(total);
+        let cols = s.emoji_grid_columns();
+        let headers = usize::from(pinned > 0) + usize::from(total > pinned);
+        let data_rows = crate::emoji::grid_row_count(total, pinned, cols) - headers;
+        let content =
+            headers as f32 * crate::emoji::GRID_HEADER_HEIGHT + data_rows as f32 * tile_h + 12.0;
         let card_h = WINDOW_SIZE.1 - 2.0 * PANEL_INSET;
         let mut reserved = HEADER_HEIGHT + FOOTER_HEIGHT + 2.0 + 44.0 + 12.0;
         if s.has_persistent_issues() {

@@ -94,15 +94,36 @@ fn drop_requests_blocking_file_index_cache_flush_once() {
 }
 
 #[test]
-fn file_entry_id_matches_normalizes_windows_separators_without_allocating() {
-    let entry =
+fn file_search_hidden_and_pinned_sets_normalize_windows_separators() {
+    let (mut rt, _host) = runtime();
+    let main_entry =
         crate::model::FileEntry::from_path(std::path::PathBuf::from("C:/dev/runecall/src/main.rs"));
-    let id = entry.id();
-    assert!(entry.id_matches(&id));
-    assert!(!entry.id_matches("file:C:\\dev\\other.rs"));
-    assert!(!entry.id_matches("app:visual-studio-code"));
+    let other_entry = crate::model::FileEntry::from_path(std::path::PathBuf::from(
+        "C:/dev/runecall/src/other.rs",
+    ));
+    let aaa_entry =
+        crate::model::FileEntry::from_path(std::path::PathBuf::from("C:/dev/runecall/src/aaa.rs"));
+    let main_id = main_entry.id();
+    let other_id = other_entry.id();
     #[cfg(windows)]
-    assert!(entry.id_matches("file:C:\\dev\\runecall\\src\\main.rs"));
+    assert_eq!(main_id, "file:C:\\dev\\runecall\\src\\main.rs");
+    rt.update(|s, tx| {
+        s.files.index.entries = std::sync::Arc::new(vec![main_entry, other_entry, aaa_entry]);
+        s.local.hidden = vec!["app:visual-studio-code".to_owned(), main_id];
+        s.local.pinned = vec![other_id];
+        s.invalidate_snapshot();
+        s.set_scope(Scope::Files, tx);
+    });
+    paste(&mut rt, "src");
+    assert_eq!(
+        rt.state
+            .search
+            .results
+            .iter()
+            .map(|r| (r.title.as_str(), r.pinned))
+            .collect::<Vec<_>>(),
+        vec![("other.rs", true), ("aaa.rs", false)]
+    );
 }
 
 #[test]

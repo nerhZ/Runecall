@@ -13,6 +13,8 @@ impl AppState {
             EscLayer::Modal
         } else if self.overlays.panel_open {
             EscLayer::ActionPanel
+        } else if self.overlays.context_menu.is_some() {
+            EscLayer::ContextMenu
         } else if self.overlays.subview == Some(SubView::Plugin)
             && let Some(view) = &self.plugins.view
         {
@@ -20,6 +22,8 @@ impl AppState {
                 EscLayer::PluginConfirm
             } else if view.action_panel_open {
                 EscLayer::PluginActionPanel
+            } else if view.context_menu.is_some() {
+                EscLayer::PluginContextMenu
             } else if view.top().is_some_and(|entry| entry.split_detail_focused) {
                 EscLayer::PluginSplitDetail
             } else if view
@@ -58,8 +62,10 @@ impl AppState {
         match layer {
             EscLayer::Modal => self.cancel_modal(tx),
             EscLayer::ActionPanel => self.close_panel(tx),
+            EscLayer::ContextMenu => self.close_context_menu(tx),
             EscLayer::PluginConfirm => self.cancel_plugin_confirm(tx),
             EscLayer::PluginActionPanel => self.close_plugin_action_panel(tx),
+            EscLayer::PluginContextMenu => self.close_plugin_context_menu(tx),
             EscLayer::PluginSplitDetail => self.set_plugin_split_detail_focus(false, tx),
             EscLayer::PluginQuery => self.clear_plugin_query(tx),
             EscLayer::PluginPop => self.pop_plugin_level(tx),
@@ -82,7 +88,10 @@ impl AppState {
         self.overlays.panel_open = false;
         self.overlays.panel_selected = 0;
         self.overlays.panel_filter = TextEdit::new("");
+        self.overlays.context_menu = None;
+        self.overlays.context_menu_target_id = None;
         self.scroll.panel.reset();
+        self.scroll.context_menu.reset();
         self.cancel_inflight_live_eval();
         self.files.browser.multi_selected.clear();
         self.files.browser.back.clear();

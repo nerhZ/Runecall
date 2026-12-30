@@ -298,6 +298,11 @@ pub(super) fn grid_tile(
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
             s.activate_plugin_grid_index(index, tx);
         })
+        .on_secondary_press(
+            move |s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+                let _ = s.open_plugin_context_menu(Some(index), press.x, press.y, tx);
+            },
+        )
         .child(image)
         .child(caption)
 }

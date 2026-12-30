@@ -27,8 +27,8 @@ mod list;
 mod shared;
 
 use detail::*;
-pub(crate) use drawer::plugin_confirm_overlay;
 use drawer::*;
+pub(crate) use drawer::{plugin_confirm_overlay, plugin_context_menu_overlay};
 use form::*;
 use grid::*;
 use header::*;

@@ -24,6 +24,7 @@ impl AppState {
         self.settings_ui.modal_in_settings = self.in_settings_window(tx);
         self.overlays.modal = Modal::ClearClipboard;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.set_notice_for_tx(None, tx);
         tx.focus_when_shown("modal-clear", true);
     }
@@ -32,6 +33,7 @@ impl AppState {
         self.settings_ui.modal_in_settings = self.in_settings_window(tx);
         self.overlays.modal = Modal::PatchNotes;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.set_notice_for_tx(None, tx);
         self.scroll.patch_notes.reset();
         tx.focus_when_shown("patch-notes-dialog", true);
@@ -46,6 +48,7 @@ impl AppState {
         self.reopen_overlay_preserving(tx);
         self.overlays.modal = Modal::MissingDependencies(prompt);
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.overlays.notice = None;
         tx.focus_when_shown(focus_key, true);
     }

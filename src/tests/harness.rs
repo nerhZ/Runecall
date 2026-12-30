@@ -139,6 +139,16 @@ pub(super) fn tap_key(rt: &mut Runtime<AppState>, name: &str) {
     rt.frame(1.0 / 60.0);
 }
 
+pub(super) fn right_click_key(rt: &mut Runtime<AppState>, name: &str) -> (f32, f32) {
+    let (x, y) = rt
+        .find(name)
+        .unwrap_or_else(|| panic!("missing keyed element {name}"));
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    (x, y)
+}
+
 pub(super) fn element_paths_for_key(rt: &Runtime<AppState>, key: &str) -> Vec<String> {
     rt.elements()
         .into_iter()

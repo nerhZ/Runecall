@@ -325,10 +325,33 @@ pub fn search_snapshot_with_cancel(
     search(&snapshot.input_with_cancel(query, scope, cancel))
 }
 
+pub(super) struct IdSets<'a> {
+    pub(super) hidden: HashSet<&'a str>,
+    pub(super) pinned: HashSet<&'a str>,
+}
+
+impl<'a> IdSets<'a> {
+    pub(super) fn from_input(input: &SearchInput<'a>) -> Self {
+        Self {
+            hidden: input.hidden.iter().map(String::as_str).collect(),
+            pinned: input.pinned.iter().map(String::as_str).collect(),
+        }
+    }
+
+    pub(super) fn is_hidden(&self, id: &str) -> bool {
+        !self.hidden.is_empty() && self.hidden.contains(id)
+    }
+
+    pub(super) fn is_pinned(&self, id: &str) -> bool {
+        !self.pinned.is_empty() && self.pinned.contains(id)
+    }
+}
+
 /// Run one search.
 pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let raw_query = input.query.trim();
     let has_clips = !input.clipboard.is_empty();
+    let ids = IdSets::from_input(input);
 
     let eval_ctx = crate::eval::EngineContext {
         config: input.eval_config,
@@ -400,7 +423,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             || command_typo_match(&lower_raw, "generator")
             || command_typo_match(&lower_raw, "generators");
         if approx_generator
-            && !(input.scope == Scope::All && has_exact_route_prompt(input, raw_query))
+            && !(input.scope == Scope::All && has_exact_route_prompt(input, &ids, raw_query))
         {
             return generator_catalog_output(input, "");
         }
@@ -427,7 +450,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     // Text from Screen: select a region on screen and extract its text.
     if matches!(input.scope, Scope::All | Scope::System)
         && crate::screen_ocr::is_query(raw_query)
-        && let Some(output) = early_builtin_output(input, BuiltinAction::ScreenOcr)
+        && let Some(output) = early_builtin_output(input, &ids, BuiltinAction::ScreenOcr)
     {
         return output;
     }
@@ -435,7 +458,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     // Colour picker / eyedropper.
     if matches!(input.scope, Scope::All | Scope::System)
         && crate::color_picker::is_query(raw_query)
-        && let Some(output) = early_builtin_output(input, BuiltinAction::ColorPicker)
+        && let Some(output) = early_builtin_output(input, &ids, BuiltinAction::ColorPicker)
     {
         return output;
     }
@@ -443,7 +466,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     // All CSS named colours palette.
     if matches!(input.scope, Scope::All | Scope::System)
         && crate::color_palette::is_query(raw_query)
-        && let Some(output) = early_builtin_output(input, BuiltinAction::ColorPalette)
+        && let Some(output) = early_builtin_output(input, &ids, BuiltinAction::ColorPalette)
     {
         return output;
     }
@@ -513,7 +536,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             };
         }
         let listing = crate::path_browse::browse_path(&parsed.path);
-        return path_browse_output(input, listing);
+        return path_browse_output(input, &ids, listing);
     }
 
     // Explicit web search alias: `web <query>`, `search <query>`, or `g <query>`.
@@ -597,7 +620,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             return file_search_with_needle(input, raw_query);
         }
         Scope::Clipboard if needle.is_empty() => {
-            return clipboard_list_output(input, input.paused, has_clips);
+            return clipboard_list_output(input, &ids, input.paused, has_clips);
         }
         Scope::Emoji => {
             return emoji_search_output(input, raw_query);
@@ -606,9 +629,9 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             let mut rows: Vec<ResultRow> = input
                 .windows
                 .iter()
-                .filter(|w| !input.hidden.iter().any(|h| h == &w.id()))
+                .filter(|w| !ids.is_hidden(&w.id()))
                 .map(|w| {
-                    let pinned = noexcept_pinned(input, &w.id());
+                    let pinned = ids.is_pinned(&w.id());
                     window_row(w, pinned)
                 })
                 .collect();
@@ -622,7 +645,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         Scope::All if needle.is_empty() && alias_kind.is_none() => {
             let mut rows = active_timer_rows(input);
             rows.extend(active_reminder_rows(input));
-            let mut suggestions = suggestions(input, has_clips);
+            let mut suggestions = suggestions(input, &ids, has_clips);
             // Prewarmed local weather leads the non-pinned idle suggestions, mirroring
             // Switchblade while keeping pinned items and active timers/reminders first.
             if input.eval_config.enable_weather
@@ -683,7 +706,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         }
         if let Some(scope) = crate::model::exact_view_keyword(raw_query, input.view_keywords) {
             let view_id = format!("view:{}", scope.key());
-            if !input.hidden.iter().any(|hidden| hidden == &view_id) {
+            if !ids.is_hidden(&view_id) {
                 route_prompt = Some(view_prompt_row(scope, input.view_keywords));
                 emitted_view_prompts.push(scope);
             }
@@ -694,7 +717,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             input.plugin_keywords,
         ) {
             let cmd_id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
-            if !input.hidden.iter().any(|hidden| hidden == &cmd_id) {
+            if !ids.is_hidden(&cmd_id) {
                 route_prompt = Some(plugin_prompt_row(plugin, command, keyword));
                 route_prompt_plugin_cmd = Some(cmd_id);
             }
@@ -714,14 +737,14 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     {
         for scope in crate::model::VIEW_SCOPES {
             let view_id = format!("view:{}", scope.key());
-            if input.hidden.iter().any(|hidden| hidden == &view_id) {
+            if ids.is_hidden(&view_id) {
                 continue;
             }
             if let Some(view_match) =
                 view_keyword_match(scope, raw_query, needle, input.view_keywords)
             {
                 let mut row = view_prompt_row(scope, input.view_keywords);
-                row.pinned = input.pinned.iter().any(|p| p == &view_id);
+                row.pinned = ids.is_pinned(&view_id);
                 candidates.push(Candidate {
                     row,
                     score: view_match.score(),
@@ -739,7 +762,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         let query_tokens = alphanumeric_tokens(raw_query);
         let has_strong_app_match = query_tokens.len() == 1
             && input.catalog.apps.iter().any(|app| {
-                if app.tier != AppTier::App || input.hidden.iter().any(|h| h == &app.id) {
+                if app.tier != AppTier::App || ids.is_hidden(&app.id) {
                     return false;
                 }
                 let q = &query_tokens[0];
@@ -760,7 +783,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
         let applications_view = input.scope == Scope::Applications;
         for app in &input.catalog.apps {
-            if input.hidden.iter().any(|h| h == &app.id) {
+            if ids.is_hidden(&app.id) {
                 continue;
             }
             let alias_match = user_alias_match(
@@ -812,7 +835,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 } else {
                     base_score
                 };
-                let pinned = input.pinned.iter().any(|p| p == &app.id);
+                let pinned = ids.is_pinned(&app.id);
                 let mut row = app_row(app, false).with_alias(alias_for(input, &app.id));
                 row.pinned = pinned;
                 row.section = if has_alias_match {
@@ -842,7 +865,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if command.quicklink.is_some() {
                 continue;
             }
-            if input.hidden.iter().any(|h| h == &command.id) {
+            if ids.is_hidden(&command.id) {
                 continue;
             }
             let alias_match = user_alias_match(
@@ -875,7 +898,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 command_match(command, needle, input, &mut matcher)
             };
             if let Some(score) = matched {
-                let pinned = input.pinned.iter().any(|p| p == &command.id);
+                let pinned = ids.is_pinned(&command.id);
                 let mut row = match (&script_pattern, &parsed_input) {
                     (Some(pattern), Some(parsed)) => script_command_row(command, pattern, parsed),
                     _ => command_row(command, false),
@@ -906,7 +929,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     }
     if matches!(input.scope, Scope::All | Scope::Commands) && allow_snippets {
         for snippet in &input.catalog.snippets {
-            if input.hidden.iter().any(|h| h == &snippet.id) {
+            if ids.is_hidden(&snippet.id) {
                 continue;
             }
             let alias_match = user_alias_match(
@@ -929,7 +952,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     .map(|s| s * input.usage.boost(&snippet.id, input.now))
             };
             if let Some(score) = matched {
-                let pinned = input.pinned.iter().any(|p| p == &snippet.id);
+                let pinned = ids.is_pinned(&snippet.id);
                 let mut row =
                     snippet_row(snippet, false)
                         .with_alias(alias_for(input, &snippet.id).or_else(|| {
@@ -964,7 +987,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             let Some(link) = &command.quicklink else {
                 continue;
             };
-            if input.hidden.iter().any(|h| h == &command.id) {
+            if ids.is_hidden(&command.id) {
                 continue;
             }
             let alias_match = user_alias_match(
@@ -987,7 +1010,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 quicklink_match(command, link, needle, raw_query, input, &mut matcher)
             };
             if let Some(score) = matched {
-                let pinned = input.pinned.iter().any(|p| p == &command.id);
+                let pinned = ids.is_pinned(&command.id);
                 let clip_text = input
                     .clipboard
                     .iter()
@@ -1022,7 +1045,8 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     if matches!(input.scope, Scope::All | Scope::Windows) && allow_windows {
         for window in input.windows {
-            if input.hidden.iter().any(|h| h == &window.id()) {
+            let window_id = window.id();
+            if ids.is_hidden(&window_id) {
                 continue;
             }
             let matched = if needle.is_empty() {
@@ -1031,8 +1055,8 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 window_match(window, needle, &mut matcher)
             };
             if let Some(score) = matched {
-                let pinned = input.pinned.iter().any(|p| p == &window.id());
-                let mut row = window_row(window, pinned).with_alias(alias_for(input, &window.id()));
+                let pinned = ids.is_pinned(&window_id);
+                let mut row = window_row(window, pinned).with_alias(alias_for(input, &window_id));
                 row.section = if pinned {
                     Section::Pinned
                 } else {
@@ -1043,7 +1067,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     score: if pinned { score * 1.35 } else { score },
                     rank: RowKind::Window.rank(),
                     order,
-                    id: window.id(),
+                    id: window_id,
                 });
                 order += 1;
             }
@@ -1052,7 +1076,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     if matches!(input.scope, Scope::All | Scope::Clipboard) && allow_clipboard {
         for clip in input.clipboard {
-            if input.hidden.iter().any(|h| h == &clip.id) {
+            if ids.is_hidden(&clip.id) {
                 continue;
             }
             if input.scope == Scope::Clipboard && !input.clip_filter.matches(clip.kind) {
@@ -1064,7 +1088,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 clip_match(clip, needle, &mut matcher)
             };
             if let Some(score) = matched {
-                let pinned = input.pinned.iter().any(|p| p == &clip.id);
+                let pinned = ids.is_pinned(&clip.id);
                 let mut row = clip_row(clip, input.now).with_alias(alias_for(input, &clip.id));
                 row.pinned = pinned;
                 // Clipboard results always trail non-clipboard results in query searches,
@@ -1103,7 +1127,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             "windowsupdate" | "systemupdates" | "systemupdate"
         );
         for builtin in builtin_candidates(input.paused, has_clips) {
-            if input.hidden.iter().any(|h| h == &builtin.id) {
+            if ids.is_hidden(&builtin.id) {
                 continue;
             }
             // Quicklinks already own their id when they matched above.
@@ -1179,7 +1203,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 builtin_match(builtin, needle, &mut matcher)
             };
             if let Some(score) = matched {
-                let pinned = input.pinned.iter().any(|p| p == &builtin.id);
+                let pinned = ids.is_pinned(&builtin.id);
                 let badge =
                     alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
                 let mut row = builtin.row.clone().with_alias(badge);
@@ -1224,9 +1248,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     continue;
                 }
                 let id = format!("plugin:{plugin_id}:{}", command.id);
-                if input.hidden.iter().any(|hidden| hidden == &id)
-                    || route_prompt_plugin_cmd.as_deref() == Some(id.as_str())
-                {
+                if ids.is_hidden(&id) || route_prompt_plugin_cmd.as_deref() == Some(id.as_str()) {
                     continue;
                 }
                 let effective_keyword = crate::plugins::effective_plugin_keyword(
@@ -1274,7 +1296,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 });
                 let alias_match = custom_alias_match.max(keyword_alias_match);
                 let has_alias_match = alias_match.is_some();
-                let pinned = input.pinned.iter().any(|p| p == &id);
+                let pinned = ids.is_pinned(&id);
                 let score = if needle.is_empty() {
                     0.0
                 } else if let Some(alias_match) = alias_match {
@@ -1316,7 +1338,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         for (plugin_id, entries) in input.plugin_indices {
             for entry in entries {
                 let id = format!("plugin-index:{plugin_id}:{}", entry.id);
-                if input.hidden.iter().any(|hidden| hidden == &id) {
+                if ids.is_hidden(&id) {
                     continue;
                 }
                 let mut fields = vec![entry.title.as_str()];
@@ -1333,7 +1355,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     &mut matcher,
                 );
                 let has_alias_match = alias_match.is_some();
-                let pinned = input.pinned.iter().any(|p| p == &id);
+                let pinned = ids.is_pinned(&id);
                 let score = if let Some(alias_match) = alias_match {
                     alias_match.score()
                 } else {

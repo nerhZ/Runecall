@@ -53,6 +53,8 @@ impl AppState {
                 let drawer_return_focus = self.plugins.view.as_ref().and_then(|view| {
                     if view.action_panel_open {
                         view.action_panel_return_focus.clone()
+                    } else if view.context_menu.is_some() {
+                        view.context_menu_return_focus.clone()
                     } else {
                         None
                     }
@@ -122,7 +124,7 @@ impl AppState {
                         .plugins
                         .view
                         .as_ref()
-                        .is_some_and(|view| !view.action_panel_open)
+                        .is_some_and(|view| !view.action_panel_open && view.context_menu.is_none())
                 {
                     self.restore_plugin_focus_key(&key, tx);
                 }

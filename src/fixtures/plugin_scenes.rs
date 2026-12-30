@@ -221,6 +221,18 @@ pub(super) fn spotify_track(state: &mut AppState, track: DemoTrack<'_>) -> ListI
 }
 
 // ---- Plugin view scenes ----------------------------------------------------------------------
+pub fn scene_plugin_context_menu(state: &mut AppState) {
+    scene_plugin_list(state);
+    if let Some(view) = state.plugins.view.as_mut() {
+        view.context_menu = Some(crate::app::ContextMenuState {
+            x: 320.0,
+            y: 230.0,
+            selected: 1,
+        });
+    }
+    state.search.query.focused = false;
+}
+
 pub fn scene_plugin_list(state: &mut AppState) {
     apply_demo(state);
     let items = vec![

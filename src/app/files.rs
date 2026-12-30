@@ -213,6 +213,7 @@ impl AppState {
         self.overlays.create_draft.focused = true;
         self.overlays.create_error = None;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.overlays.notice = None;
         self.overlays.modal = Modal::CreateEntry { parent, kind };
         tx.focus_when_shown("create-input", false);

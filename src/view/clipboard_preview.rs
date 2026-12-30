@@ -42,6 +42,9 @@ pub(super) fn clipboard_preview(s: &AppState) -> El {
         .padding(14.0)
         .gap(8.0)
         .fill(theme::inset_tint())
+        .on_secondary_press(|s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+            let _ = s.open_context_menu(press.x, press.y, tx);
+        })
         .child(
             row()
                 .w_full()

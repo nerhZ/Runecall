@@ -236,6 +236,7 @@ impl AppState {
         self.overlays.alias_draft.focused = true;
         self.overlays.alias_opener_key = opener_key;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.settings_ui.modal_in_settings = self.in_settings_window(tx);
         self.overlays.modal = Modal::SetAlias { id, label };
         self.set_notice_for_tx(None, tx);
@@ -254,6 +255,7 @@ impl AppState {
         self.overlays.view_keyword_error = None;
         self.overlays.alias_opener_key = opener_key;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.settings_ui.modal_in_settings = self.in_settings_window(tx);
         self.overlays.modal = Modal::SetViewKeyword { scope };
         self.set_notice_for_tx(None, tx);

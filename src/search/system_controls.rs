@@ -112,15 +112,16 @@ pub(super) fn brightness_unavailable_subtitle(message: &str) -> String {
 
 pub(super) fn early_builtin_output(
     input: &SearchInput<'_>,
+    ids: &IdSets<'_>,
     action: BuiltinAction,
 ) -> Option<SearchOutput> {
     let builtin = builtin_candidates(input.paused, !input.clipboard.is_empty())
         .iter()
         .find(|candidate| candidate.action == action)?;
-    if input.hidden.iter().any(|hidden| hidden == &builtin.id) {
+    if ids.is_hidden(&builtin.id) {
         return None;
     }
-    let pinned = input.pinned.iter().any(|id| id == &builtin.id);
+    let pinned = ids.is_pinned(&builtin.id);
     let badge = alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
     let mut row = builtin.row.clone().with_alias(badge);
     row.pinned = pinned;

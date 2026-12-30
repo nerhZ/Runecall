@@ -350,6 +350,7 @@ pub struct ScrollState {
     pub palette: ScrollMetrics,
     pub patch_notes: PatchNotesScrollState,
     pub panel: ScrollMetrics,
+    pub context_menu: ScrollMetrics,
     pub script: ScrollMetrics,
     pub screen_ocr: ScrollMetrics,
 }

@@ -79,6 +79,9 @@ impl AppState {
         view.action_panel_open = false;
         view.action_panel_index = 0;
         view.action_panel_return_focus = None;
+        view.context_menu = None;
+        view.context_menu_scroll_fades = crate::app::ScrollFades::default();
+        view.context_menu_return_focus = None;
         view.pending_confirm = None;
         view.generation = view.generation.wrapping_add(1);
         let session_id = view.session_id;
@@ -126,6 +129,9 @@ impl AppState {
         view.action_panel_open = false;
         view.action_panel_index = 0;
         view.action_panel_return_focus = None;
+        view.context_menu = None;
+        view.context_menu_scroll_fades = crate::app::ScrollFades::default();
+        view.context_menu_return_focus = None;
         view.pending_confirm = None;
         view.generation = view.generation.wrapping_add(1);
         let session_id = view.session_id;

@@ -48,7 +48,9 @@ impl AppState {
         }
         self.overlays.panel_open = false;
         self.overlays.panel_filter = TextEdit::new("");
+        self.overlays.context_menu = None;
         self.scroll.panel.reset();
+        self.scroll.context_menu.reset();
         let preserve_form = self.plugin_form_preserved_across_hide();
         self.abort_script_view();
         if preserve_form {
@@ -62,6 +64,9 @@ impl AppState {
                 view.action_panel_open = false;
                 view.action_panel_index = 0;
                 view.action_panel_return_focus = None;
+                view.context_menu = None;
+                view.context_menu_scroll_fades = crate::app::ScrollFades::default();
+                view.context_menu_return_focus = None;
                 view.pending_confirm = None;
             }
         } else {
@@ -166,7 +171,9 @@ impl AppState {
         }
         self.overlays.panel_open = false;
         self.overlays.panel_filter = TextEdit::new("");
+        self.overlays.context_menu = None;
         self.scroll.panel.reset();
+        self.scroll.context_menu.reset();
         self.abort_script_view();
         self.plugins.view = None;
         self.overlays.subview = None;
@@ -288,7 +295,9 @@ impl AppState {
         self.overlays.panel_open = false;
         self.overlays.panel_selected = 0;
         self.overlays.panel_filter = TextEdit::new("");
+        self.overlays.context_menu = None;
         self.scroll.panel.reset();
+        self.scroll.context_menu.reset();
         self.abort_script_view();
         if !preserve_form {
             self.overlays.subview = None;

@@ -42,6 +42,75 @@ pub struct EmojiGridRow {
     pub count: usize,
 }
 
+pub fn grid_row_count(total: usize, pinned: usize, columns: usize) -> usize {
+    let columns = columns.max(1);
+    let pinned = pinned.min(total);
+    let pinned_rows = if pinned > 0 {
+        1 + pinned.div_ceil(columns)
+    } else {
+        0
+    };
+    let result_count = total - pinned;
+    let result_rows = if result_count > 0 {
+        1 + result_count.div_ceil(columns)
+    } else {
+        0
+    };
+    pinned_rows + result_rows
+}
+
+pub fn grid_row_at(
+    total: usize,
+    pinned: usize,
+    columns: usize,
+    row_index: usize,
+) -> Option<EmojiGridRow> {
+    let columns = columns.max(1);
+    let pinned = pinned.min(total);
+    let mut cursor = 0usize;
+    if pinned > 0 {
+        if row_index == cursor {
+            return Some(EmojiGridRow {
+                header: Some(EmojiGridHeader::Pinned),
+                start: 0,
+                count: 0,
+            });
+        }
+        cursor += 1;
+        let pinned_data_rows = pinned.div_ceil(columns);
+        if row_index < cursor + pinned_data_rows {
+            let start = (row_index - cursor) * columns;
+            return Some(EmojiGridRow {
+                header: None,
+                start,
+                count: (pinned - start).min(columns),
+            });
+        }
+        cursor += pinned_data_rows;
+    }
+    let result_count = total - pinned;
+    if result_count > 0 {
+        if row_index == cursor {
+            return Some(EmojiGridRow {
+                header: Some(EmojiGridHeader::Results),
+                start: pinned,
+                count: 0,
+            });
+        }
+        cursor += 1;
+        let result_data_rows = result_count.div_ceil(columns);
+        if row_index < cursor + result_data_rows {
+            let start = pinned + (row_index - cursor) * columns;
+            return Some(EmojiGridRow {
+                header: None,
+                start,
+                count: (total - start).min(columns),
+            });
+        }
+    }
+    None
+}
+
 pub fn grid_rows(total: usize, pinned: usize, columns: usize) -> Vec<EmojiGridRow> {
     let columns = columns.max(1);
     let pinned = pinned.min(total);
@@ -592,6 +661,30 @@ mod tests {
         assert_eq!(move_grid_selection(3, 4, 0, 3, "page_down"), Some((3, 2)));
         assert_eq!(move_grid_selection(0, 4, 0, 3, "page_down"), Some((3, 2)));
         assert_eq!(move_grid_selection(0, 4, 0, 3, "down"), Some((3, 2)));
+    }
+
+    #[test]
+    fn grid_row_at_and_count_match_grid_rows() {
+        for columns in [0, 1, 3, 9] {
+            for total in [0, 1, 3, 9, 10, 20] {
+                for pinned in [0, 1, 3, 9, total, total + 2] {
+                    let expected = grid_rows(total, pinned, columns);
+                    assert_eq!(
+                        grid_row_count(total, pinned, columns),
+                        expected.len(),
+                        "count mismatch for total={total}, pinned={pinned}, columns={columns}"
+                    );
+                    for (index, row) in expected.iter().copied().enumerate() {
+                        assert_eq!(
+                            grid_row_at(total, pinned, columns, index),
+                            Some(row),
+                            "row mismatch at index={index} for total={total}, pinned={pinned}, columns={columns}"
+                        );
+                    }
+                    assert_eq!(grid_row_at(total, pinned, columns, expected.len()), None);
+                }
+            }
+        }
     }
 
     #[test]

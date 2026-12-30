@@ -1,9 +1,9 @@
 use super::AppState;
+use super::ContextMenuState;
 use super::ctrl_char;
 use crate::model::Action;
 use crate::model::Modal;
 use crate::model::PanelAction;
-use crate::model::Scope;
 use crate::platform::FilePreviewRequest;
 use rune::Key;
 use rune::KeyEvent;
@@ -13,8 +13,7 @@ use std::path::PathBuf;
 
 impl AppState {
     pub fn open_panel(&mut self, tx: &mut Tx) -> bool {
-        if self.search.scope == Scope::Emoji
-            || self.overlays.modal.is_open()
+        if self.overlays.modal.is_open()
             || self.overlays.subview.is_some()
             || self.selected_row().is_none()
         {
@@ -31,23 +30,146 @@ impl AppState {
         }
         self.overlays.panel_open = true;
         self.overlays.panel_selected = 0;
+        self.overlays.context_menu = None;
+        self.overlays.context_menu_target_id = None;
+        self.scroll.context_menu.reset();
         self.overlays.notice = None;
         self.search.query.focused = false;
         tx.focus("panel-filter", false);
         true
     }
 
+    /// Open the floating right-click context menu for the currently selected result at `(x, y)`.
+    pub fn open_context_menu(&mut self, x: f32, y: f32, tx: &mut Tx) -> bool {
+        self.open_context_menu_for_index(self.search.selected, x, y, tx)
+    }
+
+    /// Select `index` and open the floating right-click context menu at window points `(x, y)`.
+    pub fn open_context_menu_for_index(
+        &mut self,
+        index: usize,
+        x: f32,
+        y: f32,
+        tx: &mut Tx,
+    ) -> bool {
+        if self.overlays.modal.is_open()
+            || self.overlays.subview.is_some()
+            || index >= self.search.results.len()
+        {
+            return false;
+        }
+        if self.search.selected != index {
+            self.search.selected = index;
+            self.scroll.preview.reset();
+        }
+        self.search.emoji_menu = None;
+        self.search.emoji_menu_index = 0;
+        self.overlays.panel_open = false;
+        self.overlays.panel_selected = 0;
+        self.overlays.panel_filter = TextEdit::new("");
+        self.scroll.panel.reset();
+        self.scroll.context_menu.reset();
+        self.refresh_panel_actions();
+        if self.overlays.panel_actions.is_empty() {
+            self.overlays.context_menu = None;
+            self.overlays.context_menu_target_id = None;
+            return false;
+        }
+        self.overlays.context_menu = Some(ContextMenuState { x, y, selected: 0 });
+        self.overlays.context_menu_target_id = self.search.results.get(index).map(|r| r.id.clone());
+        self.overlays.notice = None;
+        self.search.query.focused = false;
+        tx.focus("context-menu", false);
+        self.animate_if_enabled(tx);
+        true
+    }
+
+    pub fn close_context_menu(&mut self, tx: &mut Tx) {
+        if self.overlays.context_menu.take().is_none() {
+            return;
+        }
+        self.overlays.context_menu_target_id = None;
+        self.scroll.context_menu.reset();
+        self.search.query.focused = true;
+        tx.focus("query", false);
+        self.animate_if_enabled(tx);
+    }
+
+    pub fn hover_context_menu(&mut self, index: usize) {
+        if let Some(menu) = self.overlays.context_menu.as_mut()
+            && index < self.overlays.panel_actions.len()
+            && menu.selected != index
+        {
+            menu.selected = index;
+        }
+    }
+
+    pub fn move_context_menu(&mut self, delta: isize, tx: &mut Tx) {
+        let len = self.overlays.panel_actions.len();
+        if len == 0 {
+            return;
+        }
+        let Some(menu) = self.overlays.context_menu.as_mut() else {
+            return;
+        };
+        menu.selected = (menu.selected as isize + delta).rem_euclid(len as isize) as usize;
+        tx.scroll_into_view(format!("context-menu-{}", menu.selected));
+    }
+
+    pub(super) fn set_context_menu_selected(&mut self, index: usize, tx: &mut Tx) {
+        let len = self.overlays.panel_actions.len();
+        if len == 0 {
+            return;
+        }
+        let Some(menu) = self.overlays.context_menu.as_mut() else {
+            return;
+        };
+        menu.selected = index.min(len - 1);
+        tx.scroll_into_view(format!("context-menu-{}", menu.selected));
+    }
+
+    pub fn activate_context_menu_index(&mut self, index: usize, tx: &mut Tx) {
+        let target_matches = match (&self.overlays.context_menu_target_id, self.selected_row()) {
+            (Some(target), Some(row)) => target == &row.id,
+            _ => false,
+        };
+        if !target_matches {
+            self.close_context_menu(tx);
+            return;
+        }
+        let Some(action) = self.overlays.panel_actions.get(index).copied() else {
+            return;
+        };
+        self.run_panel_action(action, tx);
+    }
+
+    pub fn activate_context_menu(&mut self, tx: &mut Tx) {
+        let Some(menu) = self.overlays.context_menu else {
+            return;
+        };
+        self.activate_context_menu_index(menu.selected, tx);
+    }
+
+    pub fn update_context_menu_scroll(&mut self, offset: f32, max: f32) -> bool {
+        self.scroll.context_menu.update(offset, max)
+    }
+
     pub(super) fn reset_panel_state(&mut self) {
         self.overlays.panel_open = false;
         self.overlays.panel_selected = 0;
         self.overlays.panel_filter = TextEdit::new("");
+        self.overlays.context_menu = None;
+        self.overlays.context_menu_target_id = None;
         self.search.emoji_menu = None;
         self.scroll.panel.reset();
+        self.scroll.context_menu.reset();
         self.refresh_panel_actions();
     }
 
     pub(super) fn auto_close_panel_if_empty(&mut self) -> bool {
-        if self.overlays.panel_open && self.selected_row().is_none() {
+        if (self.overlays.panel_open || self.overlays.context_menu.is_some())
+            && self.selected_row().is_none()
+        {
             self.reset_panel_state();
             self.search.query.focused = true;
             true
@@ -112,6 +234,8 @@ impl AppState {
                 .panel_actions
                 .get(self.overlays.panel_selected)
                 .copied()
+        } else if let Some(menu) = self.overlays.context_menu {
+            self.overlays.panel_actions.get(menu.selected).copied()
         } else {
             None
         };
@@ -127,6 +251,28 @@ impl AppState {
                 .unwrap_or(0);
         } else {
             self.overlays.panel_selected = 0;
+        }
+        if self.overlays.context_menu.is_some() {
+            let target_matches = match (&self.overlays.context_menu_target_id, self.selected_row())
+            {
+                (Some(target), Some(row)) => target == &row.id,
+                _ => false,
+            };
+            if !target_matches || self.overlays.panel_actions.is_empty() {
+                self.overlays.context_menu = None;
+                self.overlays.context_menu_target_id = None;
+                self.scroll.context_menu.reset();
+                self.search.query.focused = true;
+            } else if let Some(menu) = self.overlays.context_menu.as_mut() {
+                menu.selected = previous
+                    .and_then(|action| {
+                        self.overlays
+                            .panel_actions
+                            .iter()
+                            .position(|a| *a == action)
+                    })
+                    .unwrap_or_else(|| menu.selected.min(self.overlays.panel_actions.len() - 1));
+            }
         }
         self.sync_file_preview();
         self.sync_visible_icons();

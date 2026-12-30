@@ -96,7 +96,7 @@ impl AppState {
         {
             return;
         }
-        if self.overlays.panel_open {
+        if self.overlays.panel_open || self.overlays.context_menu.is_some() {
             self.reset_panel_state();
         }
         self.search.emoji_menu = Some(dropdown);

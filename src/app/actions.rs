@@ -50,6 +50,7 @@ impl AppState {
         }
         self.search.selected = index;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.activate_selected(tx);
     }
 
@@ -59,6 +60,10 @@ impl AppState {
         }
         if self.overlays.panel_open {
             self.activate_panel(tx);
+            return;
+        }
+        if self.overlays.context_menu.is_some() {
+            self.activate_context_menu(tx);
             return;
         }
         if self.handle_incomplete_invocation_submit(tx) {
@@ -81,6 +86,8 @@ impl AppState {
         }
         if self.overlays.panel_open {
             self.activate_panel(tx);
+        } else if self.overlays.context_menu.is_some() {
+            self.activate_context_menu(tx);
         } else if self.selected_weather_card() {
             self.open_weather_view(tx);
         } else {
@@ -92,6 +99,7 @@ impl AppState {
     /// file preview for files and folders.
     pub fn ctrl_enter_selected(&mut self, tx: &mut Tx) -> bool {
         if self.overlays.panel_open
+            || self.overlays.context_menu.is_some()
             || self.overlays.subview.is_some()
             || self.overlays.modal.is_open()
         {

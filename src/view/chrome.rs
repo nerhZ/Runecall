@@ -227,10 +227,38 @@ pub(super) fn header(s: &AppState) -> El {
     } else {
         plugin_query_placeholder(s).unwrap_or_else(|| placeholder_for(s.search.scope).to_owned())
     };
-    let active_key = if s.overlays.modal != Modal::None || s.overlays.subview.is_some() {
+    let active_key = if s.overlays.modal != Modal::None {
+        None
+    } else if s.overlays.subview == Some(SubView::Plugin) {
+        s.plugins.view.as_ref().and_then(|view| {
+            if view.pending_confirm.is_some()
+                || view.action_panel_open
+                || view.context_menu.is_some()
+                || view.selected_is_load_more()
+            {
+                return None;
+            }
+            let entry = view.top()?;
+            if entry.selected_index >= view.current_item_count() {
+                return None;
+            }
+            match entry.view {
+                runecall_plugin_proto::ui::View::List(_) => {
+                    Some(format!("plugin-list-item-{}", entry.selected_index))
+                }
+                runecall_plugin_proto::ui::View::Grid(_) => {
+                    Some(format!("plugin-grid-item-{}", entry.selected_index))
+                }
+                _ => None,
+            }
+        })
+    } else if s.overlays.subview.is_some() {
         None
     } else if s.overlays.panel_open && s.overlays.panel_selected < s.overlays.panel_actions.len() {
         Some(format!("panel-{}", s.overlays.panel_selected))
+    } else if s.search.scope == Scope::Emoji {
+        s.selected_row()
+            .map(|row| format!("emoji-cell-{}", row.id.replace(':', "-")))
     } else if s.selected_row().is_some() {
         Some(s.anchor_key(s.search.selected))
     } else {

@@ -39,6 +39,7 @@ impl AppState {
         self.search.query.focused = focused;
         self.overlays.notice = None;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.abort_script_view();
         self.overlays.subview = None;
         self.search.tab_switch_anim = false;
@@ -70,6 +71,9 @@ impl AppState {
         }
         if self.overlays.panel_open {
             return self.handle_panel_filter_key(ev, tx);
+        }
+        if self.overlays.context_menu.is_some() {
+            return self.handle_context_menu_key(ev, tx);
         }
         if self.search.scope == Scope::Emoji
             && self.overlays.subview.is_none()
@@ -309,6 +313,7 @@ impl AppState {
         if self.overlays.subview != Some(SubView::Weather)
             || self.overlays.modal != Modal::None
             || self.overlays.panel_open
+            || self.overlays.context_menu.is_some()
         {
             return false;
         }
@@ -439,5 +444,77 @@ impl AppState {
             return true;
         }
         false
+    }
+
+    /// Key handler while the floating right-click context menu is open.
+    pub fn handle_context_menu_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.overlays.context_menu.is_none() {
+            return false;
+        }
+        if ev.key == Key::Escape {
+            self.handle_escape(tx);
+            return true;
+        }
+        if ctrl_char(ev) == Some(',') {
+            self.toggle_settings(tx);
+            return true;
+        }
+        if (ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt && !ev.mods.shift {
+            match ctrl_char(ev) {
+                Some('k') => {
+                    self.open_panel(tx);
+                    return true;
+                }
+                Some('n') => {
+                    self.move_context_menu(1, tx);
+                    return true;
+                }
+                Some('p') => {
+                    self.move_context_menu(-1, tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if !(ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt {
+            match &ev.key {
+                Key::Up => {
+                    self.move_context_menu(-1, tx);
+                    return true;
+                }
+                Key::Down => {
+                    self.move_context_menu(1, tx);
+                    return true;
+                }
+                Key::PageUp => {
+                    self.move_context_menu(-5, tx);
+                    return true;
+                }
+                Key::PageDown => {
+                    self.move_context_menu(5, tx);
+                    return true;
+                }
+                Key::Home => {
+                    self.set_context_menu_selected(0, tx);
+                    return true;
+                }
+                Key::End => {
+                    let last = self.overlays.panel_actions.len().saturating_sub(1);
+                    self.set_context_menu_selected(last, tx);
+                    return true;
+                }
+                Key::Enter if !ev.mods.shift => {
+                    self.activate_context_menu(tx);
+                    return true;
+                }
+                Key::Tab => return true,
+                _ => {}
+            }
+        }
+        if let Some(action) = panel_shortcut_action(ev, &self.overlays.panel_actions) {
+            self.run_panel_action(action, tx);
+            return true;
+        }
+        true
     }
 }

@@ -10,7 +10,7 @@ use runecall_plugin_proto::ui::{
 };
 use serde_json::Value;
 
-use crate::app::{ScrollFades, ScrollMetrics};
+use crate::app::{ContextMenuState, ScrollFades, ScrollMetrics};
 
 fn format_hms(secs: u64) -> String {
     let hours = secs / 3600;
@@ -102,6 +102,10 @@ pub struct PluginViewState {
     pub action_panel_scroll_fades: ScrollFades,
     /// Focus key to restore when the drawer closes (the control that held focus before it opened).
     pub action_panel_return_focus: Option<String>,
+    pub context_menu: Option<ContextMenuState>,
+    pub context_menu_scroll_fades: ScrollFades,
+    /// Focus key to restore when the floating context menu closes.
+    pub context_menu_return_focus: Option<String>,
     pub pending_confirm: Option<PendingPluginConfirm>,
     pub loading: bool,
     /// True when loading comes from a retained frame rather than the mounted view.
@@ -414,6 +418,9 @@ impl PluginViewState {
             action_panel_index: 0,
             action_panel_scroll_fades: ScrollFades::default(),
             action_panel_return_focus: None,
+            context_menu: None,
+            context_menu_scroll_fades: ScrollFades::default(),
+            context_menu_return_focus: None,
             pending_confirm: None,
             loading: true,
             retained_loading: false,
@@ -526,6 +533,31 @@ impl PluginViewState {
         let retain = matches!(frame.nav, NavDirective::Retain);
         let was_retained_loading = self.retained_loading;
         self.retained_loading = false;
+        let preserved_context_menu =
+            if matches!(frame.nav, NavDirective::Replace | NavDirective::Retain)
+                && let Some(menu) = self.context_menu
+            {
+                let prev_view_id = self.top().map(|entry| entry.view_id().to_owned());
+                let prev_is_detail = self
+                    .top()
+                    .is_some_and(|entry| matches!(entry.view, View::Detail(_)));
+                let prev_item_id = self.selected_item_id();
+                let prev_action_id = self
+                    .flattened_actions()
+                    .get(menu.selected)
+                    .map(|row| row.action.id.clone());
+                Some((
+                    menu,
+                    self.context_menu_scroll_fades,
+                    self.context_menu_return_focus.clone(),
+                    prev_view_id,
+                    prev_is_detail,
+                    prev_item_id,
+                    prev_action_id,
+                ))
+            } else {
+                None
+            };
         let mut effect = PluginFrameEffect {
             search_text: frame.search_text.clone(),
             ..PluginFrameEffect::default()
@@ -742,6 +774,37 @@ impl PluginViewState {
             entry.refresh_list_cache();
         }
         self.clamp_selection();
+        if let Some((
+            mut menu,
+            fades,
+            return_focus,
+            prev_view_id,
+            prev_is_detail,
+            prev_item_id,
+            prev_action_id,
+        )) = preserved_context_menu
+        {
+            let same_view = self
+                .top()
+                .is_some_and(|entry| Some(entry.view_id()) == prev_view_id.as_deref());
+            let new_is_detail = self
+                .top()
+                .is_some_and(|entry| matches!(entry.view, View::Detail(_)));
+            let same_item = (prev_is_detail && new_is_detail)
+                || (!prev_item_id.is_empty() && prev_item_id == self.selected_item_id());
+            if same_view && same_item && !effect.exit_plugin_view && !effect.close_overlay {
+                let actions = self.flattened_actions();
+                if !actions.is_empty() {
+                    menu.selected = prev_action_id
+                        .as_deref()
+                        .and_then(|id| actions.iter().position(|row| row.action.id == id))
+                        .unwrap_or_else(|| menu.selected.min(actions.len() - 1));
+                    self.context_menu = Some(menu);
+                    self.context_menu_scroll_fades = fades;
+                    self.context_menu_return_focus = return_focus;
+                }
+            }
+        }
         effect
     }
 
@@ -750,6 +813,9 @@ impl PluginViewState {
         self.action_panel_index = 0;
         self.action_panel_scroll_fades = ScrollFades::default();
         self.action_panel_return_focus = None;
+        self.context_menu = None;
+        self.context_menu_scroll_fades = ScrollFades::default();
+        self.context_menu_return_focus = None;
         self.pending_confirm = None;
     }
 

@@ -1298,3 +1298,452 @@ fn plugin_grid_left_right_navigates_with_non_empty_query() {
         0
     );
 }
+
+#[test]
+fn plugin_right_click_opens_floating_context_menu_on_list_and_grid() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, GridItem, GridSection, GridView, ListItem,
+        ListSection, ListView, NavDirective, RenderFrame, Tone, View,
+    };
+
+    // List view: right-clicking row 1 selects it, opens floating menu with Toggle details,
+    // and clicking Toggle details toggles showing_detail.
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    let make_actions = || {
+        Some(ActionPanel {
+            sections: vec![ActionSection {
+                title: Some("Item".into()),
+                actions: vec![
+                    Action {
+                        id: "toggle-detail".into(),
+                        title: "View details".into(),
+                        icon: None,
+                        shortcut: Some("Ctrl+D".into()),
+                        footer_hint: false,
+                        tone: Tone::Neutral,
+                        confirm: None,
+                        kind: ActionKind::ToggleDetail,
+                    },
+                    Action {
+                        id: "copy".into(),
+                        title: "Copy title".into(),
+                        icon: None,
+                        shortcut: None,
+                        footer_hint: false,
+                        tone: Tone::Neutral,
+                        confirm: None,
+                        kind: ActionKind::CopyText {
+                            text: "Copied".into(),
+                            conceal: false,
+                        },
+                    },
+                ],
+            }],
+        })
+    };
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "list".into(),
+                title: "List".into(),
+                sections: vec![ListSection {
+                    items: vec![
+                        ListItem {
+                            id: "item-0".into(),
+                            title: "First".into(),
+                            actions: make_actions(),
+                            ..ListItem::default()
+                        },
+                        ListItem {
+                            id: "item-1".into(),
+                            title: "Second".into(),
+                            actions: make_actions(),
+                            ..ListItem::default()
+                        },
+                    ],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+
+    right_click_key(&mut rt, "plugin-list-item-1");
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert_eq!(view.top().unwrap().selected_index, 1);
+    assert!(view.context_menu.is_some());
+    assert!(!view.action_panel_open);
+    assert_eq!(rt.state.esc_layer(), EscLayer::PluginContextMenu);
+    assert!(rt.find("plugin-context-menu").is_some());
+    assert_eq!(rt.presented_focus_key(), Some("plugin-context-menu"));
+    assert!(!view.top().unwrap().showing_detail);
+
+    // Moving hover between plugin context menu items must not flash brighter than selection tint.
+    let (px0, py0) = rt.find("plugin-ctx-0").unwrap();
+    let (px1, py1) = rt.find("plugin-ctx-1").unwrap();
+    rt.pointer_move(px0, py0);
+    settle(&mut rt);
+    let sel = theme::selection_tint();
+    let max_sel_channel = sel.r.max(sel.g).max(sel.b);
+    rt.pointer_move(px1, py1);
+    for frame in 0..20 {
+        rt.frame(1.0 / 60.0);
+        for key in ["plugin-ctx-0", "plugin-ctx-1"] {
+            if let Some(eff) = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .and_then(|e| e.effective_fill)
+            {
+                assert!(
+                    eff.r <= max_sel_channel + 0.002
+                        && eff.g <= max_sel_channel + 0.002
+                        && eff.b <= max_sel_channel + 0.002,
+                    "frame {frame} {key} flashed brighter than selection tint: {eff:?} (max {max_sel_channel})"
+                );
+            }
+        }
+    }
+
+    // Click "View details" in the floating context menu.
+    tap_key(&mut rt, "plugin-ctx-0");
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert!(view.context_menu.is_none());
+    assert!(view.top().unwrap().showing_detail);
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+
+    // Escape closes the menu without altering selection.
+    right_click_key(&mut rt, "plugin-list-item-0");
+    assert!(
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .context_menu
+            .is_some()
+    );
+    send(&mut rt, key(Key::Escape));
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert!(view.context_menu.is_none());
+    assert_eq!(view.top().unwrap().selected_index, 0);
+
+    // Grid view with `grid` capability: right-click opens context menu while Right stays grid nav.
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    rt.update(|s, _| {
+        s.plugins.capabilities.insert(
+            "demo".into(),
+            vec![runecall_plugin_proto::capabilities::GRID.into()],
+        );
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Grid(GridView {
+                id: "grid".into(),
+                title: "Grid".into(),
+                columns: 4,
+                sections: vec![GridSection {
+                    items: (0..3)
+                        .map(|index| GridItem {
+                            id: format!("g{index}"),
+                            title: format!("Tile {index}"),
+                            actions: make_actions(),
+                            ..GridItem::default()
+                        })
+                        .collect(),
+                    ..GridSection::default()
+                }],
+                ..GridView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    right_click_key(&mut rt, "plugin-grid-item-2");
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert_eq!(view.top().unwrap().selected_index, 2);
+    assert!(view.context_menu.is_some());
+    assert!(rt.find("plugin-context-menu").is_some());
+    // Left-clicking outside dismisses it and restores query focus.
+    rt.pointer_down(900.0, 500.0);
+    rt.pointer_up(900.0, 500.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .context_menu
+            .is_none()
+    );
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn plugin_context_menu_survives_same_view_replace_and_closes_on_view_change() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, ListItem, ListSection, ListView,
+        NavDirective, RenderFrame, Tone, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    let make_actions = |reversed: bool| {
+        let mut actions = vec![
+            Action {
+                id: "detail".into(),
+                title: "View details".into(),
+                icon: None,
+                shortcut: None,
+                footer_hint: false,
+                tone: Tone::Neutral,
+                confirm: None,
+                kind: ActionKind::ToggleDetail,
+            },
+            Action {
+                id: "copy".into(),
+                title: "Copy title".into(),
+                icon: None,
+                shortcut: None,
+                footer_hint: false,
+                tone: Tone::Neutral,
+                confirm: None,
+                kind: ActionKind::CopyText {
+                    text: "Copied".into(),
+                    conceal: false,
+                },
+            },
+        ];
+        if reversed {
+            actions.reverse();
+        }
+        Some(ActionPanel {
+            sections: vec![ActionSection {
+                title: None,
+                actions,
+            }],
+        })
+    };
+    let list_frame = |view_id: &str, reversed: bool| RenderFrame {
+        nav: NavDirective::Replace,
+        view: Some(View::List(ListView {
+            id: view_id.into(),
+            title: "List".into(),
+            sections: vec![ListSection {
+                items: vec![
+                    ListItem {
+                        id: "item-0".into(),
+                        title: "First".into(),
+                        actions: make_actions(reversed),
+                        ..ListItem::default()
+                    },
+                    ListItem {
+                        id: "item-1".into(),
+                        title: "Second".into(),
+                        actions: make_actions(reversed),
+                        ..ListItem::default()
+                    },
+                ],
+                ..ListSection::default()
+            }],
+            ..ListView::default()
+        })),
+        toast: None,
+        search_text: None,
+        status_bar: None,
+    };
+    send_demo_frame(&mut rt, 0, list_frame("list", false));
+    right_click_key(&mut rt, "plugin-list-item-1");
+    send(&mut rt, key(Key::Down));
+    assert_eq!(
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .context_menu
+            .unwrap()
+            .selected,
+        1
+    );
+
+    // Same-view Replace response to selection_changed keeps the menu open and remaps selected
+    // action by id ("copy" moved from index 1 to index 0).
+    send_demo_frame(&mut rt, 0, list_frame("list", true));
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert_eq!(view.context_menu.map(|m| m.selected), Some(0));
+    assert!(rt.find("plugin-context-menu").is_some());
+
+    // Replacing with a different view closes the menu and restores query focus.
+    send_demo_frame(&mut rt, 0, list_frame("other-list", true));
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert!(view.context_menu.is_none());
+    assert!(rt.find("plugin-context-menu").is_none());
+    assert_eq!(rt.presented_focus_key(), Some("query"));
+}
+
+#[test]
+fn plugin_context_menu_opens_with_menu_key_and_shift_f10() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, ActionPanel, ActionSection, DetailContent, DetailView, GridItem,
+        GridSection, GridView, ListItem, ListSection, ListView, NavDirective, RenderFrame, Tone,
+        View,
+    };
+
+    let make_actions = || {
+        Some(ActionPanel {
+            sections: vec![ActionSection {
+                title: None,
+                actions: vec![Action {
+                    id: "copy".into(),
+                    title: "Copy title".into(),
+                    icon: None,
+                    shortcut: None,
+                    footer_hint: false,
+                    tone: Tone::Neutral,
+                    confirm: None,
+                    kind: ActionKind::CopyText {
+                        text: "Copied".into(),
+                        conceal: false,
+                    },
+                }],
+            }],
+        })
+    };
+
+    // List view: Menu key opens context menu via active_descendant.
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "list".into(),
+                title: "List".into(),
+                sections: vec![ListSection {
+                    items: vec![ListItem {
+                        id: "item-0".into(),
+                        title: "First".into(),
+                        actions: make_actions(),
+                        ..ListItem::default()
+                    }],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    send(&mut rt, key(Key::ContextMenu));
+    assert!(
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .context_menu
+            .is_some()
+    );
+    assert!(rt.find("plugin-context-menu").is_some());
+
+    // Grid view: Shift+F10 opens context menu via active_descendant.
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Grid(GridView {
+                id: "grid".into(),
+                title: "Grid".into(),
+                columns: 4,
+                sections: vec![GridSection {
+                    items: vec![GridItem {
+                        id: "g0".into(),
+                        title: "Tile 0".into(),
+                        actions: make_actions(),
+                        ..GridItem::default()
+                    }],
+                    ..GridSection::default()
+                }],
+                ..GridView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    send(
+        &mut rt,
+        with_mods(
+            Key::Function(10),
+            Mods {
+                shift: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert!(
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .context_menu
+            .is_some()
+    );
+    assert!(rt.find("plugin-context-menu").is_some());
+
+    // Detail view: Menu key opens context menu through handle_plugin_key.
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Detail(DetailView {
+                id: "detail".into(),
+                title: "Detail".into(),
+                content: DetailContent {
+                    markdown: Some("Hello".into()),
+                    ..DetailContent::default()
+                },
+                actions: make_actions(),
+                ..DetailView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    send(&mut rt, key(Key::ContextMenu));
+    assert!(
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .context_menu
+            .is_some()
+    );
+    assert!(rt.find("plugin-context-menu").is_some());
+}

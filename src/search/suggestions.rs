@@ -1,6 +1,10 @@
 use super::*;
 
-pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<ResultRow> {
+pub(super) fn suggestions(
+    input: &SearchInput<'_>,
+    ids: &IdSets<'_>,
+    has_clips: bool,
+) -> Vec<ResultRow> {
     const RECENT_LIMIT: usize = 4;
     const COMMAND_LIMIT: usize = 2;
     const DASHBOARD_SCOPES: [Scope; 6] = [
@@ -23,7 +27,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
 
     // 1. Pinned items (apps, commands, quicklinks, snippets, windows, clipboard, plugins, views, builtins).
     for id in input.pinned {
-        if included.iter().any(|x| x == id) || input.hidden.iter().any(|h| h == id) {
+        if included.iter().any(|x| x == id) || ids.is_hidden(id) {
             continue;
         }
         if let Some(app) = input.catalog.apps.iter().find(|a| &a.id == id) {
@@ -141,7 +145,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
     }
     let mut recents: Vec<(String, u64, f64, RecentTarget)> = Vec::new();
     for (idx, app) in input.catalog.apps.iter().enumerate() {
-        if input.hidden.iter().any(|h| h == &app.id)
+        if ids.is_hidden(&app.id)
             || included.iter().any(|x| x == &app.id)
             || (app.tier != AppTier::App && !input.options.include_noise)
         {
@@ -154,9 +158,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
         }
     }
     for (idx, command) in input.catalog.commands.iter().enumerate() {
-        if input.hidden.iter().any(|h| h == &command.id)
-            || included.iter().any(|x| x == &command.id)
-        {
+        if ids.is_hidden(&command.id) || included.iter().any(|x| x == &command.id) {
             continue;
         }
         let last_used = input.usage.last_used(&command.id);
@@ -171,9 +173,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
         }
     }
     for (idx, snippet) in input.catalog.snippets.iter().enumerate() {
-        if input.hidden.iter().any(|h| h == &snippet.id)
-            || included.iter().any(|x| x == &snippet.id)
-        {
+        if ids.is_hidden(&snippet.id) || included.iter().any(|x| x == &snippet.id) {
             continue;
         }
         let last_used = input.usage.last_used(&snippet.id);
@@ -193,7 +193,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
                 continue;
             }
             let id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
-            if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
+            if ids.is_hidden(&id) || included.iter().any(|x| x == &id) {
                 continue;
             }
             let last_used = input.usage.last_used(&id);
@@ -211,7 +211,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
     for (plugin_id, entries) in input.plugin_indices {
         for (e_idx, entry) in entries.iter().enumerate() {
             let id = format!("plugin-index:{plugin_id}:{}", entry.id);
-            if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
+            if ids.is_hidden(&id) || included.iter().any(|x| x == &id) {
                 continue;
             }
             let last_used = input.usage.last_used(&id);
@@ -228,7 +228,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
     }
     for scope in DASHBOARD_SCOPES {
         let id = format!("view:{}", scope.key());
-        if input.hidden.iter().any(|h| h == &id) || included.iter().any(|x| x == &id) {
+        if ids.is_hidden(&id) || included.iter().any(|x| x == &id) {
             continue;
         }
         let last_used = input.usage.last_used(&id);
@@ -239,7 +239,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
     }
     for (idx, builtin) in builtins.iter().enumerate() {
         if !is_recentable_builtin(&builtin.row.action)
-            || input.hidden.iter().any(|h| h == &builtin.id)
+            || ids.is_hidden(&builtin.id)
             || included.iter().any(|x| x == &builtin.id)
         {
             continue;
@@ -324,9 +324,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
     // 3. Tools & Views entry points (the Option 4 dashboard list).
     for scope in DASHBOARD_SCOPES {
         let view_id = format!("view:{}", scope.key());
-        if input.hidden.iter().any(|h| h == &view_id)
-            || included.iter().any(|item| item == &view_id)
-        {
+        if ids.is_hidden(&view_id) || included.iter().any(|item| item == &view_id) {
             continue;
         }
         rows.push(view_row(scope, input.view_keywords));
@@ -363,9 +361,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
                 continue;
             }
             let id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
-            if input.hidden.iter().any(|hidden| hidden == &id)
-                || included.iter().any(|item| item == &id)
-            {
+            if ids.is_hidden(&id) || included.iter().any(|item| item == &id) {
                 continue;
             }
             let alias = keyword.or(user_alias);
@@ -394,7 +390,8 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
             BuiltinAction::OpenGuide,
         ),
     ] {
-        if input.hidden.iter().any(|h| h == builtin_id || h == tool_id)
+        if ids.is_hidden(builtin_id)
+            || ids.is_hidden(tool_id)
             || included
                 .iter()
                 .any(|item| item == builtin_id || item == tool_id)
@@ -420,7 +417,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
             break;
         }
         if command.quicklink.is_some()
-            || input.hidden.iter().any(|h| h == &command.id)
+            || ids.is_hidden(&command.id)
             || included.iter().any(|x| x == &command.id)
         {
             continue;
@@ -434,9 +431,7 @@ pub(super) fn suggestions(input: &SearchInput<'_>, has_clips: bool) -> Vec<Resul
         if command_count >= COMMAND_LIMIT {
             break;
         }
-        if input.hidden.iter().any(|h| h == &snippet.id)
-            || included.iter().any(|x| x == &snippet.id)
-        {
+        if ids.is_hidden(&snippet.id) || included.iter().any(|x| x == &snippet.id) {
             continue;
         }
         let row = snippet_row(snippet, false).in_section(Section::Commands);

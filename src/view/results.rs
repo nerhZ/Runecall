@@ -323,7 +323,6 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
             1.0,
             theme::alpha(theme::accent(), if selected { 0.36 } else { 0.18 }),
         )
-        .hover_fill(theme::surface_hover())
         .motion(spring_or_none(theme::CARD_MOTION))
         .transition(if reduced_motion() {
             Transition::none()
@@ -341,6 +340,11 @@ fn calc_card(s: &AppState, index: usize, row_data: &ResultRow) -> El {
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
+        .on_secondary_press(
+            move |s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+                let _ = s.open_context_menu_for_index(index, press.x, press.y, tx);
+            },
+        )
         .child(el().w(2.5).h(26.0).radius(1.25).fill(if selected {
             theme::accent()
         } else {
@@ -432,7 +436,6 @@ fn weather_calc_card(
             1.0,
             theme::alpha(theme::accent(), if selected { 0.36 } else { 0.18 }),
         )
-        .hover_fill(theme::surface_hover())
         .motion(spring_or_none(theme::CARD_MOTION))
         .transition(if reduced_motion() {
             Transition::none()
@@ -453,6 +456,11 @@ fn weather_calc_card(
             s.search.selected = index;
             s.open_weather_view(tx);
         })
+        .on_secondary_press(
+            move |s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+                let _ = s.open_context_menu_for_index(index, press.x, press.y, tx);
+            },
+        )
         .child(el().w(2.5).h(26.0).radius(1.25).fill(if selected {
             theme::accent()
         } else {
@@ -695,12 +703,16 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
                 Color::TRANSPARENT
             },
         )
-        .hover_fill(if selected { fill } else { theme::veil(0.05) })
         .motion(spring_or_none(theme::ROW_MOTION))
         .transition(row_enter_anim(s, 5.0))
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
-        .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx));
+        .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
+        .on_secondary_press(
+            move |s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+                let _ = s.open_context_menu_for_index(index, press.x, press.y, tx);
+            },
+        );
     if matches!(
         row_data.action,
         Action::OpenFile { .. } | Action::BrowseFolder { .. }
@@ -838,12 +850,16 @@ fn clipboard_row(s: &AppState, index: usize, row_data: &ResultRow, clip: &ClipEn
                 Color::TRANSPARENT
             },
         )
-        .hover_fill(if selected { fill } else { theme::veil(0.05) })
         .motion(spring_or_none(theme::ROW_MOTION))
         .transition(row_enter_anim(s, 5.0))
         .preserve_focus_on_press(true)
         .on_hover(move |s: &mut AppState| s.hover_index(index))
         .on_press(move |s: &mut AppState, tx: &mut Tx| s.activate_index(index, tx))
+        .on_secondary_press(
+            move |s: &mut AppState, press: rune::PointerPress, tx: &mut Tx| {
+                let _ = s.open_context_menu_for_index(index, press.x, press.y, tx);
+            },
+        )
         .child(el().w(2.5).h(18.0).radius(1.25).fill(if selected {
             theme::accent()
         } else {

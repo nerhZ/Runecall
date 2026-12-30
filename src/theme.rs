@@ -406,10 +406,6 @@ pub fn surface_selected() -> Color {
     with_palette(|p| p.surface_selected)
 }
 
-pub fn surface_hover() -> Color {
-    with_palette(|p| p.surface_hover)
-}
-
 pub fn thumbnail_fill() -> Color {
     with_palette(|p| p.thumbnail_fill)
 }

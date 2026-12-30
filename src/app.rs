@@ -251,8 +251,10 @@ enum EntryHotkeyOwner {
 pub enum EscLayer {
     Modal,
     ActionPanel,
+    ContextMenu,
     PluginConfirm,
     PluginActionPanel,
+    PluginContextMenu,
     PluginSplitDetail,
     PluginQuery,
     PluginPop,

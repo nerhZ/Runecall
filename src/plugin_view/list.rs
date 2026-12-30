@@ -96,13 +96,28 @@ pub(super) fn list_view_body(
                                 return el();
                             };
                             let selected = *global_index == entry.selected_index;
-                            el().w_full().pb(4.0).child(list_row(
-                                s,
-                                &plugin.plugin_id,
-                                item,
-                                *global_index,
-                                selected,
-                            ))
+                            let idx = *global_index;
+                            el().w_full()
+                                .pb(4.0)
+                                .on_secondary_press(
+                                    move |s: &mut AppState,
+                                          press: rune::PointerPress,
+                                          tx: &mut Tx| {
+                                        let _ = s.open_plugin_context_menu(
+                                            Some(idx),
+                                            press.x,
+                                            press.y,
+                                            tx,
+                                        );
+                                    },
+                                )
+                                .child(list_row(
+                                    s,
+                                    &plugin.plugin_id,
+                                    item,
+                                    *global_index,
+                                    selected,
+                                ))
                         }
                         Some(PluginListSlot::LoadMore) => {
                             el().w_full().pt(4.0).child(load_more_row(

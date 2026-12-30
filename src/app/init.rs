@@ -185,6 +185,8 @@ impl AppState {
                 panel_selected: 0,
                 panel_actions: Vec::new(),
                 panel_filter: TextEdit::new(""),
+                context_menu: None,
+                context_menu_target_id: None,
                 subview: None,
                 script_view: None,
                 screen_ocr: None,

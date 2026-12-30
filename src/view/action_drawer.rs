@@ -359,7 +359,6 @@ fn action_panel(s: &AppState) -> El {
                     Color::TRANSPARENT
                 },
             )
-            .hover_fill(if selected { fill } else { theme::veil(0.055) })
             .motion(spring_or_none(theme::ROW_MOTION))
             .preserve_focus_on_press(true)
             .on_hover(move |s: &mut AppState| s.hover_panel(index))

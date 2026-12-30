@@ -18,6 +18,7 @@ impl AppState {
         self.onboarding.direction = 0;
         self.reset_onboarding_motion();
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.overlays.notice = None;
         tx.focus_when_shown("onboarding-dialog", true);
     }
@@ -36,6 +37,7 @@ impl AppState {
         self.reset_onboarding_motion();
         self.onboarding.hotkey_ok = false;
         self.overlays.panel_open = false;
+        self.overlays.context_menu = None;
         self.overlays.notice = None;
         tx.focus_when_shown("onboarding-dialog", true);
     }

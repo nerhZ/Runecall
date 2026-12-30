@@ -31,6 +31,7 @@ mod action_drawer;
 mod body;
 mod chrome;
 mod clipboard_preview;
+mod context_menu;
 mod emoji;
 mod empty_state;
 mod footer;
@@ -61,6 +62,14 @@ use chrome::{
 };
 pub(crate) use chrome::{enter_anim, scroll_fade_wrap, tab_enter_anim};
 use clipboard_preview::{clipboard_preview, color_rgb};
+use context_menu::context_menu_overlay;
+#[cfg(test)]
+pub(crate) use context_menu::place_context_menu;
+pub(crate) use context_menu::{
+    CONTEXT_MENU_ITEM_GAP, CONTEXT_MENU_ITEM_H, CONTEXT_MENU_MARGIN, CONTEXT_MENU_MAX_H,
+    CONTEXT_MENU_PAD, CONTEXT_MENU_SECTION_H, CONTEXT_MENU_SEP_H, ContextMenuShellSpec,
+    context_menu_divider, context_menu_shell,
+};
 use emoji::{emoji_dropdown_overlay, emoji_footer, emoji_picker_view};
 use empty_state::empty_state;
 use footer::{esc_label, footer, footer_hint, footer_hint_choices};
@@ -250,6 +259,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     if let Some(dropdown) = emoji_dropdown_overlay(s) {
         root = root.child(dropdown);
+    }
+    if let Some(menu) = context_menu_overlay(s) {
+        root = root.child(menu);
+    }
+    if let Some(menu) = crate::plugin_view::plugin_context_menu_overlay(s) {
+        root = root.child(menu);
     }
     if let Some(modal) = crate::plugin_view::plugin_confirm_overlay(s) {
         root = root.child(modal);
