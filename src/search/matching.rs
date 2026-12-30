@@ -232,6 +232,92 @@ pub(super) fn builtin_match(
     })
 }
 
+/// Minimum prefix length required before a Screen OCR phrase is promoted to Top.
+fn ocr_phrase_min_chars(phrase: &str) -> usize {
+    match phrase {
+        "ocr" => 3,
+        "screen ocr" | "screen text" | "screen to text" => 8,
+        "screenshot text" | "screenshot to text" => 10,
+        "scan screen" | "scan screen text" | "scan screenshot text" => 6,
+        _ => {
+            let mut words = phrase.split_whitespace();
+            let first = words.next().unwrap_or("");
+            let second = words.next().unwrap_or("");
+            let third = words.next().unwrap_or("");
+            if first == "text" {
+                // `text fr`, `text in`, `text on`
+                7
+            } else if second == "text" {
+                // Require past `<verb> text ` so generic `copy text` / `extract text` stay unpromoted.
+                let _ = third;
+                first.len() + 7
+            } else {
+                // `<verb> screen text` / `<verb> screenshot text` -> `<verb> sc`
+                first.len() + 3
+            }
+        }
+    }
+}
+
+/// Score a built-in command's alias and curated trigger phrases so commands remain continuously
+/// promoted to Top across every prefix step (mirroring plugin view keywords).
+pub(super) fn builtin_top_trigger_score(
+    builtin: &BuiltinCandidate,
+    raw_query: &str,
+    needle: &str,
+) -> Option<f32> {
+    if needle.is_empty() {
+        return None;
+    }
+    let query_norm = normalize_trigger_query(raw_query);
+    if query_norm.is_empty() {
+        return None;
+    }
+    let query_chars = query_norm.chars().count();
+    let single_token = raw_query.split_whitespace().count() == 1;
+    let mut best: Option<f32> = None;
+    let mut consider = |score: f32| {
+        best = Some(best.map_or(score, |current| current.max(score)));
+    };
+
+    if single_token && let Some(alias) = builtin.alias {
+        let alias_norm = alias_search_text(alias);
+        let q_alias = alias_search_text(needle);
+        if !alias_norm.is_empty() && !q_alias.is_empty() {
+            let q_len = q_alias.chars().count();
+            let alias_len = alias_norm.chars().count();
+            if q_alias == alias_norm {
+                consider(UserAliasMatch::Exact.score());
+            } else if (alias_len >= 4 && q_len >= 3 && alias_norm.starts_with(&q_alias))
+                || (q_len > alias_len
+                    && q_alias.starts_with(&alias_norm)
+                    && builtin.top_triggers.iter().any(|&(trigger, _)| {
+                        normalize_trigger_query(trigger).starts_with(&query_norm)
+                    }))
+            {
+                consider(UserAliasMatch::Prefix.score());
+            }
+        }
+    }
+
+    for &(trigger, min_chars) in builtin.top_triggers {
+        if let Some(score) = trigger_phrase_score(&query_norm, query_chars, trigger, min_chars) {
+            consider(score);
+        }
+    }
+
+    if builtin.action == BuiltinAction::ScreenOcr {
+        for &phrase in crate::screen_ocr::KEYWORDS {
+            let min_chars = ocr_phrase_min_chars(phrase);
+            if let Some(score) = trigger_phrase_score(&query_norm, query_chars, phrase, min_chars) {
+                consider(score);
+            }
+        }
+    }
+
+    best
+}
+
 /// Fuzzy match indices mapped to valid UTF-8 byte spans. Spans are widened to whole extended
 /// grapheme clusters so combining marks and emoji are never partially highlighted.
 pub(super) fn highlight_spans(

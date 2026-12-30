@@ -232,6 +232,18 @@ fn suggests_exact_incomplete_commands_and_near_typos() {
     assert_eq!(suggest("remind daily", &ctx).0[0].fill, "remind daily ");
     assert_eq!(suggest("inspect", &ctx).0[0].fill, "inspect ");
     assert_eq!(suggest("pass", &ctx).0[0].fill, "passphrase");
+    assert_eq!(suggest("passw", &ctx).0[0].fill, "password");
+    assert_eq!(suggest("passwo", &ctx).0[0].fill, "password");
+    assert_eq!(suggest("uui", &ctx).0[0].fill, "uuid");
+    assert_eq!(suggest("lor", &ctx).0[0].fill, "lorem");
+    assert_eq!(suggest("hash", &ctx).0[0].fill, "hash ");
+    assert_eq!(suggest("cro", &ctx).0[0].fill, "cron ");
+    assert_eq!(suggest("cid", &ctx).0[0].fill, "cidr ");
+    assert_eq!(suggest("mem", &ctx).0[0].fill, "memory");
+    assert_eq!(suggest("memor", &ctx).0[0].fill, "memory");
+    assert_eq!(suggest("stor", &ctx).0[0].fill, "storage");
+    assert_eq!(suggest("free m", &ctx).0[0].fill, "free memory");
+    assert_eq!(suggest("reminde", &ctx).0[0].fill, "reminders");
     assert_eq!(suggest("dic", &ctx).0[0].fill, "dice");
     assert_eq!(suggest("coi", &ctx).0[0].fill, "coin flip");
     assert_eq!(suggest("random", &ctx).0[0].fill, "random ");

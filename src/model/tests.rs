@@ -39,6 +39,12 @@ fn view_keyword_routing_is_root_only_and_word_bounded() {
         Some((Scope::Emoji, "rocket"))
     );
     assert_eq!(exact_view_keyword("emojis", &none), Some(Scope::Emoji));
+    assert_eq!(
+        route_view_prefix("emoticons shrug", &none),
+        Some((Scope::Emoji, "shrug"))
+    );
+    assert_eq!(exact_view_keyword("emoticon", &none), Some(Scope::Emoji));
+    assert_eq!(exact_view_keyword("emoticons", &none), Some(Scope::Emoji));
     assert_eq!(route_view_prefix("apple", &none), None);
     assert_eq!(exact_view_keyword("app", &none), Some(Scope::Applications));
     assert_eq!(route_view_prefix("f ", &none), Some((Scope::Files, "")));

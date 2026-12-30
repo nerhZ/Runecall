@@ -5,6 +5,7 @@ pub(super) struct BuiltinCandidate {
     pub(super) row: ResultRow,
     pub(super) action: BuiltinAction,
     pub(super) keywords: &'static [&'static str],
+    pub(super) top_triggers: &'static [(&'static str, usize)],
     pub(super) alias: Option<&'static str>,
 }
 
@@ -20,6 +21,7 @@ pub(super) fn system_builtin(
     action: SystemAction,
     subtitle: &str,
     keywords: &'static [&'static str],
+    top_triggers: &'static [(&'static str, usize)],
 ) -> BuiltinCandidate {
     // Keep existing built-in IDs stable when a control's display label is localised.
     let id_source = match action {
@@ -47,6 +49,7 @@ pub(super) fn system_builtin(
         ),
         action: BuiltinAction::System(action),
         keywords,
+        top_triggers,
         alias: None,
     }
 }
@@ -98,6 +101,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         ),
         action: BuiltinAction::SwitchScope(Scope::Clipboard),
         keywords: &["clipboard", "history", "cb", "clip", "paste", "copies"],
+        top_triggers: &[],
         alias: Some("cb"),
     });
     out.push(BuiltinCandidate {
@@ -111,6 +115,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         ),
         action: BuiltinAction::SwitchScope(Scope::Windows),
         keywords: &["windows", "switch", "win", "open"],
+        top_triggers: &[],
         alias: Some("win"),
     });
     out.extend([
@@ -118,11 +123,13 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             SystemAction::LockScreen,
             os_text("Lock this session", "Lock this Windows session"),
             &["lock", "screen", "win+l", "security", "system", "sys"],
+            &[("lock", 4), ("lock screen", 4)],
         ),
         system_builtin(
             SystemAction::Sleep,
             "Put the PC to sleep",
             &["sleep", "suspend", "power", "system", "sys"],
+            &[("sleep", 4)],
         ),
         system_builtin(
             SystemAction::Restart,
@@ -131,6 +138,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "Restart Windows (confirmation required)",
             ),
             &["restart", "reboot", "power", "system", "sys"],
+            &[("restart", 4), ("reboot", 4)],
         ),
         system_builtin(
             SystemAction::ShutDown,
@@ -139,6 +147,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "Shut down Windows (confirmation required)",
             ),
             &["shutdown", "shut", "down", "power", "off", "system", "sys"],
+            &[("shutdown", 4), ("shut down", 6)],
         ),
         system_builtin(
             SystemAction::EmptyRecycleBin,
@@ -157,6 +166,11 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "system",
                 "sys",
             ],
+            &[
+                ("empty bin", 7),
+                ("empty recycle bin", 7),
+                ("recycle bin", 4),
+            ],
         ),
         system_builtin(
             SystemAction::ToggleDarkMode,
@@ -173,6 +187,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "system",
                 "sys",
             ],
+            &[("dark mode", 6), ("light mode", 7)],
         ),
         system_builtin(
             SystemAction::ToggleMute,
@@ -180,6 +195,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             &[
                 "mute", "unmute", "audio", "sound", "volume", "system", "sys",
             ],
+            &[("mute", 4), ("unmute", 4)],
         ),
         system_builtin(
             SystemAction::ToggleKeepAwake,
@@ -195,6 +211,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "system",
                 "sys",
             ],
+            &[("keep awake", 6), ("caffeine", 4)],
         ),
         system_builtin(
             SystemAction::Hibernate,
@@ -203,6 +220,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "Hibernate Windows (confirmation required)",
             ),
             &["hibernate", "power", "sleep", "system", "sys"],
+            &[("hibernate", 4)],
         ),
         system_builtin(
             SystemAction::SignOut,
@@ -213,6 +231,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             &[
                 "sign", "out", "sign out", "logoff", "logout", "account", "system", "sys",
             ],
+            &[("sign out", 6), ("logoff", 4), ("logout", 4)],
         ),
         system_builtin(
             SystemAction::FlushDns,
@@ -223,11 +242,13 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             &[
                 "dns", "flush", "network", "cache", "ipconfig", "system", "sys",
             ],
+            &[("flush dns", 4)],
         ),
         system_builtin(
             SystemAction::CopyLocalIp,
             "Copy your primary local IPv4 address",
             &["ip", "address", "local", "ipv4", "network", "copy", "sys"],
+            &[("copy local ip", 7)],
         ),
         system_builtin(
             SystemAction::DisplaySettings,
@@ -240,26 +261,35 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "settings",
                 "sys",
             ],
+            &[("display settings", 9)],
         ),
         system_builtin(
             SystemAction::SoundSettings,
             os_text("Open Sound Settings", "Open Windows Sound Settings"),
             &["sound", "audio", "speaker", "microphone", "settings", "sys"],
+            &[("sound settings", 7)],
         ),
         system_builtin(
             SystemAction::NetworkSettings,
             os_text("Open Network Settings", "Open Windows Network Settings"),
             &["network", "wifi", "ethernet", "internet", "settings", "sys"],
+            &[("network settings", 9)],
         ),
         system_builtin(
             SystemAction::BluetoothSettings,
             os_text("Open Bluetooth Settings", "Open Windows Bluetooth Settings"),
             &["bluetooth", "devices", "headphones", "settings", "sys"],
+            &[("bluetooth settings", 11)],
         ),
         system_builtin(
             SystemAction::WindowsUpdate,
             os_text("Open System Updates", "Open Windows Update"),
             &["windows", "windows update", "system updates", "sys"],
+            &[
+                ("windows update", 9),
+                ("system updates", 8),
+                ("system update", 8),
+            ],
         ),
         system_builtin(
             SystemAction::SnapLeft,
@@ -275,6 +305,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap left", 6)],
         ),
         system_builtin(
             SystemAction::SnapRight,
@@ -290,6 +321,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap right", 6)],
         ),
         system_builtin(
             SystemAction::SnapTop,
@@ -297,6 +329,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             &[
                 "snap", "tile", "top", "half", "snap top", "top half", "window", "manage", "sys",
             ],
+            &[("snap top", 6)],
         ),
         system_builtin(
             SystemAction::SnapBottom,
@@ -312,6 +345,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap bottom", 6)],
         ),
         system_builtin(
             SystemAction::SnapTopLeft,
@@ -330,6 +364,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap top left", 10)],
         ),
         system_builtin(
             SystemAction::SnapTopRight,
@@ -348,6 +383,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap top right", 10)],
         ),
         system_builtin(
             SystemAction::SnapBottomLeft,
@@ -366,6 +402,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap bottom left", 13)],
         ),
         system_builtin(
             SystemAction::SnapBottomRight,
@@ -384,6 +421,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap bottom right", 13)],
         ),
         system_builtin(
             SystemAction::SnapLeftThird,
@@ -399,6 +437,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap left third", 11)],
         ),
         system_builtin(
             SystemAction::SnapCenterThird,
@@ -415,6 +454,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap center third", 11), ("snap centre third", 11)],
         ),
         system_builtin(
             SystemAction::SnapRightThird,
@@ -430,6 +470,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("snap right third", 12)],
         ),
         system_builtin(
             SystemAction::MaximizeWindow,
@@ -437,6 +478,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             &[
                 "maximize", "maximise", "full", "window", "manage", "snap", "sys",
             ],
+            &[("maximize", 4), ("maximise", 4)],
         ),
         system_builtin(
             SystemAction::CenterWindow,
@@ -444,6 +486,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             &[
                 "center", "centre", "middle", "window", "manage", "snap", "sys",
             ],
+            &[("center window", 8), ("centre window", 8)],
         ),
         system_builtin(
             SystemAction::ToggleAlwaysOnTop,
@@ -461,6 +504,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "manage",
                 "sys",
             ],
+            &[("always on top", 4), ("alwaysontop", 6), ("topmost", 4)],
         ),
         system_builtin(
             SystemAction::NextDisplay,
@@ -468,6 +512,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             &[
                 "next", "display", "monitor", "screen", "window", "move", "sys",
             ],
+            &[("next display", 6)],
         ),
         system_builtin(
             SystemAction::PreviousDisplay,
@@ -475,6 +520,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             &[
                 "previous", "prev", "display", "monitor", "screen", "window", "move", "sys",
             ],
+            &[("previous display", 10), ("prev display", 6)],
         ),
     ]);
     let toggle = if paused {
@@ -497,6 +543,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "capture",
                 "unpause",
             ],
+            top_triggers: &[("resume clipboard", 8), ("resume clipboard history", 8)],
             alias: None,
         }
     } else {
@@ -511,6 +558,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             ),
             action: BuiltinAction::ToggleClipboard,
             keywords: &["clipboard", "history", "pause", "stop", "record", "privacy"],
+            top_triggers: &[("pause clipboard", 7), ("pause clipboard history", 7)],
             alias: None,
         }
     };
@@ -526,6 +574,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         ),
         action: BuiltinAction::PasteStackNext,
         keywords: &["paste", "stack", "queue", "next", "sequential", "clipboard"],
+        top_triggers: &[("paste stack", 7), ("paste next from stack", 7)],
         alias: None,
     });
     if has_clips {
@@ -548,6 +597,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
                 "forget",
                 "remove",
             ],
+            top_triggers: &[("clear clipboard", 7), ("clear clipboard history", 7)],
             alias: None,
         });
     }
@@ -571,6 +621,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "hidden",
             "pinned",
         ],
+        top_triggers: &[("settings", 4), ("diagnostics", 4), ("preferences", 4)],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -598,6 +649,19 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "style",
             "styling",
         ],
+        top_triggers: &[
+            ("appearance", 4),
+            ("appearance settings", 12),
+            ("appearancesettings", 11),
+            ("theme", 4),
+            ("themes", 4),
+            ("theme settings", 7),
+            ("themesettings", 7),
+            ("look and feel", 6),
+            ("lookandfeel", 6),
+            ("style", 4),
+            ("styling", 4),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -620,6 +684,14 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "shortcuts",
             "keyboard shortcuts",
         ],
+        top_triggers: &[
+            ("hotkeys", 4),
+            ("global hotkeys", 8),
+            ("globalhotkeys", 8),
+            ("keybindings", 4),
+            ("key bindings", 5),
+            ("bindings", 4),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -639,6 +711,14 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "plugin marketplace",
             "extensions",
             "plugin settings",
+        ],
+        top_triggers: &[
+            ("plugin", 4),
+            ("plugins", 4),
+            ("marketplace", 5),
+            ("plugin marketplace", 8),
+            ("pluginmarketplace", 8),
+            ("extensions", 4),
         ],
         alias: None,
     });
@@ -672,6 +752,25 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "tips",
             "using runecall",
         ],
+        top_triggers: &[
+            ("help", 3),
+            ("?", 1),
+            ("guide", 3),
+            ("docs", 3),
+            ("documentation", 4),
+            ("manual", 4),
+            ("tutorial", 3),
+            ("shortcuts", 5),
+            ("keyboard shortcuts", 10),
+            ("keyboardshortcuts", 10),
+            ("how to", 5),
+            ("howto", 5),
+            ("how do i", 5),
+            ("howdoi", 5),
+            ("faq", 3),
+            ("reference", 4),
+            ("tips", 4),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -691,6 +790,14 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "check updates",
             "app update",
             "runecall update",
+        ],
+        top_triggers: &[
+            ("update", 3),
+            ("updates", 3),
+            ("check for updates", 7),
+            ("check updates", 7),
+            ("app update", 5),
+            ("runecall update", 10),
         ],
         alias: None,
     });
@@ -716,6 +823,17 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "releasenotes",
             "what's changed",
         ],
+        top_triggers: &[
+            ("patch notes", 4),
+            ("patchnotes", 4),
+            ("whats new", 5),
+            ("whatsnew", 5),
+            ("what is new", 6),
+            ("whatisnew", 6),
+            ("changelog", 4),
+            ("release notes", 5),
+            ("releasenotes", 5),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -738,6 +856,12 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "internet",
             "network",
         ],
+        top_triggers: &[
+            ("my ip", 4),
+            ("public ip", 8),
+            ("what is my ip", 9),
+            ("my public ip", 5),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -751,6 +875,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         ),
         action: BuiltinAction::Timer,
         keywords: &["timer", "countdown", "alarm", "minutes", "hours"],
+        top_triggers: &[("timer", 5)],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -764,6 +889,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         ),
         action: BuiltinAction::Stopwatch,
         keywords: &["stopwatch", "stop watch", "elapsed", "timer"],
+        top_triggers: &[("stopwatch", 5), ("stop watch", 6)],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -777,6 +903,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         ),
         action: BuiltinAction::Pomodoro,
         keywords: &["pomodoro", "focus", "break", "timer", "tomato"],
+        top_triggers: &[("pomodoro", 4)],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -798,6 +925,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "dim",
             "backlight",
         ],
+        top_triggers: &[("brightness", 4)],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -821,6 +949,12 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "audio",
             "sound",
             "default output",
+        ],
+        top_triggers: &[
+            ("outputs", 4),
+            ("output device", 8),
+            ("output devices", 8),
+            ("playback devices", 6),
         ],
         alias: None,
     });
@@ -847,6 +981,13 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "sound",
             "default input",
         ],
+        top_triggers: &[
+            ("inputs", 4),
+            ("input device", 7),
+            ("input devices", 7),
+            ("microphones", 6),
+            ("recording devices", 11),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -863,6 +1004,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "volume", "sound", "audio", "mute", "unmute", "speaker", "speakers", "louder",
             "quieter",
         ],
+        top_triggers: &[("volume", 4)],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -885,6 +1027,14 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "song",
             "music",
         ],
+        top_triggers: &[
+            ("now playing", 5),
+            ("nowplaying", 5),
+            ("now-playing", 4),
+            ("media", 4),
+            ("current track", 9),
+            ("whats playing", 7),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -906,6 +1056,15 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "pause",
             "play",
         ],
+        top_triggers: &[
+            ("play/pause", 5),
+            ("play pause", 6),
+            ("toggle play", 8),
+            ("toggle play pause", 8),
+            ("media play", 7),
+            ("media pause", 7),
+            ("media toggle", 7),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -919,6 +1078,13 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         ),
         action: BuiltinAction::MediaNext,
         keywords: &["next track", "next", "skip", "forward", "media", "music"],
+        top_triggers: &[
+            ("next track", 6),
+            ("skip next", 6),
+            ("skip forward", 6),
+            ("media next", 7),
+            ("media skip", 7),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -939,6 +1105,14 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "media",
             "music",
         ],
+        top_triggers: &[
+            ("previous track", 10),
+            ("prev track", 6),
+            ("skip previous", 6),
+            ("previous song", 10),
+            ("media previous", 8),
+            ("media prev", 8),
+        ],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -952,6 +1126,8 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         ),
         action: BuiltinAction::ScreenOcr,
         keywords: crate::screen_ocr::KEYWORDS,
+        // Phrases come from `crate::screen_ocr::KEYWORDS` inside `builtin_top_trigger_score`.
+        top_triggers: &[],
         alias: Some("TXT"),
     });
     out.push(BuiltinCandidate {
@@ -977,6 +1153,19 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "eyedrop",
             "screen color",
             "screen colour",
+        ],
+        top_triggers: &[
+            ("eyedropper", 3),
+            ("pick a color", 7),
+            ("pick a colour", 7),
+            ("pick color", 6),
+            ("pick colour", 6),
+            ("color picker", 7),
+            ("colour picker", 8),
+            ("color pick", 7),
+            ("colour pick", 8),
+            ("screen color", 8),
+            ("screen colour", 8),
         ],
         alias: Some("PICK"),
     });
@@ -1011,6 +1200,29 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "color chart",
             "palette",
         ],
+        top_triggers: &[
+            ("colour", 4),
+            ("color", 4),
+            ("colours", 4),
+            ("colors", 4),
+            ("palette", 4),
+            ("colour list", 7),
+            ("color list", 6),
+            ("colour palette", 8),
+            ("color palette", 7),
+            ("colour names", 8),
+            ("color names", 7),
+            ("colour chart", 8),
+            ("color chart", 7),
+            ("css colours", 5),
+            ("css colors", 5),
+            ("all colours", 5),
+            ("all colors", 5),
+            ("show colours", 6),
+            ("show colors", 6),
+            ("list colours", 6),
+            ("list colors", 6),
+        ],
         alias: Some("COL"),
     });
     out.push(BuiltinCandidate {
@@ -1033,6 +1245,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "apps",
             "toml",
         ],
+        top_triggers: &[("open commands", 7), ("commands.toml", 9)],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -1048,6 +1261,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         keywords: &[
             "config", "folder", "settings", "data", "location", "explorer",
         ],
+        top_triggers: &[("open config folder", 7), ("config folder", 8)],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -1072,6 +1286,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
             "index",
             "start menu",
         ],
+        top_triggers: &[("reload commands", 4)],
         alias: None,
     });
     out.push(BuiltinCandidate {
@@ -1085,6 +1300,7 @@ pub(super) fn build_builtin_candidates(paused: bool, has_clips: bool) -> Vec<Bui
         ),
         action: BuiltinAction::Quit,
         keywords: &["quit", "exit", "close", "stop", "shutdown"],
+        top_triggers: &[("quit", 4), ("quit runecall", 4)],
         alias: None,
     });
     out

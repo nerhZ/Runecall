@@ -320,6 +320,186 @@ pub(super) fn plugin_keyword_alias_match(
     )
 }
 
+pub(super) fn normalize_trigger_query(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for ch in text.trim().chars() {
+        if matches!(ch, '\'' | '\u{2019}') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        for lower in ch.to_lowercase() {
+            out.push(lower);
+        }
+    }
+    out
+}
+
+/// Score an exact, compact exact, prefix, or omission/transposition typo match against a curated
+/// command trigger phrase.
+pub(super) fn trigger_phrase_score(
+    query_norm: &str,
+    query_chars: usize,
+    trigger: &str,
+    min_prefix_chars: usize,
+) -> Option<f32> {
+    if query_norm.is_empty() {
+        return None;
+    }
+    let trigger_norm = normalize_trigger_query(trigger);
+    if query_norm == trigger_norm {
+        return Some(UserAliasMatch::Exact.score());
+    }
+    if !query_norm.contains(' ') && trigger_norm.contains(' ') {
+        let trigger_compact: String = trigger_norm.chars().filter(|&ch| ch != ' ').collect();
+        if query_norm == trigger_compact {
+            return Some(UserAliasMatch::Exact.score());
+        }
+    }
+    if query_chars >= min_prefix_chars && trigger_norm.starts_with(query_norm) {
+        return Some(UserAliasMatch::Prefix.score());
+    }
+    if command_typo_match(query_norm, &trigger_norm) {
+        return Some(UserAliasMatch::Fuzzy.score());
+    }
+    None
+}
+
+/// Conservative typo check shared by built-in views, built-in commands, and generator catalog
+/// triggers: allows a single adjacent transposition or a single omitted character (no
+/// substitutions or extra characters) for terms of length >= 5, so `emoij` -> `emoji`,
+/// `fiels` -> `files`, `colros` -> `colors`, and `setings` -> `settings` match while `filez`,
+/// `sleepy`, `styles`, `themed`, `updated`, `references`, and `systems` stay unpromoted.
+pub(super) fn command_typo_match(query: &str, target: &str) -> bool {
+    let q: Vec<char> = query.chars().collect();
+    let t: Vec<char> = target.chars().collect();
+    let q_len = q.len();
+    let t_len = t.len();
+    if q_len < 5 || t_len < 5 || q_len > 64 || t_len > 64 || q[0] != t[0] {
+        return false;
+    }
+    if q_len == t_len {
+        let mut diffs = Vec::new();
+        for i in 0..q_len {
+            if q[i] != t[i] {
+                diffs.push(i);
+                if diffs.len() > 2 {
+                    return false;
+                }
+            }
+        }
+        return diffs.len() == 2
+            && diffs[1] == diffs[0] + 1
+            && q[diffs[0]] == t[diffs[1]]
+            && q[diffs[1]] == t[diffs[0]];
+    }
+    if q_len + 1 != t_len {
+        return false;
+    }
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut skipped = false;
+    while i < q_len && j < t_len {
+        if q[i] == t[j] {
+            i += 1;
+            j += 1;
+        } else if !skipped {
+            skipped = true;
+            j += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// Canonical discovery terms for each built-in view (used for continuous prefix and
+/// conservative typo matching without changing `route_view_prefix` auto-routing keywords).
+fn view_discovery_terms(scope: Scope) -> &'static [&'static str] {
+    match scope {
+        Scope::Applications => &["apps", "application", "applications"],
+        Scope::Clipboard => &["clip", "clipboard"],
+        Scope::Windows => &["windows"],
+        Scope::Emoji => &[
+            "emoji",
+            "emojis",
+            "emoticon",
+            "emoticons",
+            "symbol",
+            "symbols",
+        ],
+        Scope::System => &["system"],
+        Scope::Commands => &["commands"],
+        Scope::Files => &["file", "files"],
+        Scope::All => &[],
+    }
+}
+
+/// Grade a single-token query against a built-in view's effective keyword and canonical terms.
+/// Exact `VIEW_KEYWORDS` matches are handled separately by `exact_view_keyword` (`route_prompt`).
+pub(super) fn view_keyword_match(
+    scope: Scope,
+    raw_query: &str,
+    needle: &str,
+    view_keywords: &BTreeMap<String, String>,
+) -> Option<UserAliasMatch> {
+    let query = raw_query.trim();
+    if query.is_empty() || query.split_whitespace().count() != 1 || needle.is_empty() {
+        return None;
+    }
+    let q = alias_search_text(needle);
+    if q.is_empty() {
+        return None;
+    }
+    let q_len = q.chars().count();
+    let terms = view_discovery_terms(scope);
+    if terms.iter().any(|term| *term == q) {
+        return Some(UserAliasMatch::Exact);
+    }
+    let primary = alias_search_text(&crate::model::view_keyword_for(scope, view_keywords));
+    let extends_primary = !primary.is_empty()
+        && q_len > primary.chars().count()
+        && q.starts_with(&primary)
+        && terms.iter().any(|term| term.starts_with(&q));
+    if extends_primary || (q_len >= 3 && terms.iter().any(|term| term.starts_with(&q))) {
+        return Some(UserAliasMatch::Prefix);
+    }
+    if terms.iter().any(|term| command_typo_match(&q, term)) {
+        return Some(UserAliasMatch::Fuzzy);
+    }
+    None
+}
+
+pub(super) fn has_exact_route_prompt(input: &SearchInput<'_>, raw_query: &str) -> bool {
+    if let Some(scope) = crate::model::exact_view_keyword(raw_query, input.view_keywords) {
+        let view_id = format!("view:{}", scope.key());
+        if !input.hidden.iter().any(|hidden| hidden == &view_id) {
+            return true;
+        }
+    }
+    if let Some((plugin, command, _keyword)) = crate::plugins::exact_plugin_keyword(
+        raw_query,
+        input.plugins,
+        input.view_keywords,
+        input.plugin_keywords,
+    ) {
+        let cmd_id = format!("plugin:{}:{}", plugin.manifest.id, command.id);
+        if !input.hidden.iter().any(|hidden| hidden == &cmd_id) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn alias_for(input: &SearchInput<'_>, id: &str) -> Option<String> {
     input.aliases.get(id).cloned()
 }

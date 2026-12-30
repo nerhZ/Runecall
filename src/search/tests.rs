@@ -3248,3 +3248,624 @@ fn regression_bare_quicklink_arguments() {
     let exact = f.run("zzfixed", Scope::All);
     assert!(exact.rows.iter().any(|row| row.id == "cmd:zz-fixed"));
 }
+
+#[test]
+fn built_in_views_stay_top_through_every_prefix_step_without_hijacking_apps() {
+    let mut f = Fixture::default();
+    for name in [
+        "Apple",
+        "Chrome",
+        "Claude",
+        "Code",
+        "Emote",
+        "Emma Notes",
+        "Figma",
+        "FileZilla",
+        "Firefox",
+        "FL Studio",
+        "Microsoft Edge",
+        "WinRAR",
+    ] {
+        f.catalog.apps.push(app(name));
+    }
+
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "view-prompt:emoji",
+            &[
+                "em",
+                "emo",
+                "emoj",
+                "emoji",
+                "emojis",
+                "emoij",
+                "emot",
+                "emoti",
+                "emotic",
+                "emotico",
+                "emoticon",
+                "emoticons",
+                "emoticns",
+                "sym",
+                "symb",
+                "symbo",
+                "symbol",
+                "symbols",
+            ],
+        ),
+        (
+            "view-prompt:files",
+            &["f", "fi", "fil", "file", "files", "fiels"],
+        ),
+        (
+            "view-prompt:clipboard",
+            &[
+                "cb",
+                "cli",
+                "clip",
+                "clipb",
+                "clipbo",
+                "clipboa",
+                "clipboar",
+                "clipboard",
+                "clipborad",
+            ],
+        ),
+        (
+            "view-prompt:windows",
+            &["win", "wind", "windo", "window", "windows", "windwos"],
+        ),
+        (
+            "view-prompt:system",
+            &["sys", "syst", "syste", "system", "systme"],
+        ),
+        (
+            "view-prompt:commands",
+            &[
+                "cmd", "com", "comm", "comma", "comman", "command", "commands", "comands",
+            ],
+        ),
+        (
+            "view-prompt:applications",
+            &[
+                "app",
+                "appl",
+                "appli",
+                "applic",
+                "applica",
+                "applicat",
+                "applicati",
+                "applicatio",
+                "application",
+                "applications",
+                "apps",
+            ],
+        ),
+    ];
+
+    for &(expected_id, queries) in cases {
+        for &query in queries {
+            let out = f.run(query, Scope::All);
+            assert!(
+                !out.rows.is_empty(),
+                "expected {expected_id} for query {query:?}"
+            );
+            assert_eq!(
+                out.rows[0].id,
+                expected_id,
+                "query {query:?} should keep {expected_id} first; got {:?}",
+                out.rows
+                    .iter()
+                    .map(|row| (row.id.as_str(), row.section))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(out.rows[0].section, Section::Top, "query {query:?}");
+        }
+    }
+
+    // Exact and approximate clipboard/windows view prompts must not duplicate builtin:scope-*.
+    for query in ["cb", "clip", "clipboard", "clipb"] {
+        let out = f.run(query, Scope::All);
+        assert!(
+            out.rows
+                .iter()
+                .all(|row| row.id != "builtin:scope-clipboard"),
+            "query {query:?} duplicated builtin:scope-clipboard"
+        );
+    }
+    for query in ["win", "wind", "windows"] {
+        let out = f.run(query, Scope::All);
+        assert!(
+            out.rows.iter().all(|row| row.id != "builtin:scope-windows"),
+            "query {query:?} duplicated builtin:scope-windows"
+        );
+    }
+
+    // Competing apps and longer unrelated words stay unhijacked.
+    for (query, expected_app) in [
+        ("e", "app:emote"),
+        ("emma", "app:emma-notes"),
+        ("fig", "app:figma"),
+        ("fir", "app:firefox"),
+        ("filez", "app:filezilla"),
+        ("filezilla", "app:filezilla"),
+        ("fl", "app:fl-studio"),
+        ("apple", "app:apple"),
+        ("winrar", "app:winrar"),
+        ("cl", "app:claude"),
+    ] {
+        let out = f.run(query, Scope::All);
+        assert_eq!(
+            out.rows[0].id,
+            expected_app,
+            "query {query:?} must not be hijacked by a view prompt; got {:?}",
+            out.rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.section))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // Custom view keywords keep both exact custom entry and long-form continuity.
+    f.view_keywords
+        .insert(Scope::Emoji.key().into(), "ej".into());
+    for query in ["ej", "emo", "emoj", "emoji", "emojis"] {
+        let out = f.run(query, Scope::All);
+        assert_eq!(out.rows[0].id, "view-prompt:emoji", "query {query:?}");
+        assert_eq!(out.rows[0].section, Section::Top, "query {query:?}");
+    }
+    let unrelated_custom = f.run("ejo", Scope::All);
+    assert!(
+        unrelated_custom
+            .rows
+            .iter()
+            .all(|row| row.id != "view-prompt:emoji"),
+        "unrelated extension of custom keyword must not promote emoji view"
+    );
+
+    // Hiding a view hides both exact and approximate view prompts.
+    f.hidden.push("view:emoji".into());
+    for query in ["ej", "emo", "emoji"] {
+        let out = f.run(query, Scope::All);
+        assert!(
+            out.rows.iter().all(|row| row.id != "view-prompt:emoji"),
+            "hidden view:emoji must stay hidden for {query:?}"
+        );
+    }
+}
+
+#[test]
+fn builtin_commands_and_generators_stay_top_through_intermediate_prefixes() {
+    let mut f = Fixture::default();
+    for name in [
+        "Code",
+        "Chrome",
+        "Microsoft Edge",
+        "Settings Plus",
+        "Theme Park",
+        "Cold Turkey",
+        "Column",
+    ] {
+        f.catalog.apps.push(app(name));
+    }
+
+    let builtin_cases: &[(&str, &[&str])] = &[
+        (
+            "builtin:color-palette",
+            &[
+                "col",
+                "colo",
+                "color",
+                "colou",
+                "colour",
+                "colors",
+                "colours",
+                "all col",
+                "all colors",
+                "show col",
+                "show colours",
+                "color pa",
+                "color palette",
+                "pale",
+                "palet",
+                "palett",
+                "palette",
+            ],
+        ),
+        (
+            "builtin:color-picker",
+            &[
+                "pic",
+                "pick",
+                "pick c",
+                "pick co",
+                "pick col",
+                "pick colo",
+                "pick color",
+                "pick colour",
+                "color pi",
+                "color pic",
+                "color pick",
+                "color picke",
+                "color picker",
+                "eye",
+                "eyed",
+                "eyedrop",
+                "eyedroppe",
+                "eyedropper",
+            ],
+        ),
+        (
+            "builtin:screen-ocr",
+            &[
+                "txt",
+                "ocr",
+                "screen o",
+                "screen oc",
+                "screen ocr",
+                "screenshot",
+                "screenshot t",
+                "text from s",
+                "text in scr",
+                "copy text in scr",
+            ],
+        ),
+        (
+            "builtin:settings",
+            &["sett", "setti", "settin", "setting", "settings"],
+        ),
+        (
+            "builtin:appearance",
+            &[
+                "appe",
+                "appea",
+                "appear",
+                "appearanc",
+                "appearance",
+                "them",
+                "theme",
+                "themes",
+            ],
+        ),
+        (
+            "builtin:guide",
+            &[
+                "hel",
+                "help",
+                "?",
+                "gui",
+                "guid",
+                "guide",
+                "doc",
+                "docs",
+                "docu",
+                "documentatio",
+                "documentation",
+                "short",
+                "shortcuts",
+            ],
+        ),
+        (
+            "builtin:hotkeys",
+            &[
+                "hotk",
+                "hotke",
+                "hotkey",
+                "hotkeys",
+                "keyb",
+                "keybindings",
+                "bind",
+                "bindings",
+            ],
+        ),
+        (
+            "builtin:plugins",
+            &[
+                "plug",
+                "plugi",
+                "plugin",
+                "plugins",
+                "marke",
+                "marketplace",
+                "exte",
+                "extensions",
+            ],
+        ),
+        (
+            "builtin:patch-notes",
+            &[
+                "patc",
+                "patch",
+                "patch n",
+                "patch note",
+                "patch notes",
+                "chan",
+                "changelog",
+                "relea",
+                "release notes",
+                "whats",
+                "whats new",
+            ],
+        ),
+        (
+            "builtin:check-for-updates",
+            &[
+                "upd",
+                "upda",
+                "updat",
+                "update",
+                "updates",
+                "check f",
+                "check for updates",
+            ],
+        ),
+        (
+            "builtin:sys:windows-update",
+            &[
+                "windows u",
+                "windows upda",
+                "windows updat",
+                "windows update",
+            ],
+        ),
+        (
+            "builtin:brightness",
+            &[
+                "brig",
+                "brigh",
+                "bright",
+                "brightn",
+                "brightne",
+                "brightnes",
+            ],
+        ),
+        ("builtin:volume", &["volu", "volum"]),
+        (
+            "builtin:audio-outputs",
+            &["outp", "outpu", "output", "output d", "output devic"],
+        ),
+        (
+            "builtin:audio-inputs",
+            &[
+                "inpu",
+                "input",
+                "input d",
+                "input devic",
+                "microp",
+                "microphone",
+            ],
+        ),
+        (
+            "builtin:now-playing",
+            &["now p", "now pl", "now playin", "medi"],
+        ),
+        (
+            "builtin:media-play-pause",
+            &["media p", "media pl", "media pa", "media t"],
+        ),
+        (
+            "builtin:media-next",
+            &["media n", "media ne", "media nex", "media s"],
+        ),
+        (
+            "builtin:media-previous",
+            &["media pr", "media pre", "media previ"],
+        ),
+        (
+            "builtin:stopwatch",
+            &["stopw", "stopwa", "stopwat", "stopwatc"],
+        ),
+        ("builtin:pomodoro", &["pomo", "pomod", "pomodo", "pomodor"]),
+    ];
+
+    for &(expected_id, queries) in builtin_cases {
+        for &query in queries {
+            let out = f.run(query, Scope::All);
+            assert!(
+                !out.rows.is_empty(),
+                "expected {expected_id} for query {query:?}"
+            );
+            assert_eq!(
+                out.rows[0].id,
+                expected_id,
+                "query {query:?} should keep {expected_id} first; got {:?}",
+                out.rows
+                    .iter()
+                    .map(|row| (row.id.as_str(), row.section))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(out.rows[0].section, Section::Top, "query {query:?}");
+        }
+    }
+
+    // Generator catalogue stays populated continuously from `gen` through `generators`.
+    for query in [
+        "gen",
+        "gene",
+        "gener",
+        "genera",
+        "generat",
+        "generato",
+        "generator",
+        "generators",
+    ] {
+        let out = f.run(query, Scope::All);
+        assert_eq!(out.rows.len(), 13, "query {query:?}");
+        assert!(
+            out.rows.iter().all(|row| row.kind == RowKind::Generator),
+            "query {query:?} should list generators"
+        );
+    }
+
+    // Ambiguous short prefixes and unrelated words stay unhijacked.
+    assert_eq!(f.run("co", Scope::All).rows[0].id, "app:code");
+    assert_eq!(f.run("cold", Scope::All).rows[0].id, "app:cold-turkey");
+    assert_eq!(f.run("column", Scope::All).rows[0].id, "app:column");
+    assert_eq!(f.run("micro", Scope::All).rows[0].id, "app:microsoft-edge");
+    assert_eq!(
+        f.run("settings plus", Scope::All).rows[0].id,
+        "app:settings-plus"
+    );
+    assert_eq!(f.run("theme park", Scope::All).rows[0].id, "app:theme-park");
+    assert!(
+        f.run("text", Scope::All)
+            .rows
+            .iter()
+            .all(|row| row.id != "builtin:screen-ocr" || row.section != Section::Top)
+    );
+    assert!(
+        f.run("extract text", Scope::All)
+            .rows
+            .iter()
+            .all(|row| row.id != "builtin:screen-ocr" || row.section != Section::Top)
+    );
+    assert!(
+        f.run("copy text", Scope::All)
+            .rows
+            .iter()
+            .all(|row| row.id != "builtin:screen-ocr" || row.section != Section::Top)
+    );
+    assert!(
+        f.run("general", Scope::All)
+            .rows
+            .iter()
+            .all(|row| row.kind != RowKind::Generator)
+    );
+    assert_eq!(
+        f.run("pick tea", Scope::All).rows[0].id,
+        "eval:generator:pick tea"
+    );
+    assert_eq!(
+        f.run("pick tea coffee", Scope::All).rows[0].id,
+        "eval:generator:pick tea coffee"
+    );
+
+    // Conservative typos work uniformly across built-in commands and the generator catalogue.
+    for (typo, expected_id) in [
+        ("colros", "builtin:color-palette"),
+        ("colur", "builtin:color-palette"),
+        ("palete", "builtin:color-palette"),
+        ("eyedroper", "builtin:color-picker"),
+        ("color pikcer", "builtin:color-picker"),
+        ("scren ocr", "builtin:screen-ocr"),
+        ("setings", "builtin:settings"),
+        ("settnigs", "builtin:settings"),
+        ("hokteys", "builtin:hotkeys"),
+        ("plguins", "builtin:plugins"),
+        ("patch noets", "builtin:patch-notes"),
+        ("upadte", "builtin:check-for-updates"),
+        ("windwos update", "builtin:sys:windows-update"),
+        ("brigtness", "builtin:brightness"),
+        ("vloume", "builtin:volume"),
+        ("stopwtach", "builtin:stopwatch"),
+        ("pomdoro", "builtin:pomodoro"),
+    ] {
+        let out = f.run(typo, Scope::All);
+        assert_eq!(
+            out.rows[0].id,
+            expected_id,
+            "typo {typo:?} should keep {expected_id} first; got {:?}",
+            out.rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.section))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(out.rows[0].section, Section::Top, "typo {typo:?}");
+    }
+    for gen_typo in ["genertor", "genertors"] {
+        let out = f.run(gen_typo, Scope::All);
+        assert_eq!(out.rows.len(), 13, "typo {gen_typo:?}");
+        assert!(
+            out.rows.iter().all(|row| row.kind == RowKind::Generator),
+            "typo {gen_typo:?} should list generators"
+        );
+    }
+
+    // Extra-character queries must not promote unrelated commands or Sleep.
+    for query in [
+        "sleepy",
+        "styles",
+        "themed",
+        "updated",
+        "references",
+        "systems",
+    ] {
+        let out = f.run(query, Scope::All);
+        assert!(
+            out.rows.iter().all(|row| row.section != Section::Top),
+            "extra-character query {query:?} must not promote anything to Top; got {:?}",
+            out.rows
+                .iter()
+                .map(|row| (row.id.as_str(), row.section))
+                .collect::<Vec<_>>()
+        );
+    }
+    // `flies` is a single adjacent transposition of `files` (`i`/`l` swap), not an extra char.
+    assert_eq!(f.run("flies", Scope::All).rows[0].id, "view-prompt:files");
+
+    // Compact spaceless forms stay promoted alongside their spaced counterparts.
+    for (query, expected_id) in [
+        ("checkforupdates", "builtin:check-for-updates"),
+        ("checkupdates", "builtin:check-for-updates"),
+        ("appupdate", "builtin:check-for-updates"),
+        ("runecallupdate", "builtin:check-for-updates"),
+        ("windowsupdate", "builtin:sys:windows-update"),
+        ("systemupdates", "builtin:sys:windows-update"),
+        ("systemupdate", "builtin:sys:windows-update"),
+        ("patchnotes", "builtin:patch-notes"),
+        ("whatsnew", "builtin:patch-notes"),
+        ("whatisnew", "builtin:patch-notes"),
+        ("releasenotes", "builtin:patch-notes"),
+        ("nowplaying", "media:status"),
+    ] {
+        let out = f.run(query, Scope::All);
+        assert_eq!(out.rows[0].id, expected_id, "compact query {query:?}");
+        assert_eq!(out.rows[0].section, Section::Top, "compact query {query:?}");
+    }
+
+    // Filtering stays limited to exact generator keywords so multi-word queries stay unhijacked.
+    for query in ["gen cron", "generator cron", "generators cron"] {
+        let out = f.run(query, Scope::All);
+        assert_eq!(out.rows.len(), 1, "filtered generator query {query:?}");
+        assert_eq!(out.rows[0].title, "Cron preview");
+        assert_eq!(out.rows[0].section, Section::Generators);
+    }
+    for query in ["gene pool", "gene cron"] {
+        let out = f.run(query, Scope::All);
+        assert!(
+            out.rows.iter().all(|row| row.kind != RowKind::Generator),
+            "multi-word query {query:?} must not open the generator catalogue"
+        );
+    }
+
+    // Custom view and plugin keywords beat non-exact generator prefixes/typos.
+    let mut custom_view = Fixture::default();
+    custom_view
+        .view_keywords
+        .insert(Scope::Emoji.key().into(), "gene".into());
+    let view_out = custom_view.run("gene", Scope::All);
+    assert_eq!(view_out.rows[0].id, "view-prompt:emoji");
+    assert_eq!(view_out.rows[0].section, Section::Top);
+
+    let mut custom_plugin = Fixture::default();
+    let mut plugin = steam_like_plugin();
+    plugin.manifest.id = "gene-tool".into();
+    plugin.manifest.name = "Gene Tool".into();
+    plugin.manifest.commands.truncate(1);
+    plugin.manifest.commands[0].id = "open".into();
+    plugin.manifest.commands[0].title = "Gene Tool".into();
+    plugin.manifest.commands[0].mode = CommandMode::View;
+    plugin.manifest.commands[0].keyword = Some("gene".into());
+    custom_plugin.plugins.push(plugin);
+    let plugin_out = custom_plugin.run("gene", Scope::All);
+    assert_eq!(plugin_out.rows[0].id, "plugin-prompt:gene-tool:open");
+    assert_eq!(plugin_out.rows[0].section, Section::Top);
+
+    let mut custom_typo_view = Fixture::default();
+    custom_typo_view
+        .view_keywords
+        .insert(Scope::Commands.key().into(), "genertor".into());
+    let typo_view_out = custom_typo_view.run("genertor", Scope::All);
+    assert_eq!(typo_view_out.rows[0].id, "view-prompt:commands");
+    assert_eq!(typo_view_out.rows[0].section, Section::Top);
+}

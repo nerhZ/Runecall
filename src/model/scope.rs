@@ -175,6 +175,8 @@ pub const VIEW_KEYWORDS: &[(&str, Scope)] = &[
     ("em", Scope::Emoji),
     ("emoji", Scope::Emoji),
     ("emojis", Scope::Emoji),
+    ("emoticon", Scope::Emoji),
+    ("emoticons", Scope::Emoji),
     ("sys", Scope::System),
     ("system", Scope::System),
     ("cmd", Scope::Commands),

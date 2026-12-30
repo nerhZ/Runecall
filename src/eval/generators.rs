@@ -102,8 +102,8 @@ pub const CATALOG: &[GeneratorCatalogEntry] = &[
     },
 ];
 
-/// Recognise `gen`, `generator`, or `generators` (optionally with a filter after a space).
-pub fn catalog_rest(query: &str) -> Option<&str> {
+/// Recognise exact `gen`, `generator`, or `generators` (optionally with a filter after a space).
+pub fn exact_catalog_rest(query: &str) -> Option<&str> {
     let trimmed = query.trim_start();
     let lower = trimmed.to_ascii_lowercase();
     for prefix in ["generators", "generator", "gen"] {
@@ -116,6 +116,21 @@ pub fn catalog_rest(query: &str) -> Option<&str> {
         {
             return Some(trimmed[prefix.len()..].trim());
         }
+    }
+    None
+}
+
+/// Recognise exact `gen`, `generator`, or `generators` (optionally with a filter after a space),
+/// or bare-only intermediate prefixes (`gene`, `gener`, `genera`, `generat`, `generato`).
+/// Intermediate prefixes intentionally reject trailing filters so ordinary multi-word searches
+/// like `gene pool` stay unhijacked.
+pub fn catalog_rest(query: &str) -> Option<&str> {
+    if let Some(rest) = exact_catalog_rest(query) {
+        return Some(rest);
+    }
+    let lower = query.trim_start().to_ascii_lowercase();
+    if lower.len() >= 4 && "generators".starts_with(&lower) {
+        return Some("");
     }
     None
 }

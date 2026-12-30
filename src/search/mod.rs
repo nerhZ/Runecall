@@ -388,11 +388,22 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     let needle_storage = compact_query(raw_query);
 
-    // Generator catalogue: typing `gen` lists every developer generator.
-    if matches!(input.scope, Scope::All | Scope::Commands)
-        && let Some(rest) = crate::eval::generators::catalog_rest(raw_query)
-    {
-        return generator_catalog_output(input, rest);
+    // Generator catalogue: exact `gen`/`generator`/`generators` (with optional filter) always
+    // wins; bare intermediate prefixes (`gene`..`generato`) and conservative typos defer to any
+    // exact custom view or plugin keyword configured for the same word.
+    if matches!(input.scope, Scope::All | Scope::Commands) {
+        if let Some(rest) = crate::eval::generators::exact_catalog_rest(raw_query) {
+            return generator_catalog_output(input, rest);
+        }
+        let lower_raw = raw_query.to_ascii_lowercase();
+        let approx_generator = crate::eval::generators::catalog_rest(raw_query).is_some()
+            || command_typo_match(&lower_raw, "generator")
+            || command_typo_match(&lower_raw, "generators");
+        if approx_generator
+            && !(input.scope == Scope::All && has_exact_route_prompt(input, raw_query))
+        {
+            return generator_catalog_output(input, "");
+        }
     }
 
     // Display brightness: status, set, and relative adjustments for the pointer display.
@@ -641,6 +652,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
     let mut dynamic = Vec::new();
     let mut route_prompt: Option<ResultRow> = None;
     let mut route_prompt_plugin_cmd: Option<String> = None;
+    let mut emitted_view_prompts: Vec<Scope> = Vec::new();
     let calc_error: Option<String> = None;
     if input.scope == Scope::All && alias_kind.is_none() {
         if let Some(eval_res) = crate::eval::evaluate(raw_query, &eval_ctx) {
@@ -670,7 +682,11 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             );
         }
         if let Some(scope) = crate::model::exact_view_keyword(raw_query, input.view_keywords) {
-            route_prompt = Some(view_prompt_row(scope, input.view_keywords));
+            let view_id = format!("view:{}", scope.key());
+            if !input.hidden.iter().any(|hidden| hidden == &view_id) {
+                route_prompt = Some(view_prompt_row(scope, input.view_keywords));
+                emitted_view_prompts.push(scope);
+            }
         } else if let Some((plugin, command, keyword)) = crate::plugins::exact_plugin_keyword(
             raw_query,
             input.plugins,
@@ -687,6 +703,37 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
 
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut order = 0usize;
+
+    // Approximate built-in view matching mirrors plugin view keywords so intermediate prefixes
+    // (`emo`, `emoj`, `fi`, `fil`, `file`, `clipb`, `wind`, `syst`, `comm`, `appl`) keep the
+    // view prompt at the top instead of disappearing until the exact keyword finishes.
+    if input.scope == Scope::All
+        && alias_kind.is_none()
+        && route_prompt.is_none()
+        && !needle.is_empty()
+    {
+        for scope in crate::model::VIEW_SCOPES {
+            let view_id = format!("view:{}", scope.key());
+            if input.hidden.iter().any(|hidden| hidden == &view_id) {
+                continue;
+            }
+            if let Some(view_match) =
+                view_keyword_match(scope, raw_query, needle, input.view_keywords)
+            {
+                let mut row = view_prompt_row(scope, input.view_keywords);
+                row.pinned = input.pinned.iter().any(|p| p == &view_id);
+                candidates.push(Candidate {
+                    row,
+                    score: view_match.score(),
+                    rank: RowKind::Action.rank(),
+                    order,
+                    id: format!("view-prompt:{}", scope.key()),
+                });
+                emitted_view_prompts.push(scope);
+                order += 1;
+            }
+        }
+    }
 
     if matches!(input.scope, Scope::All | Scope::Applications) && allow_apps {
         let query_tokens = alphanumeric_tokens(raw_query);
@@ -1080,11 +1127,18 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 std::iter::once(builtin.row.title.as_str()).chain(builtin.keywords.iter().copied()),
                 &mut matcher,
             );
-            let exact_builtin_alias = builtin
-                .alias
-                .is_some_and(|a| !needle.is_empty() && a.eq_ignore_ascii_case(needle));
-            let exact_alias = alias_match == Some(UserAliasMatch::Exact) || exact_builtin_alias;
-            let has_alias_match = alias_match.is_some() || exact_builtin_alias;
+            // Skip duplicate clipboard/windows launcher built-ins when the corresponding
+            // `view-prompt:*` row is already emitted in All scope (unless matched by a user alias).
+            if input.scope == Scope::All
+                && alias_match.is_none()
+                && ((builtin.id == "builtin:scope-clipboard"
+                    && emitted_view_prompts.contains(&Scope::Clipboard))
+                    || (builtin.id == "builtin:scope-windows"
+                        && emitted_view_prompts.contains(&Scope::Windows)))
+            {
+                continue;
+            }
+            let has_alias_match = alias_match.is_some();
             // Generic app-update words belong to the app updater, not the OS updater or
             // changelog. Explicit phrases retain their own action; a user's alias still wins
             // over this built-in disambiguation.
@@ -1109,70 +1163,18 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
             if update_collision {
                 continue;
             }
-            let exact_settings = builtin.action == BuiltinAction::OpenSettings
-                && needle.eq_ignore_ascii_case("settings");
-            let exact_appearance = builtin.action == BuiltinAction::OpenAppearance
-                && matches!(
-                    needle_lower.as_str(),
-                    "appearance"
-                        | "appearancesettings"
-                        | "theme"
-                        | "themes"
-                        | "themesettings"
-                        | "lookandfeel"
-                        | "style"
-                        | "styling"
-                );
-            let exact_guide = builtin.action == BuiltinAction::OpenGuide
-                && matches!(
-                    needle_lower.as_str(),
-                    "help"
-                        | "?"
-                        | "guide"
-                        | "docs"
-                        | "documentation"
-                        | "manual"
-                        | "tutorial"
-                        | "shortcuts"
-                        | "keyboardshortcuts"
-                        | "howto"
-                        | "howdoi"
-                        | "faq"
-                        | "reference"
-                        | "tips"
-                );
-            let exact_hotkeys = builtin.action == BuiltinAction::OpenHotkeys
-                && matches!(
-                    needle_lower.as_str(),
-                    "hotkeys" | "globalhotkeys" | "keybindings" | "bindings"
-                );
-            let exact_plugins = builtin.action == BuiltinAction::OpenPlugins
-                && matches!(
-                    needle_lower.as_str(),
-                    "plugin" | "plugins" | "marketplace" | "pluginmarketplace" | "extensions"
-                );
-            let exact_patch_notes =
-                builtin.action == BuiltinAction::OpenPatchNotes && patch_notes_query;
-            let exact_app_update =
-                builtin.action == BuiltinAction::CheckForUpdates && app_update_query;
-            let exact_windows_update = builtin.action
-                == BuiltinAction::System(SystemAction::WindowsUpdate)
-                && windows_update_query;
-            let exact = exact_alias
-                || exact_settings
-                || exact_appearance
-                || exact_guide
-                || exact_hotkeys
-                || exact_plugins
-                || exact_patch_notes
-                || exact_app_update
-                || exact_windows_update;
+            let trigger_score = builtin_top_trigger_score(builtin, raw_query, needle);
+            let promoted = trigger_score.is_some() || has_alias_match;
             let matched = if needle.is_empty() {
                 Some(0.0)
-            } else if exact {
-                Some(2_000.0)
-            } else if let Some(alias_match) = alias_match {
-                Some(alias_match.score())
+            } else if promoted {
+                Some(
+                    alias_match
+                        .map(UserAliasMatch::score)
+                        .into_iter()
+                        .chain(trigger_score)
+                        .fold(0.0f32, f32::max),
+                )
             } else {
                 builtin_match(builtin, needle, &mut matcher)
             };
@@ -1182,7 +1184,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                     alias_for(input, &builtin.id).or_else(|| builtin.alias.map(str::to_owned));
                 let mut row = builtin.row.clone().with_alias(badge);
                 row.pinned = pinned;
-                row.section = if exact || alias_match.is_some() {
+                row.section = if promoted {
                     Section::Top
                 } else if pinned {
                     Section::Pinned
@@ -1191,7 +1193,7 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
                 };
                 candidates.push(Candidate {
                     row,
-                    score: if pinned && !has_alias_match {
+                    score: if pinned && !promoted {
                         score * 1.35
                     } else {
                         score
@@ -1643,19 +1645,36 @@ pub fn search(input: &SearchInput<'_>) -> SearchOutput {
         input.max_rows
     };
     let remaining = row_limit.saturating_sub(hints.len() + dynamic.len());
-    let mut non_clipboard_candidates = Vec::new();
+    let mut top_candidates = Vec::new();
+    let mut other_candidates = Vec::new();
     let mut clipboard_candidates = Vec::new();
     for candidate in candidates.into_iter().take(remaining) {
         if candidate.row.section == Section::Clipboard {
             clipboard_candidates.push(candidate.row);
+        } else if candidate.row.section == Section::Top {
+            top_candidates.push(candidate.row);
         } else {
-            non_clipboard_candidates.push(candidate.row);
+            other_candidates.push(candidate.row);
         }
     }
+    // A real Top candidate (for example `Pick Colour` on `pick` / `pick c` / `pick col`) stays
+    // ahead of an incomplete generator usage-error card while keeping the hint visible below.
+    let dynamic_is_generator_error = dynamic
+        .first()
+        .and_then(|row| row.eval.as_deref())
+        .is_some_and(|eval| {
+            eval.module == crate::eval::EvalModule::Generator && eval.copy_value.is_empty()
+        });
     let mut rows: Vec<ResultRow> = route_prompt.into_iter().collect();
+    if dynamic_is_generator_error && !top_candidates.is_empty() {
+        rows.extend(top_candidates);
+        rows.extend(dynamic);
+    } else {
+        rows.extend(dynamic);
+        rows.extend(top_candidates);
+    }
     rows.extend(hints);
-    rows.extend(dynamic);
-    rows.extend(non_clipboard_candidates);
+    rows.extend(other_candidates);
     rows.extend(fallback_rows);
     rows.extend(clipboard_candidates);
     if !provisional_rows.is_empty() {
