@@ -1,5 +1,12 @@
 # Runecall Changelog
 
+## 0.17.0
+
+- Weather pins: pin up to 5 locations inside the Weather view with `Ctrl+P` (or the pin button beside the location name), switch directly with `Alt+1..5` from the footer bar, and persist pins across restarts in `weather_cache.json`; normalized pin shortcuts across views.
+- Continuous command and view search ranking: built-in views (`app`, `cb`, `f`, `win`, `em`/`emoji`/`emojis`/`emoticon`/`emoticons`/`symbols`, `sys`, `cmd`) and built-in commands (`colors`/`colours`, `pick color`, `text from screen`, `settings`, `appearance`, `guide`, `hotkeys`, `plugins`, `patch notes`, `updates`, `brightness`, `volume`, `output devices`, `input devices`, `now playing`, `media`, `stopwatch`, `pomodoro`, `timer`, clipboard actions, window snaps, and system actions) now stay continuously promoted in **Top Result** across intermediate prefixes, exact compact spaceless triggers (such as `checkforupdates` and `windowsupdate`), and omission/transposition typos without promoting extra-character words like `sleepy` or hijacking unrelated apps. Added missing prediction templates (`memory`, `free memory`, `storage`, `reminders`, `uuid`, `password`, `lorem`, `hash`, `cron`, `cidr`), bare-only intermediate generator prefixes (`gene`..`generato`) and typos (`genertor`, `genertors`) that defer to exact custom view or plugin keywords, duplicate `builtin:scope-clipboard`/`builtin:scope-windows` suppression, and **Top Result** precedence over incomplete eval hints and generator usage-error cards.
+- Architecture and maintainability rewrite: split monolithic `app`, `view`, `settings`, `plugin_view`, `search`, `model`, `config`, `file_index`, `theme`, `fixtures`, `eval`, and test files into focused modules; decomposed `AppState` into domain substates with unified `ScrollState` clamping and resets; gated test-only re-exports behind `cfg(test)`; and refreshed architecture documentation and README stats layout.
+- Plugin view polish: kept plugin animation phase continuous across view lifecycles, refreshed plugin scroll fades while preserving reset ranges, and clamped scroll offsets cleanly.
+
 ## 0.16.0
 
 - Breaking: interactive startup permanently deletes the removed built-in Notes feature's `notes/` directory and `notes.json` file from Runecall's data directory on Windows and Linux. No migration or backup is created. Headless tests and snapshots skip deletion.
