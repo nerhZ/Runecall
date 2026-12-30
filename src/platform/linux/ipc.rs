@@ -225,7 +225,7 @@ fn spawn_server_at(
                     }
                     IpcCommand::Emoji => {
                         handle.update(|s: &mut AppState, tx: &mut Tx| {
-                            if s.visible && s.scope == Scope::Emoji {
+                            if s.visible && s.search.scope == Scope::Emoji {
                                 s.hide(tx);
                             } else {
                                 s.set_scope(Scope::Emoji, tx);
