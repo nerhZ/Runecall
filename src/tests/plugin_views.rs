@@ -161,9 +161,7 @@ fn plugin_retain_loading_preserves_mounted_list_and_final_swap() {
     rt.update(|s, _| {
         let entry = s.plugins.view.as_mut().unwrap().top_mut().unwrap();
         entry.selected_index = 1;
-        entry.scroll_offset = 42.0;
-        entry.scroll_max = 100.0;
-        entry.scroll_measured = true;
+        entry.scroll.update_viewport(42.0, 100.0);
     });
 
     let mut loading = plugin_list_frame("root", "Loading", true, &[]);
@@ -187,7 +185,7 @@ fn plugin_retain_loading_preserves_mounted_list_and_final_swap() {
     {
         let entry = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
         assert_eq!(entry.selected_index, 1);
-        assert_eq!(entry.scroll_offset, 42.0);
+        assert_eq!(entry.scroll.offset(), 42.0);
         let View::List(view) = &entry.view else {
             panic!("retained list");
         };
@@ -222,7 +220,7 @@ fn plugin_retain_loading_preserves_mounted_list_and_final_swap() {
     {
         let entry = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
         assert_eq!(entry.selected_index, 1);
-        assert_eq!(entry.scroll_offset, 42.0);
+        assert_eq!(entry.scroll.offset(), 42.0);
         let View::List(view) = &entry.view else {
             panic!("final list");
         };

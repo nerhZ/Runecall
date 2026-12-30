@@ -448,7 +448,7 @@ fn action_panel(s: &AppState) -> El {
         .child(scroll_fade_wrap(
             "panel-fade-wrap",
             scroll,
-            s.scroll.panel.fades,
+            s.scroll.panel.fades(),
             0.06,
             0.08,
         ))

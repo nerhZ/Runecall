@@ -10,7 +10,7 @@ use runecall_plugin_proto::ui::{
 };
 use serde_json::Value;
 
-use crate::app::ScrollFades;
+use crate::app::{ScrollFades, ScrollMetrics};
 
 fn format_hms(secs: u64) -> String {
     let hours = secs / 3600;
@@ -59,22 +59,11 @@ pub struct PluginNavEntry {
     cached_list_items: Vec<(usize, usize)>,
     pub form_values: BTreeMap<String, Value>,
     pub form_focus_index: usize,
-    pub scroll_offset: f32,
-    pub scroll_max: f32,
-    pub scroll_measured: bool,
-    pub scroll_fades: ScrollFades,
-    pub split_detail_scroll_offset: f32,
-    pub split_detail_scroll_max: f32,
-    pub split_detail_scroll_measured: bool,
-    pub split_detail_scroll_fades: ScrollFades,
-    /// Whether keyboard focus sits in the split detail pane (Right arrow
-    /// from the list, Left arrow returns) instead of the list itself.
+    pub scroll: ScrollMetrics,
+    pub split_detail_scroll: ScrollMetrics,
     pub split_detail_focused: bool,
     pub detail_meta_focused: bool,
-    pub detail_meta_scroll_offset: f32,
-    pub detail_meta_scroll_max: f32,
-    pub detail_meta_scroll_measured: bool,
-    pub detail_meta_scroll_fades: ScrollFades,
+    pub detail_meta_scroll: ScrollMetrics,
 }
 
 pub const MIN_GRID_COLUMNS: u8 = 2;
@@ -322,20 +311,11 @@ fn new_entry(view: View) -> PluginNavEntry {
         cached_list_items: Vec::new(),
         form_values,
         form_focus_index: 0,
-        scroll_offset: 0.0,
-        scroll_max: 0.0,
-        scroll_measured: false,
-        scroll_fades: ScrollFades::default(),
-        split_detail_scroll_offset: 0.0,
-        split_detail_scroll_max: 0.0,
-        split_detail_scroll_measured: false,
-        split_detail_scroll_fades: ScrollFades::default(),
+        scroll: ScrollMetrics::default(),
+        split_detail_scroll: ScrollMetrics::default(),
         split_detail_focused: false,
         detail_meta_focused: false,
-        detail_meta_scroll_offset: 0.0,
-        detail_meta_scroll_max: 0.0,
-        detail_meta_scroll_measured: false,
-        detail_meta_scroll_fades: ScrollFades::default(),
+        detail_meta_scroll: ScrollMetrics::default(),
     };
     entry.refresh_list_cache();
     entry
@@ -611,20 +591,11 @@ impl PluginViewState {
                     let selected = entry.selected_index;
                     let showing_detail = entry.showing_detail;
                     let filter_id = entry.filter_id.clone();
-                    let scroll_offset = entry.scroll_offset;
-                    let scroll_max = entry.scroll_max;
-                    let scroll_measured = entry.scroll_measured;
-                    let scroll_fades = entry.scroll_fades;
-                    let split_detail_scroll_offset = entry.split_detail_scroll_offset;
-                    let split_detail_scroll_max = entry.split_detail_scroll_max;
-                    let split_detail_scroll_measured = entry.split_detail_scroll_measured;
-                    let split_detail_scroll_fades = entry.split_detail_scroll_fades;
+                    let scroll = entry.scroll;
+                    let split_detail_scroll = entry.split_detail_scroll;
                     let split_detail_focused = entry.split_detail_focused;
                     let detail_meta_focused = entry.detail_meta_focused;
-                    let detail_meta_scroll_offset = entry.detail_meta_scroll_offset;
-                    let detail_meta_scroll_max = entry.detail_meta_scroll_max;
-                    let detail_meta_scroll_measured = entry.detail_meta_scroll_measured;
-                    let detail_meta_scroll_fades = entry.detail_meta_scroll_fades;
+                    let detail_meta_scroll = entry.detail_meta_scroll;
                     let old_form_values = entry.form_values.clone();
                     let is_same_form =
                         matches!((&entry.view, &view), (View::Form(_), View::Form(_)));
@@ -634,20 +605,11 @@ impl PluginViewState {
                         entry.selected_index = selected;
                         entry.showing_detail = showing_detail;
                         entry.filter_id = filter_id;
-                        entry.scroll_offset = scroll_offset;
-                        entry.scroll_max = scroll_max;
-                        entry.scroll_measured = scroll_measured;
-                        entry.scroll_fades = scroll_fades;
-                        entry.split_detail_scroll_offset = split_detail_scroll_offset;
-                        entry.split_detail_scroll_max = split_detail_scroll_max;
-                        entry.split_detail_scroll_measured = split_detail_scroll_measured;
-                        entry.split_detail_scroll_fades = split_detail_scroll_fades;
+                        entry.scroll = scroll;
+                        entry.split_detail_scroll = split_detail_scroll;
                         entry.split_detail_focused = split_detail_focused;
                         entry.detail_meta_focused = detail_meta_focused;
-                        entry.detail_meta_scroll_offset = detail_meta_scroll_offset;
-                        entry.detail_meta_scroll_max = detail_meta_scroll_max;
-                        entry.detail_meta_scroll_measured = detail_meta_scroll_measured;
-                        entry.detail_meta_scroll_fades = detail_meta_scroll_fades;
+                        entry.detail_meta_scroll = detail_meta_scroll;
                         if is_same_form {
                             let initial_values = init_form_values(&entry.view);
                             entry.form_values = old_form_values;
@@ -671,20 +633,11 @@ impl PluginViewState {
                             view_filter(&entry.view).and_then(|filter| filter.value.clone());
                         entry.form_values = init_form_values(&entry.view);
                         entry.form_focus_index = 0;
-                        entry.scroll_offset = 0.0;
-                        entry.scroll_max = 0.0;
-                        entry.scroll_measured = false;
-                        entry.scroll_fades = ScrollFades::default();
-                        entry.split_detail_scroll_offset = 0.0;
-                        entry.split_detail_scroll_max = 0.0;
-                        entry.split_detail_scroll_measured = false;
-                        entry.split_detail_scroll_fades = ScrollFades::default();
                         entry.split_detail_focused = false;
                         entry.detail_meta_focused = false;
-                        entry.detail_meta_scroll_offset = 0.0;
-                        entry.detail_meta_scroll_max = 0.0;
-                        entry.detail_meta_scroll_measured = false;
-                        entry.detail_meta_scroll_fades = ScrollFades::default();
+                        entry.scroll.reset();
+                        entry.split_detail_scroll.reset();
+                        entry.detail_meta_scroll.reset();
                     }
                     let was_auto_loading = entry.auto_loading;
                     if same_id && was_auto_loading && !(retain && was_retained_loading) {

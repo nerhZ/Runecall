@@ -1,6 +1,7 @@
 //! weather substate for AppState.
 
-use super::super::*;
+use rune::TextEdit;
+use std::collections::{HashMap, HashSet};
 
 /// Weather cache, search state, selected place, and worker handle.
 pub struct WeatherState {

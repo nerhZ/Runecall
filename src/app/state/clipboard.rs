@@ -1,6 +1,9 @@
 //! clipboard substate for AppState.
 
-use super::super::*;
+use crate::clipboard::ClipboardStore;
+use rune::Pixels;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 /// System clipboard store, cached image assets, and OCR job state.
 pub struct ClipboardState {

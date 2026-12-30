@@ -135,9 +135,7 @@ impl AppState {
     }
 
     pub(super) fn scroll_patch_notes(&mut self, delta: f32, tx: &mut Tx) {
-        let max = self.scroll.patch_notes.max.max(0.0);
-        let target = (self.scroll.patch_notes.target + delta).clamp(0.0, max);
-        self.scroll.patch_notes.target = target;
+        let target = self.scroll.patch_notes.scroll_target_by(delta);
         if self.settings.reduced_motion {
             tx.scroll_to_instant("patch-notes-scroll", 0.0, target);
         } else {

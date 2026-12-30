@@ -397,7 +397,8 @@ fn plugin_grid_down_arrow_scrolls_viewport_to_keep_selection_visible() {
             .unwrap()
             .top()
             .unwrap()
-            .scroll_offset,
+            .scroll
+            .offset(),
         0.0
     );
 
@@ -407,7 +408,7 @@ fn plugin_grid_down_arrow_scrolls_viewport_to_keep_selection_visible() {
     }
     let entry_after_down = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
     assert_eq!(entry_after_down.selected_index, 20);
-    let bottom_offset = entry_after_down.scroll_offset;
+    let bottom_offset = entry_after_down.scroll.offset();
     assert!(
         bottom_offset > 0.0,
         "Down arrow should scroll plugin grid viewport, got {bottom_offset}"
@@ -420,9 +421,9 @@ fn plugin_grid_down_arrow_scrolls_viewport_to_keep_selection_visible() {
     let entry_after_up = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
     assert_eq!(entry_after_up.selected_index, 0);
     assert!(
-        entry_after_up.scroll_offset < bottom_offset,
+        entry_after_up.scroll.offset() < bottom_offset,
         "Up arrow should scroll viewport back up ({} vs {})",
-        entry_after_up.scroll_offset,
+        entry_after_up.scroll.offset(),
         bottom_offset
     );
 }
@@ -640,9 +641,9 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
     {
         let entry = rt.state.plugins.view.as_ref().unwrap().top().unwrap();
         assert!(!entry.detail_meta_focused);
-        assert!(entry.scroll_max > 0.0, "left detail pane should overflow");
+        assert!(entry.scroll.max() > 0.0, "left detail pane should overflow");
         assert!(
-            entry.detail_meta_scroll_max > 0.0,
+            entry.detail_meta_scroll.max() > 0.0,
             "right DETAILS pane should overflow"
         );
     }
@@ -661,7 +662,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
         .unwrap()
         .top()
         .unwrap()
-        .scroll_offset;
+        .scroll
+        .offset();
     assert!(
         left_offset > 0.0,
         "Down arrow should scroll left detail pane, got {left_offset}"
@@ -674,7 +676,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
             .unwrap()
             .top()
             .unwrap()
-            .detail_meta_scroll_offset,
+            .detail_meta_scroll
+            .offset(),
         0.0
     );
 
@@ -705,7 +708,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
         .unwrap()
         .top()
         .unwrap()
-        .detail_meta_scroll_offset;
+        .detail_meta_scroll
+        .offset();
     assert!(
         meta_offset > 0.0,
         "Down arrow should scroll right DETAILS pane, got {meta_offset}"
@@ -736,7 +740,8 @@ fn plugin_detail_view_scrolls_both_panes_with_arrow_keys() {
         .unwrap()
         .top()
         .unwrap()
-        .scroll_offset;
+        .scroll
+        .offset();
     assert!(
         home_offset < left_offset,
         "Home should scroll left detail pane back toward top ({home_offset} vs {left_offset})"

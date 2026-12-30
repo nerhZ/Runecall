@@ -32,22 +32,22 @@ fn patch_notes_modal_appears_after_update_and_dismiss_persists() {
         "past or upcoming notes should be included in the scroll list"
     );
     assert!(
-        rt.state.scroll.patch_notes.max > 0.0,
+        rt.state.scroll.patch_notes.max() > 0.0,
         "patch notes content should be scrollable"
     );
     send(&mut rt, key(Key::Down));
     send(&mut rt, key(Key::Down));
     settle(&mut rt);
     assert!(
-        (rt.state.scroll.patch_notes.offset - 144.0).abs() < 2.0,
+        (rt.state.scroll.patch_notes.offset() - 144.0).abs() < 2.0,
         "two rapid Down presses should accumulate two 72 pt steps, got {}",
-        rt.state.scroll.patch_notes.offset
+        rt.state.scroll.patch_notes.offset()
     );
     send(&mut rt, key(Key::Up));
     send(&mut rt, key(Key::Up));
     settle(&mut rt);
     assert!(
-        rt.state.scroll.patch_notes.offset < 0.5,
+        rt.state.scroll.patch_notes.offset() < 0.5,
         "Up should scroll the patch notes back to the top"
     );
 
@@ -84,13 +84,13 @@ fn patch_notes_reduced_motion_scrolls_instantly() {
     assert_eq!(rt.state.overlays.modal, Modal::PatchNotes);
     send(&mut rt, key(Key::Down));
     assert!(
-        (rt.state.scroll.patch_notes.offset - 72.0).abs() < 2.0,
+        (rt.state.scroll.patch_notes.offset() - 72.0).abs() < 2.0,
         "reduced motion should jump a full step in one frame, got {}",
-        rt.state.scroll.patch_notes.offset
+        rt.state.scroll.patch_notes.offset()
     );
     send(&mut rt, key(Key::Up));
     assert!(
-        rt.state.scroll.patch_notes.offset < 0.5,
+        rt.state.scroll.patch_notes.offset() < 0.5,
         "reduced motion Up should jump back to the top"
     );
 }

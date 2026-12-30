@@ -485,12 +485,12 @@ pub(super) fn emoji_picker_view(s: &AppState) -> El {
         })
         .child(list);
     let mut wrap = col().w_full().grow(1.0).min_w(0.0).min_h(0.0).child(scroll);
-    let top_fade = if overflow && s.scroll.list.fades.top {
+    let top_fade = if overflow && s.scroll.list.fades().top {
         0.05
     } else {
         0.0
     };
-    let bottom_fade = if overflow && (!s.scroll.list.measured || s.scroll.list.fades.bottom) {
+    let bottom_fade = if overflow && (!s.scroll.list.measured() || s.scroll.list.fades().bottom) {
         0.07
     } else {
         0.0

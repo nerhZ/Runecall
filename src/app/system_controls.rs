@@ -352,4 +352,25 @@ impl AppState {
     }
 
     // ---- Full-screen OCR --------------------------------------------------------------------
+    pub fn confirm_kill_process(&mut self, tx: &mut Tx) {
+        let Modal::KillProcess { pid, name } = self.overlays.modal.clone() else {
+            return;
+        };
+        self.overlays.modal = Modal::None;
+        match self.host.kill_process(pid) {
+            Ok(()) => {
+                self.overlays.notice = Some(Notice::success(format!("Killed {name}")));
+                self.catalog.windows = self.host.list_windows();
+                self.invalidate_snapshot();
+                self.recompute(false);
+                tx.focus("query", false);
+            }
+            Err(err) => {
+                self.overlays.notice = Some(Notice::error(format!(
+                    "Could not kill {name}: {err} (it may be protected or elevated)"
+                )));
+                tx.focus("query", false);
+            }
+        }
+    }
 }

@@ -1577,7 +1577,7 @@ fn colour_palette_command_opens_grid_and_copies_hex() {
     assert_eq!(rt.state.overlays.palette_selected, 147);
     settle(&mut rt);
     assert!(
-        rt.state.scroll.palette.offset > 0.0,
+        rt.state.scroll.palette.offset() > 0.0,
         "End should scroll the last row into view"
     );
     send(&mut rt, key(Key::Home));

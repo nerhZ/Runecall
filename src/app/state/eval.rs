@@ -1,6 +1,6 @@
 //! eval substate for AppState.
 
-use super::super::*;
+use rune::TextEdit;
 
 /// Evaluation caches, live evaluation state, and evaluation settings drafts.
 pub struct EvalState {

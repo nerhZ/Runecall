@@ -22,7 +22,7 @@ use crate::eval::live::weather;
 use crate::model::{
     Action, AppEntry, BuiltinAction, Catalog, ClipEntry, ClipFilter, FileEntry, HotkeyTarget,
     LaunchTarget, LocalPrefs, Modal, NewEntryKind, Notice, PanelAction, ResultRow, RowKind, Scope,
-    ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction, WindowEntry,
+    ScriptOutputMode, Section, Settings, SettingsTab, SubView, SystemAction,
 };
 use crate::platform::{
     AppUninstallRequest, ClipImageKind, ClipImageRequest, ClipboardCommand, FilePreviewRequest,
@@ -36,9 +36,7 @@ use crate::plugins::artwork::{
 };
 use crate::plugins::store::PluginStore;
 use crate::plugins::ui_state::PluginViewState;
-use crate::plugins::{
-    DiscoveredPlugin, PluginHostEvent, PluginHostRequest, PluginIssue, PluginPaths,
-};
+use crate::plugins::{DiscoveredPlugin, PluginHostEvent, PluginHostRequest, PluginPaths};
 use crate::search::worker::{SearchRequest, SearchService};
 use crate::search::{MAX_ROWS, SearchOptions, SearchOutput, SearchSnapshot, search_snapshot};
 use crate::usage::Usage;
@@ -51,6 +49,7 @@ mod backup;
 mod capture_tools;
 mod catalog;
 mod clipboard_actions;
+mod color_palette;
 mod emoji;
 mod escape;
 mod eval;
@@ -60,8 +59,10 @@ mod helpers;
 mod hotkeys;
 mod init;
 mod input;
+mod issues;
 mod lifecycle;
 mod live_eval;
+mod managed_items;
 mod modals;
 mod onboarding;
 mod panel_actions;
@@ -69,8 +70,17 @@ mod panel_run;
 mod panels;
 mod persistence;
 mod plugin_artwork;
+mod plugin_drawer;
 mod plugin_events;
+mod plugin_form;
+mod plugin_icons;
 mod plugin_input;
+mod plugin_launch;
+mod plugin_marketplace;
+mod plugin_navigation;
+mod plugin_status;
+mod plugin_toasts;
+mod plugin_updates;
 mod plugins_settings;
 mod scripts;
 mod search;

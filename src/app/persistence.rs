@@ -1,35 +1,6 @@
 use super::*;
 
 impl AppState {
-    /// Refresh state that `hide()` cleared when an in-session flow (capture cancel/error, launch
-    /// error, etc.) reopens the overlay without going through `prepare_for_open`.
-    pub(super) fn restore_windows_after_reopen(&mut self) {
-        self.catalog.windows = self.host.list_windows();
-        self.refresh_runtime_counts();
-        self.invalidate_snapshot();
-        self.sync_timer_worker();
-        self.maybe_schedule_live_eval();
-        self.recompute(false);
-    }
-
-    pub(super) fn reopen_with_notice(&mut self, notice: Notice, tx: &mut Tx) {
-        let was_visible = self.visible;
-        self.visible = true;
-        self.entered = true;
-        self.visible_signal.store(true, Ordering::Release);
-        if !was_visible {
-            self.activate_aero_backdrop(tx);
-        }
-        self.overlays.notice = Some(notice);
-        self.host.set_visible(true, tx);
-        self.restore_windows_after_reopen();
-        self.refresh_panel_actions();
-    }
-
-    pub(super) fn reopen_with_error(&mut self, message: String, tx: &mut Tx) {
-        self.reopen_with_notice(Notice::error(message), tx);
-    }
-
     pub(super) fn record_usage(&mut self, id: &str) {
         self.refresh_clock();
         self.usage.record(id, self.now);
@@ -66,11 +37,49 @@ impl AppState {
         crate::prefs::save_file(path, &self.local)
     }
 
-    pub fn quit_application(&mut self) {
-        self.flush_settings_window_placement();
-        self.settings_ui.suppress_launcher_return = true;
-        self.host.quit();
-    }
-
     // ---- Sub-views ---------------------------------------------------------------------------
+    pub(super) fn persist_settings(&mut self) -> Option<String> {
+        let path = self.paths.settings.clone()?;
+        // Re-read config.toml when it exists so toggling clipboard pause never overwrites an
+        // invalid file or clobbers edits made since startup (e.g., hotkey / file_search_roots).
+        let mut to_save = if path.exists() {
+            let mut parse_issues = Vec::new();
+            let loaded = crate::config::load_settings(&path, &mut parse_issues);
+            if !parse_issues.is_empty() {
+                return Some(format!(
+                    "config.toml has errors and was left untouched ({})",
+                    parse_issues[0]
+                ));
+            }
+            loaded
+        } else {
+            let mut copy = self.settings.clone();
+            copy.hotkey = self.hotkeys.label.clone();
+            copy
+        };
+        to_save.hotkey = self.settings.hotkey.clone();
+        to_save.clipboard_hotkey = self.settings.clipboard_hotkey.clone();
+        to_save.clipboard_history = !self.clipboard.paused;
+        to_save.include_start_menu_noise = self.settings.include_start_menu_noise;
+        to_save.web_fallback = self.settings.web_fallback;
+        to_save.run_command_fallback = self.settings.run_command_fallback;
+        to_save.close_on_focus_loss = self.settings.close_on_focus_loss;
+        to_save.reduced_motion = self.settings.reduced_motion;
+        to_save.auto_update = self.settings.auto_update;
+        to_save.auto_update_plugins = self.settings.auto_update_plugins;
+        to_save.theme = self.settings.theme.clone();
+        to_save.panel_opacity = self.settings.panel_opacity;
+        to_save.font_scale = self.settings.font_scale;
+        to_save.acrylic_material = self.settings.acrylic_material;
+        to_save.file_search = self.settings.file_search;
+        to_save.file_search_index_drives = self.settings.file_search_index_drives;
+        to_save.file_search_disabled_drives = self.settings.file_search_disabled_drives.clone();
+        to_save.file_search_specific_folders = self.settings.file_search_specific_folders;
+        to_save.file_search_roots = self.settings.file_search_roots.clone();
+        to_save.file_search_include_system = self.settings.file_search_include_system;
+        to_save.file_search_excludes = self.settings.file_search_excludes.clone();
+        to_save.ocr_images = self.settings.ocr_images;
+        to_save.evaluation = self.settings.evaluation.clone();
+        crate::config::save_settings(&path, &to_save).err()
+    }
 }

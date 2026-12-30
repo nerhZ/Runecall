@@ -1,6 +1,9 @@
 //! overlays substate for AppState.
 
-use super::super::*;
+use crate::app::ScriptViewState;
+use crate::model::{Modal, Notice, PanelAction, SubView};
+use rune::TextEdit;
+use std::collections::HashMap;
 
 /// Modal forms, notices, action panels, subviews, scripts, screen capture, and palette state.
 pub struct OverlayState {

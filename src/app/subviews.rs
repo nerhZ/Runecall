@@ -1,67 +1,6 @@
 use super::*;
 
 impl AppState {
-    pub fn remove_alias(&mut self, id: &str) {
-        if self.local.aliases.remove(id).is_some() {
-            self.persist_local();
-            self.invalidate_snapshot();
-            self.refresh_applications_visible();
-            self.recompute(false);
-            self.settings_ui.notice = Some(Notice::info("Removed alias"));
-        }
-    }
-
-    pub fn managed_aliases(&self) -> ManagedAliasList {
-        if let Some(cached) = self
-            .catalog
-            .managed_lists_cache
-            .read()
-            .unwrap_or_else(|err| err.into_inner())
-            .aliases
-            .as_ref()
-        {
-            return Arc::clone(cached);
-        }
-        let mut labels: HashMap<&str, &str> = HashMap::new();
-        for app in &self.catalog.data.apps {
-            labels.insert(app.id.as_str(), app.name.as_str());
-        }
-        for command in &self.catalog.data.commands {
-            labels.insert(command.id.as_str(), command.name.as_str());
-        }
-        for snippet in &self.catalog.data.snippets {
-            labels.insert(snippet.id.as_str(), snippet.name.as_str());
-        }
-        let aliases = Arc::new(
-            self.local
-                .aliases
-                .iter()
-                .map(|(id, alias)| {
-                    let label = labels
-                        .get(id.as_str())
-                        .map(|label| (*label).to_owned())
-                        .unwrap_or_else(|| id.clone());
-                    (id.clone(), alias.clone(), label)
-                })
-                .collect::<Vec<_>>(),
-        );
-        let mut cache = self
-            .catalog
-            .managed_lists_cache
-            .write()
-            .unwrap_or_else(|err| err.into_inner());
-        if let Some(existing) = &cache.aliases {
-            Arc::clone(existing)
-        } else {
-            cache.aliases = Some(Arc::clone(&aliases));
-            aliases
-        }
-    }
-
-    pub fn tray_open_settings(&mut self, tx: &mut Tx) {
-        self.open_settings_window(Some(SettingsTab::General), tx);
-    }
-
     pub fn open_subview(&mut self, view: SubView, tx: &mut Tx) {
         let previous = self.overlays.subview;
         if self.overlays.subview == Some(SubView::ScriptOutput) && view != SubView::ScriptOutput {

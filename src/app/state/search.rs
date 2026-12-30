@@ -1,6 +1,12 @@
 //! search substate for AppState.
 
-use super::super::*;
+use crate::app::ListEntry;
+use crate::model::{ClipFilter, ResultRow, Scope};
+use crate::search::SearchSnapshot;
+use crate::search::worker::SearchService;
+use rune::TextEdit;
+use std::sync::Arc;
+use std::time::Instant;
 
 /// Query, scope filters, result selection, and search worker/snapshot state.
 pub struct SearchState {

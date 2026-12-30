@@ -201,7 +201,13 @@ fn main_scroll(entry: &PluginNavEntry, content: El) -> El {
             }
         })
         .child(content);
-    crate::view::scroll_fade_wrap("plugin-scroll-wrap", scroll, entry.scroll_fades, 0.05, 0.07)
+    crate::view::scroll_fade_wrap(
+        "plugin-scroll-wrap",
+        scroll,
+        entry.scroll.fades(),
+        0.05,
+        0.07,
+    )
 }
 
 #[cfg(test)]

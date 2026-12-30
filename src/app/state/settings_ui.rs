@@ -1,6 +1,8 @@
 //! settings_ui substate for AppState.
 
-use super::super::*;
+use crate::app::LibAddMode;
+use crate::model::{Notice, SettingsTab};
+use rune::TextEdit;
 
 /// Standalone Settings window, tab, focus, placement, applications, and library form state.
 pub struct SettingsUiState {

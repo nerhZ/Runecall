@@ -32,7 +32,7 @@ pub(crate) use plugins::{
 };
 
 mod scroll;
-pub(crate) use scroll::ScrollState;
+pub(crate) use scroll::{ScrollMetrics, ScrollState, WindowScrollState};
 
 mod search;
 pub(crate) use search::SearchState;

@@ -1,6 +1,6 @@
 //! onboarding substate for AppState.
 
-use super::super::*;
+use rune::Live;
 
 /// First-run walkthrough state and animation bindings.
 pub struct OnboardingState {

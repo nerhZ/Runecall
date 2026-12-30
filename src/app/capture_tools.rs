@@ -185,4 +185,9 @@ impl AppState {
             self.reopen_with_error(format!("Could not open link: {err}"), tx);
         }
     }
+    pub(super) fn cancel_capture_operations(&mut self) {
+        self.overlays.screen_ocr_generation = self.overlays.screen_ocr_generation.wrapping_add(1);
+        self.overlays.color_pick_generation = self.overlays.color_pick_generation.wrapping_add(1);
+        self.overlays.screen_ocr = None;
+    }
 }

@@ -5,13 +5,29 @@ use super::super::*;
 /// Offset, range, measurement flag, and edge fades for a standard scrolling surface.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollMetrics {
-    pub offset: f32,
-    pub max: f32,
-    pub measured: bool,
-    pub fades: ScrollFades,
+    offset: f32,
+    max: f32,
+    measured: bool,
+    fades: ScrollFades,
 }
 
 impl ScrollMetrics {
+    pub fn offset(&self) -> f32 {
+        self.offset
+    }
+
+    pub fn max(&self) -> f32 {
+        self.max
+    }
+
+    pub fn measured(&self) -> bool {
+        self.measured
+    }
+
+    pub fn fades(&self) -> ScrollFades {
+        self.fades
+    }
+
     /// Record a scroll viewport's offset and maximum range.
     pub fn update(&mut self, offset: f32, max: f32) -> bool {
         let new_max = max.max(0.0);
@@ -30,6 +46,41 @@ impl ScrollMetrics {
         old_measured != self.measured || old_fades != self.fades
     }
 
+    pub(crate) fn set_offset(&mut self, offset: f32) {
+        self.offset = offset;
+    }
+
+    /// Reset a viewport to the top and mark it unmeasured, clearing edge fades.
+    pub fn restart(&mut self) {
+        self.offset = 0.0;
+        self.measured = false;
+        self.fades = ScrollFades::default();
+    }
+
+    /// Record a viewport with immediate edge fades and fixed end padding.
+    /// Used by plugin panes, which do not reserve the app list's `SCROLL_END_PAD`.
+    pub fn update_viewport(&mut self, offset: f32, max: f32) -> bool {
+        let max = max.max(0.0);
+        let offset = offset.clamp(0.0, max);
+        let old_measured = self.measured;
+        let old_max = self.max;
+        let old_offset = self.offset;
+        let old_top = self.fades.top;
+        let old_bottom = self.fades.bottom;
+        self.offset = offset;
+        self.max = max;
+        self.measured = true;
+        self.fades = ScrollFades {
+            top: offset > 4.0,
+            bottom: max - offset > 4.0,
+        };
+        !old_measured
+            || (old_max - max).abs() > 0.25
+            || (old_offset - offset).abs() > 0.25
+            || old_top != self.fades.top
+            || old_bottom != self.fades.bottom
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -37,12 +88,12 @@ impl ScrollMetrics {
 
 /// Main results list viewport, including its shared scrollbar-thumb binding.
 pub struct ListScrollState {
-    pub offset: f32,
-    pub max: f32,
-    pub viewport: f32,
-    pub measured: bool,
-    pub fades: ScrollFades,
-    pub thumb_offset: Live<[f32; 2]>,
+    offset: f32,
+    max: f32,
+    viewport: f32,
+    measured: bool,
+    fades: ScrollFades,
+    thumb_offset: Live<[f32; 2]>,
 }
 
 impl Default for ListScrollState {
@@ -59,6 +110,31 @@ impl Default for ListScrollState {
 }
 
 impl ListScrollState {
+    #[cfg(test)]
+    pub fn offset(&self) -> f32 {
+        self.offset
+    }
+
+    pub fn max(&self) -> f32 {
+        self.max
+    }
+
+    pub fn viewport(&self) -> f32 {
+        self.viewport
+    }
+
+    pub fn measured(&self) -> bool {
+        self.measured
+    }
+
+    pub fn fades(&self) -> ScrollFades {
+        self.fades
+    }
+
+    pub fn thumb_offset(&self) -> &Live<[f32; 2]> {
+        &self.thumb_offset
+    }
+
     /// Record the main list viewport's scroll range. Returns true when view-visible geometry or
     /// fade flags changed; otherwise the handler can stay live-only and only move the scrollbar
     /// thumb through its `Live` offset.
@@ -99,14 +175,26 @@ impl ListScrollState {
 /// Clipboard preview body viewport, including its "more below" indicator.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PreviewScrollState {
-    pub offset: f32,
-    pub max: f32,
-    pub measured: bool,
-    pub fades: ScrollFades,
-    pub more: bool,
+    offset: f32,
+    max: f32,
+    measured: bool,
+    fades: ScrollFades,
+    more: bool,
 }
 
 impl PreviewScrollState {
+    pub fn measured(&self) -> bool {
+        self.measured
+    }
+
+    pub fn fades(&self) -> ScrollFades {
+        self.fades
+    }
+
+    pub fn more(&self) -> bool {
+        self.more
+    }
+
     /// Record the clipboard preview body's scroll range.
     pub fn update(&mut self, offset: f32, max: f32) -> bool {
         let max = max.max(0.0);
@@ -136,13 +224,23 @@ impl PreviewScrollState {
 /// Patch notes viewport, including its pending scroll target.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PatchNotesScrollState {
-    pub offset: f32,
-    pub max: f32,
-    pub measured: bool,
-    pub target: f32,
+    offset: f32,
+    max: f32,
+    measured: bool,
+    target: f32,
 }
 
 impl PatchNotesScrollState {
+    #[cfg(test)]
+    pub fn offset(&self) -> f32 {
+        self.offset
+    }
+
+    #[cfg(test)]
+    pub fn max(&self) -> f32 {
+        self.max
+    }
+
     pub fn update(&mut self, offset: f32, max: f32, resync_target: bool) {
         let max = max.max(0.0);
         let offset = offset.clamp(0.0, max);
@@ -158,6 +256,67 @@ impl PatchNotesScrollState {
                 self.target = offset;
             }
         }
+    }
+
+    /// Move the pending scroll target by `delta`, clamped to the known range.
+    pub fn scroll_target_by(&mut self, delta: f32) -> f32 {
+        let max = self.max.max(0.0);
+        self.target = (self.target + delta).clamp(0.0, max);
+        self.target
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// Detached preview window viewport range and pending reset state.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WindowScrollState {
+    offset: f32,
+    max: f32,
+    viewport: f32,
+    pending_reset: bool,
+}
+
+impl WindowScrollState {
+    pub fn offset(&self) -> f32 {
+        self.offset
+    }
+
+    pub fn max(&self) -> f32 {
+        self.max
+    }
+
+    pub fn viewport(&self) -> f32 {
+        self.viewport
+    }
+
+    #[cfg(test)]
+    pub fn pending_reset(&self) -> bool {
+        self.pending_reset
+    }
+
+    pub fn set_offset(&mut self, offset: f32) {
+        self.offset = offset;
+    }
+
+    /// Reset position and range for a newly opened preview window.
+    pub fn open_reset(&mut self) {
+        self.offset = 0.0;
+        self.max = 0.0;
+        self.pending_reset = true;
+    }
+
+    /// Consume a pending scroll reset once the preview window becomes visible.
+    pub fn take_pending_reset(&mut self) -> bool {
+        std::mem::take(&mut self.pending_reset)
+    }
+
+    pub fn update(&mut self, offset: f32, max: f32, viewport: f32) {
+        self.offset = offset.max(0.0);
+        self.max = max.max(0.0);
+        self.viewport = viewport.max(0.0);
     }
 
     pub fn reset(&mut self) {

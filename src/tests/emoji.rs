@@ -195,7 +195,7 @@ fn emoji_scroll_metrics_reserve_issue_and_notice_banners() {
     rt.update(|s, tx| {
         s.set_scope(Scope::Emoji, tx);
         s.set_query_text("rocket");
-        s.scroll.list.measured = false;
+        s.scroll.list.reset();
         s.startup_warning = None;
         s.overlays.notice = None;
     });
@@ -805,7 +805,7 @@ fn emoji_scroll_metrics_use_active_tab_geometry() {
     rt.frame(1.0 / 60.0);
 
     // Emoji tab: estimate must use 9 columns of 64 px tiles.
-    rt.update(|s, _| s.scroll.list.measured = false);
+    rt.update(|s, _| s.scroll.list.reset());
     let (emoji_max, emoji_viewport) = view::list_scroll_metrics(&rt.state);
     let emoji_rows = crate::emoji::grid_rows(
         rt.state.search.results.len(),
@@ -832,7 +832,7 @@ fn emoji_scroll_metrics_use_active_tab_geometry() {
     send(&mut rt, key(Key::Tab));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.search.emoji_tab, crate::emoji::EmojiTab::Emoticons);
-    rt.update(|s, _| s.scroll.list.measured = false);
+    rt.update(|s, _| s.scroll.list.reset());
     let (emoticon_max, emoticon_viewport) = view::list_scroll_metrics(&rt.state);
     let emoticon_rows = crate::emoji::grid_rows(
         rt.state.search.results.len(),

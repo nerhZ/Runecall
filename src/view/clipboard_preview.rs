@@ -89,8 +89,8 @@ pub(super) fn clipboard_preview(s: &AppState) -> El {
                     }
                 })
                 .child(col().w_full().padding(12.0).pb(16.0).pr(14.0).child(body));
-            let preview_more = if s.scroll.preview.measured {
-                s.scroll.preview.more
+            let preview_more = if s.scroll.preview.measured() {
+                s.scroll.preview.more()
             } else {
                 // Fallback for the very first frame / headless snapshots before the scroll
                 // callback reports the real range.
@@ -106,7 +106,7 @@ pub(super) fn clipboard_preview(s: &AppState) -> El {
                 .fill(theme::preview_fill())
                 .border(1.0, theme::border_faint())
                 .child(scroll);
-            let preview_top_fade = if s.scroll.preview.fades.top {
+            let preview_top_fade = if s.scroll.preview.fades().top {
                 0.07
             } else {
                 0.0

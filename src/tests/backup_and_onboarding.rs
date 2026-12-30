@@ -768,9 +768,10 @@ fn settings_focus_reveal_keeps_bottom_actions_clear_of_the_fade() {
     rt.update(|_, tx| tx.scroll_to_instant("settings-scroll", 0.0, 9999.0));
     settle(&mut rt);
     assert!(
-        !rt.state.scroll.settings.fades.bottom,
+        !rt.state.scroll.settings.fades().bottom,
         "bottom fade should turn off at the end of the pane (offset={}, max={})",
-        rt.state.scroll.settings.offset, rt.state.scroll.settings.max
+        rt.state.scroll.settings.offset(),
+        rt.state.scroll.settings.max()
     );
 }
 

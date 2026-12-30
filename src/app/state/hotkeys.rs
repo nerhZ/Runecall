@@ -1,6 +1,7 @@
 //! hotkeys substate for AppState.
 
-use super::super::*;
+use crate::model::HotkeyTarget;
+use std::collections::HashMap;
 
 /// Global hotkey recording, registration, and issue state.
 pub struct HotkeysState {

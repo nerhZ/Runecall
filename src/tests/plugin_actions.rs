@@ -651,7 +651,7 @@ fn plugin_split_detail_pane_right_arrow_focus_scroll_and_left_return() {
             .view
             .as_ref()
             .and_then(|view| view.top())
-            .map(|entry| entry.split_detail_scroll_offset)
+            .map(|entry| entry.split_detail_scroll.offset())
             .unwrap_or(0.0)
     };
 
@@ -664,7 +664,8 @@ fn plugin_split_detail_pane_right_arrow_focus_scroll_and_left_return() {
             .unwrap()
             .top()
             .unwrap()
-            .split_detail_scroll_max
+            .split_detail_scroll
+            .max()
             > 0.0,
         "split detail pane should overflow"
     );

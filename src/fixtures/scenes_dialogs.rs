@@ -33,8 +33,7 @@ pub fn install_preview_window_demo(state: &mut AppState) {
     });
     state.files.preview_window.open = true;
     state.files.preview_window.wrap = true;
-    state.files.preview_window.scroll_offset = 0.0;
-    state.files.preview_window.scroll_max = 0.0;
+    state.files.preview_window.scroll.reset();
 }
 
 pub fn scene_preview_window(state: &mut AppState) {

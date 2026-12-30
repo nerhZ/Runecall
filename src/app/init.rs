@@ -164,10 +164,7 @@ impl AppState {
                     open: false,
                     handle: preview_window,
                     wrap: true,
-                    scroll_offset: 0.0,
-                    scroll_max: 0.0,
-                    scroll_viewport: 0.0,
-                    scroll_pending_reset: false,
+                    scroll: WindowScrollState::default(),
                 },
                 index: FileIndexState {
                     entries: Arc::new(Vec::new()),

@@ -149,7 +149,7 @@ fn color_palette_view(s: &AppState) -> El {
                     }
                 })
                 .child(grid),
-            s.scroll.palette.fades,
+            s.scroll.palette.fades(),
             0.05,
             0.06,
         ))
@@ -279,7 +279,7 @@ fn screen_ocr_view(s: &AppState) -> El {
         .child(scroll_fade_wrap(
             "screen-ocr-fade-wrap",
             output_scroll,
-            s.scroll.screen_ocr.fades,
+            s.scroll.screen_ocr.fades(),
             0.06,
             0.08,
         ));
@@ -438,7 +438,7 @@ fn eval_history_view(s: &AppState) -> El {
                     }
                 })
                 .child(col().w_full().pb(SCROLL_END_PAD).child(list)),
-            s.scroll.eval_history.fades,
+            s.scroll.eval_history.fades(),
             0.05,
             0.06,
         ))
@@ -577,7 +577,7 @@ fn script_output_view(s: &AppState) -> El {
         .child(scroll_fade_wrap(
             "script-output-fade-wrap",
             output_scroll,
-            s.scroll.script.fades,
+            s.scroll.script.fades(),
             0.06,
             0.08,
         ));

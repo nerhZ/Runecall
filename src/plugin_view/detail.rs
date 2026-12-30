@@ -148,7 +148,7 @@ pub(super) fn split_detail_pane(
         crate::view::scroll_fade_wrap(
             "plugin-split-detail-fade",
             scroll,
-            entry.split_detail_scroll_fades,
+            entry.split_detail_scroll.fades(),
             0.05,
             0.06,
         )
@@ -395,7 +395,7 @@ pub(super) fn detail_view_body(
     let metadata_scroll = crate::view::scroll_fade_wrap(
         "plugin-detail-meta-fade",
         metadata_viewport,
-        entry.detail_meta_scroll_fades,
+        entry.detail_meta_scroll.fades(),
         0.05,
         0.06,
     );

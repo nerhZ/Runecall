@@ -218,4 +218,18 @@ impl AppState {
         self.recompute(false);
         self.settings_ui.notice = Some(Notice::success("Saved evaluation settings"));
     }
+    pub(super) fn cancel_inflight_live_eval(&mut self) {
+        self.eval.live_generation = self.eval.live_generation.wrapping_add(1);
+        if let Some(service) = &self.eval.live_service {
+            service.cancel(self.eval.live_generation);
+        }
+        if self.eval.live.is_some() || self.eval.live_intent.is_some() {
+            self.invalidate_snapshot();
+        }
+        self.eval.live_intent_active =
+            crate::eval::live::detect_intent(&self.search.query.text, &self.settings.evaluation)
+                .is_some();
+        self.eval.live = None;
+        self.eval.live_intent = None;
+    }
 }

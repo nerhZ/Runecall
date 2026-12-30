@@ -1,6 +1,12 @@
 //! plugins substate for AppState.
 
-use super::super::*;
+use crate::app::PluginPreferenceDraft;
+use crate::model::Notice;
+use crate::plugins::ui_state::PluginViewState;
+use crate::plugins::{DiscoveredPlugin, PluginIssue};
+use rune::{Pixels, TextEdit};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 
 /// Installed plugins, active plugin view, artwork, icons, marketplace, updates, and settings UI state.
 pub struct PluginsState {

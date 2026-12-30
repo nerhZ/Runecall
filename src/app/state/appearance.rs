@@ -1,6 +1,7 @@
 //! appearance substate for AppState.
 
-use super::super::*;
+use crate::app::AppearanceField;
+use rune::TextEdit;
 
 /// Appearance drafts, edit flags, and Aero backdrop state.
 pub struct AppearanceState {

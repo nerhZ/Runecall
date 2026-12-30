@@ -984,14 +984,15 @@ fn detached_preview_window_renders_log_wrap_toggle_and_closes_on_space() {
         assert!(s.handle_preview_window_key(&page_down, tx));
     });
     assert_eq!(
-        rt.state.files.preview_window.scroll_offset, 320.0,
+        rt.state.files.preview_window.scroll.offset(),
+        320.0,
         "PageDown should move by roughly one viewport, not 80% of the document"
     );
     let page_up = key(Key::PageUp);
     rt.update(|s, tx| {
         assert!(s.handle_preview_window_key(&page_up, tx));
     });
-    assert_eq!(rt.state.files.preview_window.scroll_offset, 0.0);
+    assert_eq!(rt.state.files.preview_window.scroll.offset(), 0.0);
 
     let ctrl_y = with_mods(Key::Text("y".into()), ctrl());
     rt.update(|s, tx| {
@@ -1054,11 +1055,11 @@ fn ctrl_enter_opens_detached_preview_next_to_open_in_footer() {
 
     send(&mut rt, with_mods(Key::Enter, ctrl()));
     assert!(rt.state.files.preview_window.open);
-    assert!(rt.state.files.preview_window.scroll_pending_reset);
+    assert!(rt.state.files.preview_window.scroll.pending_reset());
     assert!(!rt.state.can_open_preview_window());
     rt.update(|s, tx| {
         s.poll_preview_window(tx);
-        assert!(!s.files.preview_window.scroll_pending_reset);
+        assert!(!s.files.preview_window.scroll.pending_reset());
     });
 
     let space = key(Key::Text(" ".into()));
@@ -1091,8 +1092,8 @@ fn window_close_dismisses_detached_preview() {
     assert!(rt.state.files.preview_window.open);
     rt.update(|s, _| s.handle_window_closed());
     assert!(!rt.state.files.preview_window.open);
-    assert_eq!(rt.state.files.preview_window.scroll_offset, 0.0);
-    assert_eq!(rt.state.files.preview_window.scroll_max, 0.0);
-    assert_eq!(rt.state.files.preview_window.scroll_viewport, 0.0);
-    assert!(!rt.state.files.preview_window.scroll_pending_reset);
+    assert_eq!(rt.state.files.preview_window.scroll.offset(), 0.0);
+    assert_eq!(rt.state.files.preview_window.scroll.max(), 0.0);
+    assert_eq!(rt.state.files.preview_window.scroll.viewport(), 0.0);
+    assert!(!rt.state.files.preview_window.scroll.pending_reset());
 }

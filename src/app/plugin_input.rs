@@ -33,8 +33,7 @@ impl AppState {
             }
             entry.filter_id = Some(filter_id.clone());
             entry.selected_index = 0;
-            entry.scroll_offset = 0.0;
-            entry.scroll_measured = false;
+            entry.scroll.restart();
             let view_id = entry.view_id().to_owned();
             view.generation = view.generation.wrapping_add(1);
             view.loading = true;
@@ -171,32 +170,16 @@ impl AppState {
 
     /// Record the plugin viewport's scroll range on the active nav entry.
     pub fn update_plugin_scroll(&mut self, offset: f32, max: f32) -> bool {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
         let Some(view) = self.plugins.view.as_mut() else {
             return false;
         };
         let Some(entry) = view.top_mut() else {
             return false;
         };
-        let old_measured = entry.scroll_measured;
-        let old_max = entry.scroll_max;
-        let old_offset = entry.scroll_offset;
-        let old_top = entry.scroll_fades.top;
-        let old_bottom = entry.scroll_fades.bottom;
-        entry.scroll_offset = offset;
-        entry.scroll_max = max;
-        entry.scroll_measured = true;
-        entry.scroll_fades = ScrollFades {
-            top: offset > 4.0,
-            bottom: max - offset > 4.0,
-        };
-        let should_prefetch = !old_measured || (old_offset - offset).abs() >= 40.0;
-        let changed = !old_measured
-            || (old_max - max).abs() > 0.25
-            || (old_offset - offset).abs() > 0.25
-            || old_top != entry.scroll_fades.top
-            || old_bottom != entry.scroll_fades.bottom;
+        let old_measured = entry.scroll.measured();
+        let old_offset = entry.scroll.offset();
+        let changed = entry.scroll.update_viewport(offset, max);
+        let should_prefetch = !old_measured || (old_offset - entry.scroll.offset()).abs() >= 40.0;
         if should_prefetch {
             self.queue_plugin_view_artwork();
         }
@@ -223,29 +206,13 @@ impl AppState {
 
     /// Record the split detail pane viewport's scroll range on the active nav entry.
     pub fn update_plugin_split_detail_scroll(&mut self, offset: f32, max: f32) -> bool {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
         let Some(view) = self.plugins.view.as_mut() else {
             return false;
         };
         let Some(entry) = view.top_mut() else {
             return false;
         };
-        let old_measured = entry.split_detail_scroll_measured;
-        let old_max = entry.split_detail_scroll_max;
-        let old_offset = entry.split_detail_scroll_offset;
-        let old_fades = entry.split_detail_scroll_fades;
-        entry.split_detail_scroll_offset = offset;
-        entry.split_detail_scroll_max = max;
-        entry.split_detail_scroll_measured = true;
-        entry.split_detail_scroll_fades = ScrollFades {
-            top: offset > 4.0,
-            bottom: max - offset > 4.0,
-        };
-        !old_measured
-            || (old_max - max).abs() > 0.25
-            || (old_offset - offset).abs() > 0.25
-            || old_fades != entry.split_detail_scroll_fades
+        entry.split_detail_scroll.update_viewport(offset, max)
     }
 
     pub(super) fn scroll_plugin_split_detail(&mut self, delta: f32, tx: &mut Tx) {
@@ -256,9 +223,9 @@ impl AppState {
             let Some(entry) = view.top_mut() else {
                 return;
             };
-            let max = entry.split_detail_scroll_max.max(0.0);
-            let next = (entry.split_detail_scroll_offset + delta).clamp(0.0, max);
-            entry.split_detail_scroll_offset = next;
+            let max = entry.split_detail_scroll.max();
+            let next = (entry.split_detail_scroll.offset() + delta).clamp(0.0, max);
+            entry.split_detail_scroll.set_offset(next);
             next
         };
         if self.settings.reduced_motion {
@@ -307,11 +274,11 @@ impl AppState {
                 return;
             };
             let next = if to_end {
-                entry.split_detail_scroll_max.max(0.0)
+                entry.split_detail_scroll.max()
             } else {
                 0.0
             };
-            entry.split_detail_scroll_offset = next;
+            entry.split_detail_scroll.set_offset(next);
             next
         };
         if self.settings.reduced_motion {
@@ -324,31 +291,13 @@ impl AppState {
 
     /// Record the plugin detail metadata viewport's scroll range on the active nav entry.
     pub fn update_plugin_detail_meta_scroll(&mut self, offset: f32, max: f32) -> bool {
-        let max = max.max(0.0);
-        let offset = offset.clamp(0.0, max);
         let Some(view) = self.plugins.view.as_mut() else {
             return false;
         };
         let Some(entry) = view.top_mut() else {
             return false;
         };
-        let old_measured = entry.detail_meta_scroll_measured;
-        let old_max = entry.detail_meta_scroll_max;
-        let old_offset = entry.detail_meta_scroll_offset;
-        let old_top = entry.detail_meta_scroll_fades.top;
-        let old_bottom = entry.detail_meta_scroll_fades.bottom;
-        entry.detail_meta_scroll_offset = offset;
-        entry.detail_meta_scroll_max = max;
-        entry.detail_meta_scroll_measured = true;
-        entry.detail_meta_scroll_fades = ScrollFades {
-            top: offset > 4.0,
-            bottom: max - offset > 4.0,
-        };
-        !old_measured
-            || (old_max - max).abs() > 0.25
-            || (old_offset - offset).abs() > 0.25
-            || old_top != entry.detail_meta_scroll_fades.top
-            || old_bottom != entry.detail_meta_scroll_fades.bottom
+        entry.detail_meta_scroll.update_viewport(offset, max)
     }
 
     /// Switch keyboard scrolling focus between the DetailView main pane and metadata rail.
@@ -385,14 +334,14 @@ impl AppState {
                 return;
             };
             if entry.detail_meta_focused {
-                let max = entry.detail_meta_scroll_max.max(0.0);
-                let next = (entry.detail_meta_scroll_offset + delta).clamp(0.0, max);
-                entry.detail_meta_scroll_offset = next;
+                let max = entry.detail_meta_scroll.max();
+                let next = (entry.detail_meta_scroll.offset() + delta).clamp(0.0, max);
+                entry.detail_meta_scroll.set_offset(next);
                 ("plugin-detail-meta-scroll", next)
             } else {
-                let max = entry.scroll_max.max(0.0);
-                let next = (entry.scroll_offset + delta).clamp(0.0, max);
-                entry.scroll_offset = next;
+                let max = entry.scroll.max();
+                let next = (entry.scroll.offset() + delta).clamp(0.0, max);
+                entry.scroll.set_offset(next);
                 ("plugin-scroll", next)
             }
         };
@@ -414,19 +363,15 @@ impl AppState {
             };
             if entry.detail_meta_focused {
                 let next = if to_end {
-                    entry.detail_meta_scroll_max.max(0.0)
+                    entry.detail_meta_scroll.max()
                 } else {
                     0.0
                 };
-                entry.detail_meta_scroll_offset = next;
+                entry.detail_meta_scroll.set_offset(next);
                 ("plugin-detail-meta-scroll", next)
             } else {
-                let next = if to_end {
-                    entry.scroll_max.max(0.0)
-                } else {
-                    0.0
-                };
-                entry.scroll_offset = next;
+                let next = if to_end { entry.scroll.max() } else { 0.0 };
+                entry.scroll.set_offset(next);
                 ("plugin-scroll", next)
             }
         };

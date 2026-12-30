@@ -792,4 +792,31 @@ impl AppState {
             tx.focus(hotkey_record_key(target), true);
         }
     }
+    pub fn toggle_settings(&mut self, tx: &mut Tx) {
+        self.open_settings_window(None, tx);
+    }
+
+    pub fn open_guide(&mut self, tx: &mut Tx) {
+        self.open_settings_tab(SettingsTab::Guide, tx);
+    }
+
+    pub fn open_hotkeys(&mut self, tx: &mut Tx) {
+        self.open_settings_tab(SettingsTab::Hotkeys, tx);
+    }
+
+    pub fn open_plugins(&mut self, tx: &mut Tx) {
+        self.open_settings_tab(SettingsTab::Plugins, tx);
+    }
+
+    pub fn open_installed_plugins(&mut self, tx: &mut Tx) {
+        self.set_plugin_settings_subtab(crate::model::PluginSettingsSubTab::Installed, tx);
+        self.open_settings_tab(SettingsTab::Plugins, tx);
+    }
+
+    pub fn open_appearance(&mut self, tx: &mut Tx) {
+        self.open_settings_tab(SettingsTab::Appearance, tx);
+    }
+    pub fn tray_open_settings(&mut self, tx: &mut Tx) {
+        self.open_settings_window(Some(SettingsTab::General), tx);
+    }
 }

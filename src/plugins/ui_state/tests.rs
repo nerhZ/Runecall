@@ -183,13 +183,7 @@ fn replace_preserves_state_for_same_id_and_resets_for_new_id() {
     ))));
     state.stack[0].selected_index = 1;
     state.stack[0].showing_detail = true;
-    state.stack[0].scroll_offset = 42.0;
-    state.stack[0].scroll_max = 100.0;
-    state.stack[0].scroll_measured = true;
-    state.stack[0].scroll_fades = ScrollFades {
-        top: true,
-        bottom: false,
-    };
+    state.stack[0].scroll.update_viewport(42.0, 100.0);
     state.apply_frame(frame_with_view(View::List(list_view(
         "root",
         "Root Reloaded",
@@ -198,10 +192,10 @@ fn replace_preserves_state_for_same_id_and_resets_for_new_id() {
     let entry = state.top().unwrap();
     assert_eq!(entry.selected_index, 0);
     assert!(entry.showing_detail);
-    assert_eq!(entry.scroll_offset, 42.0);
-    assert_eq!(entry.scroll_max, 100.0);
-    assert!(entry.scroll_measured);
-    assert!(entry.scroll_fades.top);
+    assert_eq!(entry.scroll.offset(), 42.0);
+    assert_eq!(entry.scroll.max(), 100.0);
+    assert!(entry.scroll.measured());
+    assert!(entry.scroll.fades().top);
 
     state.apply_frame(frame_with_view(View::List(list_view(
         "other",
@@ -211,9 +205,9 @@ fn replace_preserves_state_for_same_id_and_resets_for_new_id() {
     let entry = state.top().unwrap();
     assert_eq!(entry.selected_index, 0);
     assert!(!entry.showing_detail);
-    assert_eq!(entry.scroll_offset, 0.0);
-    assert!(!entry.scroll_measured);
-    assert!(!entry.scroll_fades.top);
+    assert_eq!(entry.scroll.offset(), 0.0);
+    assert!(!entry.scroll.measured());
+    assert!(!entry.scroll.fades().top);
 }
 
 #[test]
@@ -371,9 +365,7 @@ fn retain_frames_preserve_content_until_the_final_stationary_swap() {
     {
         let entry = state.top_mut().unwrap();
         entry.selected_index = 1;
-        entry.scroll_offset = 42.0;
-        entry.scroll_max = 100.0;
-        entry.scroll_measured = true;
+        entry.scroll.update_viewport(42.0, 100.0);
     }
     state.action_panel_open = true;
     state.action_panel_index = 1;
@@ -391,7 +383,7 @@ fn retain_frames_preserve_content_until_the_final_stationary_swap() {
     let entry = state.top().unwrap();
     assert_eq!(entry.view_id(), "root");
     assert_eq!(entry.selected_index, 1);
-    assert_eq!(entry.scroll_offset, 42.0);
+    assert_eq!(entry.scroll.offset(), 42.0);
     let View::List(view) = &entry.view else {
         panic!("list");
     };
@@ -420,7 +412,7 @@ fn retain_frames_preserve_content_until_the_final_stationary_swap() {
     let entry = state.top().unwrap();
     assert_eq!(entry.query, "new query");
     assert_eq!(entry.selected_index, 1);
-    assert_eq!(entry.scroll_offset, 42.0);
+    assert_eq!(entry.scroll.offset(), 42.0);
     let View::List(view) = &entry.view else {
         panic!("list");
     };

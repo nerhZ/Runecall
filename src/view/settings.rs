@@ -653,7 +653,7 @@ pub fn settings_window_view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                             .child(content),
                     ),
             ),
-        s.scroll.settings.fades,
+        s.scroll.settings.fades(),
         0.06,
         0.06,
     );

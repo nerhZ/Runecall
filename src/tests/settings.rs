@@ -363,19 +363,19 @@ fn every_settings_pane_scrolls_with_virtualized_content() {
     for tab in crate::model::SettingsTab::ALL {
         rt.update(|s, tx| s.open_settings_window(Some(tab), tx));
         settle(&mut rt);
-        let max = rt.state.scroll.settings.max;
+        let max = rt.state.scroll.settings.max();
         if max <= 0.0 {
-            assert_eq!(rt.state.scroll.settings.offset, 0.0);
+            assert_eq!(rt.state.scroll.settings.offset(), 0.0);
             continue;
         }
-        let before = rt.state.scroll.settings.offset;
+        let before = rt.state.scroll.settings.offset();
         for _ in 0..8 {
             rt.wheel(480.0, 320.0, -240.0);
             rt.frame(1.0 / 60.0);
         }
         settle(&mut rt);
         assert!(
-            rt.state.scroll.settings.offset > before,
+            rt.state.scroll.settings.offset() > before,
             "{tab:?} should move when scrolled with the wheel (max {max})"
         );
     }
@@ -385,13 +385,13 @@ fn every_settings_pane_scrolls_with_virtualized_content() {
         s.open_settings_window(Some(crate::model::SettingsTab::Guide), tx);
     });
     settle(&mut rt);
-    let guide_before = rt.state.scroll.settings.offset;
+    let guide_before = rt.state.scroll.settings.offset();
     for _ in 0..10 {
         rt.wheel(780.0, 300.0, -240.0);
         rt.frame(1.0 / 60.0);
     }
     settle(&mut rt);
-    assert!(rt.state.scroll.settings.offset > guide_before);
+    assert!(rt.state.scroll.settings.offset() > guide_before);
 }
 
 #[test]
@@ -495,17 +495,17 @@ fn settings_applications_virtualizes_long_install_lists() {
         before_keys.len()
     );
     assert!(
-        rt.state.scroll.settings.max > 0.0,
+        rt.state.scroll.settings.max() > 0.0,
         "Applications scroll content is taller than its viewport"
     );
-    let before_offset = rt.state.scroll.settings.offset;
+    let before_offset = rt.state.scroll.settings.offset();
     for _ in 0..20 {
         rt.wheel(600.0, 360.0, -300.0);
         rt.frame(1.0 / 60.0);
     }
     settle(&mut rt);
     assert!(
-        rt.state.scroll.settings.offset > before_offset,
+        rt.state.scroll.settings.offset() > before_offset,
         "Applications scroll viewport moves with the wheel"
     );
     let later_rows_mounted = rt.elements().into_iter().any(|element| {

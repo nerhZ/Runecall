@@ -435,4 +435,45 @@ impl AppState {
     pub fn selected_row(&self) -> Option<&ResultRow> {
         self.search.results.get(self.search.selected)
     }
+    /// Fill a root filter or converter example into the search box (routes view keywords).
+    pub fn apply_query_prefix(&mut self, text: &str, tx: &mut Tx) {
+        let from_settings = self.in_settings_window(tx);
+        if from_settings {
+            self.close_settings_window(tx);
+            if !self.visible {
+                self.show(tx);
+            }
+        }
+        self.animate_if_enabled(tx);
+        self.search.tab_switch_anim = false;
+        self.abort_script_view();
+        self.overlays.subview = None;
+        self.overlays.panel_open = false;
+        self.overlays.modal = Modal::None;
+        if let Some((scope, rest)) =
+            crate::model::route_view_prefix(text, &self.local.view_keywords)
+        {
+            let rest = rest.to_owned();
+            self.enter_view(scope, &rest, tx);
+            return;
+        }
+        if let Some((plugin_id, command_id, title, query)) = self.plugin_command_for_prefix(text) {
+            self.open_plugin_command_with_query(plugin_id, command_id, title, query, tx);
+            return;
+        }
+        self.search.scope = Scope::All;
+        self.search.query = TextEdit::new(text);
+        self.search.query.focused = true;
+        self.search.selected = 0;
+        self.overlays.notice = None;
+        self.files.browser.multi_selected.clear();
+        self.files.browser.back.clear();
+        self.files.browser.forward.clear();
+        self.scroll.list.reset();
+        self.scroll.preview.reset();
+        self.maybe_schedule_live_eval();
+        self.recompute(true);
+        tx.scroll_to_instant("results-scroll", 0.0, 0.0);
+        tx.focus("query", false);
+    }
 }

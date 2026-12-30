@@ -1,6 +1,10 @@
 //! files substate for AppState.
 
-use super::super::*;
+use crate::app::{FileClipboard, WindowScrollState};
+use crate::model::FileEntry;
+use rune::Live;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 /// File index, preview, path browser, and detached preview-window state.
 pub struct FilesState {
@@ -27,10 +31,7 @@ pub struct FilePreviewWindowState {
     pub open: bool,
     pub handle: Option<rune::WindowHandle>,
     pub wrap: bool,
-    pub scroll_offset: f32,
-    pub scroll_max: f32,
-    pub scroll_viewport: f32,
-    pub scroll_pending_reset: bool,
+    pub scroll: WindowScrollState,
 }
 
 /// Background file index, scan progress, and privileged scan state.

@@ -64,7 +64,7 @@ fn list_scroll_rebuilds_only_for_geometry_or_fade_changes() {
     assert!(rt.state.scroll.list.update(0.0, 200.0, 100.0));
     assert!(rt.state.scroll.list.update(5.0, 200.0, 100.0));
     assert!(!rt.state.scroll.list.update(10.0, 200.0, 100.0));
-    assert_eq!(rt.state.scroll.list.offset, 10.0);
+    assert_eq!(rt.state.scroll.list.offset(), 10.0);
     assert!(rt.state.scroll.list.update(198.0, 200.0, 100.0));
     assert!(rt.state.scroll.list.update(10.0, 200.0, 120.0));
     assert!(rt.state.scroll.list.update(10.0, 260.0, 120.0));

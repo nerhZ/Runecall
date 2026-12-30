@@ -298,4 +298,58 @@ impl AppState {
             }
         }
     }
+    /// Tray "Clear clipboard history…" (kept for tests).
+    #[cfg(test)]
+    pub fn tray_clear_clipboard(&mut self, tx: &mut Tx) {
+        if !self.visible {
+            self.show(tx);
+        }
+        self.set_scope(Scope::Clipboard, tx);
+        self.open_clear_modal(tx);
+    }
+    // ---- Clipboard controls ------------------------------------------------------------------
+
+    pub fn toggle_clipboard(&mut self, tx: &mut Tx) {
+        let next = !self.clipboard.paused;
+        let save_error = self.apply_clipboard_pause(next);
+        self.overlays.notice = Some(match save_error {
+            Some(err) => Notice::error(format!(
+                "Clipboard state changed, but saving config.toml failed: {err}"
+            )),
+            None => Notice::success(if next {
+                "Clipboard history paused"
+            } else {
+                "Clipboard history resumed"
+            }),
+        });
+        self.recompute(false);
+        if self.overlays.subview.is_none() {
+            tx.focus("query", false);
+        }
+    }
+
+    /// Tray toggle (kept for tests): update the menu and state without opening the panel.
+    #[cfg(test)]
+    pub fn tray_toggle_clipboard(&mut self, tx: &mut Tx) {
+        if self.visible {
+            self.toggle_clipboard(tx);
+            return;
+        }
+        let _ = self.apply_clipboard_pause(!self.clipboard.paused);
+    }
+
+    pub(super) fn apply_clipboard_pause(&mut self, paused: bool) -> Option<String> {
+        self.clipboard.paused = paused;
+        self.settings.clipboard_history = !paused;
+        self.paused_signal.store(paused, Ordering::SeqCst);
+        self.host.clipboard_command(if paused {
+            ClipboardCommand::Persist
+        } else {
+            ClipboardCommand::Resume
+        });
+        let error = self.persist_settings();
+        self.host.sync_tray(paused);
+        self.invalidate_snapshot();
+        error
+    }
 }

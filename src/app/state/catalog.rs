@@ -1,10 +1,14 @@
 //! catalog substate for AppState.
 
-use super::super::*;
+use crate::app::ManagedListsCache;
+use crate::model::{Catalog, WindowEntry};
+use rune::Pixels;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::RwLock;
 
 /// Application catalog, open windows, icon cache, and derived list caches.
 pub struct CatalogState {
-    pub(in crate::app) managed_lists_cache: std::sync::RwLock<ManagedListsCache>,
+    pub(in crate::app) managed_lists_cache: RwLock<ManagedListsCache>,
     // Runtime data.
     pub data: Catalog,
     pub windows: Vec<WindowEntry>,
