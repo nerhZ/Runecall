@@ -14,8 +14,8 @@ use runecall_plugin_proto::rpc::{
     InitializeResult, LoadMoreParams, NavPoppedParams, OAuthAuthorizeParams, OAuthDeleteParams,
     OAuthTokenParams, OAuthTokenResult, OkResult, OpenUriParams, OptionalValueResult,
     RegistryReadParams, RpcError, RpcId, RpcMessage, RpcRequest, RpcResponse, SearchChangedParams,
-    SecretsDeleteParams, SecretsGetParams, SecretsSetParams, SelectionChangedParams, methods,
-    read_framed_line,
+    SecretsDeleteParams, SecretsGetParams, SecretsSetParams, SelectionChangedParams,
+    encode_line_into, methods, read_framed_line_into,
 };
 use runecall_plugin_proto::ui::RenderFrame;
 use serde::Serialize;
@@ -148,6 +148,8 @@ pub struct PluginSession {
     process: Option<PluginProcessHandle>,
     next_request_id: i64,
     broken: bool,
+    read_buf: Vec<u8>,
+    write_buf: Vec<u8>,
 }
 
 impl PluginSession {
@@ -166,6 +168,8 @@ impl PluginSession {
             process,
             next_request_id: 0,
             broken: false,
+            read_buf: Vec::new(),
+            write_buf: Vec::new(),
         }
     }
 
@@ -251,14 +255,11 @@ impl PluginSession {
     }
 
     fn write_message(&mut self, message: &RpcMessage) -> Result<(), RpcError> {
-        let line = match runecall_plugin_proto::rpc::encode_line(message) {
-            Ok(line) => line,
-            Err(err) => {
-                self.broken = true;
-                return Err(transport_error(format!("could not encode message: {err}")));
-            }
-        };
-        if let Err(err) = self.writer.write_all(line.as_bytes()) {
+        if let Err(err) = encode_line_into(message, &mut self.write_buf) {
+            self.broken = true;
+            return Err(transport_error(format!("could not encode message: {err}")));
+        }
+        if let Err(err) = self.writer.write_all(&self.write_buf) {
             self.broken = true;
             return Err(transport_error(format!("could not write to plugin: {err}")));
         }
@@ -287,7 +288,7 @@ impl PluginSession {
         self.write_message(&request)?;
         loop {
             let mut reader: &mut dyn BufRead = &mut *self.reader;
-            let message = match read_framed_line(&mut reader) {
+            let message = match read_framed_line_into(&mut reader, &mut self.read_buf) {
                 Ok(Some(message)) => message,
                 Ok(None) => {
                     self.broken = true;
@@ -484,7 +485,7 @@ impl PluginSession {
                 let params: IndexReplaceParams = parse_params(params)?;
                 let entries = params.entries;
                 let count = store
-                    .replace_index(plugin_id, entries.clone())
+                    .replace_index(plugin_id, &entries)
                     .map_err(host_service_error)?;
                 services.on_index_replaced(plugin_id, entries);
                 to_value(IndexReplaceResult { count })

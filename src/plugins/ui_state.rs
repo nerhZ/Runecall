@@ -3,10 +3,12 @@ use std::collections::BTreeMap;
 
 use nucleo_matcher::{Config, Matcher as NucleoMatcher, Utf32Str};
 use rune::TextEdit;
+#[cfg(test)]
+use runecall_plugin_proto::ui::ListSection;
 use runecall_plugin_proto::ui::{
     Action, ActionKind, ActionPanel, ConfirmDialog, FilterDropdown, FormField, FormFieldKind,
-    GridItem, GridSection, ListItem, ListSection, NavDirective, RenderFrame, StatusActivity,
-    StatusBar, StatusBarUpdate, Tone, View,
+    GridItem, ListItem, NavDirective, RenderFrame, StatusActivity, StatusBar, StatusBarUpdate,
+    Tone, View,
 };
 use serde_json::Value;
 
@@ -57,6 +59,9 @@ pub struct PluginNavEntry {
     cached_list_query: Option<String>,
     cached_list_slots: Vec<PluginListSlot>,
     cached_list_items: Vec<(usize, usize)>,
+    cached_grid_query: Option<String>,
+    cached_grid_items: Vec<(usize, usize)>,
+    cached_grid_sections: Vec<(usize, usize, usize)>,
     pub form_values: BTreeMap<String, Value>,
     pub form_focus_index: usize,
     pub scroll: ScrollMetrics,
@@ -170,10 +175,34 @@ impl PluginNavEntry {
     }
 
     pub fn refresh_list_cache(&mut self) {
-        let (slots, items) = build_list_cache(&self.view, &self.query);
-        self.cached_list_slots = slots;
-        self.cached_list_items = items;
-        self.cached_list_query = Some(self.query.clone());
+        match &self.view {
+            View::List(_) => {
+                let (slots, items) = build_list_cache(&self.view, &self.query);
+                self.cached_list_slots = slots;
+                self.cached_list_items = items;
+                self.cached_list_query = Some(self.query.clone());
+                self.cached_grid_items.clear();
+                self.cached_grid_sections.clear();
+                self.cached_grid_query = None;
+            }
+            View::Grid(_) => {
+                let (items, sections) = build_grid_cache(&self.view, &self.query);
+                self.cached_grid_items = items;
+                self.cached_grid_sections = sections;
+                self.cached_grid_query = Some(self.query.clone());
+                self.cached_list_slots.clear();
+                self.cached_list_items.clear();
+                self.cached_list_query = None;
+            }
+            View::Detail(_) | View::Form(_) => {
+                self.cached_list_slots.clear();
+                self.cached_list_items.clear();
+                self.cached_list_query = Some(self.query.clone());
+                self.cached_grid_items.clear();
+                self.cached_grid_sections.clear();
+                self.cached_grid_query = Some(self.query.clone());
+            }
+        }
     }
 
     pub fn list_slots(&self) -> Cow<'_, [PluginListSlot]> {
@@ -191,6 +220,52 @@ impl PluginNavEntry {
             Cow::Owned(build_list_cache(&self.view, &self.query).1)
         }
     }
+
+    pub fn grid_item_indices(&self) -> Cow<'_, [(usize, usize)]> {
+        if self.cached_grid_query.as_deref() == Some(self.query.as_str()) {
+            Cow::Borrowed(&self.cached_grid_items)
+        } else {
+            Cow::Owned(build_grid_cache(&self.view, &self.query).0)
+        }
+    }
+
+    /// `(section_index, start_in_grid_items, count)` for non-empty sections in display order.
+    pub fn grid_section_ranges(&self) -> Cow<'_, [(usize, usize, usize)]> {
+        if self.cached_grid_query.as_deref() == Some(self.query.as_str()) {
+            Cow::Borrowed(&self.cached_grid_sections)
+        } else {
+            Cow::Owned(build_grid_cache(&self.view, &self.query).1)
+        }
+    }
+}
+
+type GridCache = (Vec<(usize, usize)>, Vec<(usize, usize, usize)>);
+
+fn build_grid_cache(view: &View, query: &str) -> GridCache {
+    let View::Grid(grid) = view else {
+        return (Vec::new(), Vec::new());
+    };
+    let filtering = grid.client_filtering && !query.trim().is_empty();
+    let mut matcher = filtering.then(TextMatcher::new);
+    let mut items = Vec::new();
+    let mut sections = Vec::new();
+    for (section_index, section) in grid.sections.iter().enumerate() {
+        let start = items.len();
+        for (item_index, item) in section.items.iter().enumerate() {
+            let matched = match matcher.as_mut() {
+                Some(m) => grid_item_matches(item, query, m),
+                None => true,
+            };
+            if matched {
+                items.push((section_index, item_index));
+            }
+        }
+        let count = items.len() - start;
+        if !filtering || count > 0 {
+            sections.push((section_index, start, count));
+        }
+    }
+    (items, sections)
 }
 
 fn build_list_cache(view: &View, query: &str) -> (Vec<PluginListSlot>, Vec<(usize, usize)>) {
@@ -313,6 +388,9 @@ fn new_entry(view: View) -> PluginNavEntry {
         cached_list_query: None,
         cached_list_slots: Vec::new(),
         cached_list_items: Vec::new(),
+        cached_grid_query: None,
+        cached_grid_items: Vec::new(),
+        cached_grid_sections: Vec::new(),
         form_values,
         form_focus_index: 0,
         scroll: ScrollMetrics::default(),
@@ -520,11 +598,11 @@ impl PluginViewState {
         if self.selected_is_load_more() {
             return String::new();
         }
-        if let Some(item) = self.selected_list_item() {
-            return item.id;
+        if let Some(item) = self.selected_list_item_ref() {
+            return item.id.clone();
         }
-        if let Some(item) = self.selected_grid_item() {
-            return item.id;
+        if let Some(item) = self.selected_grid_item_ref() {
+            return item.id.clone();
         }
         String::new()
     }
@@ -769,6 +847,7 @@ impl PluginViewState {
         if !suppress_search_text
             && let Some(text) = &search_text
             && let Some(entry) = self.stack.last_mut()
+            && entry.query != *text
         {
             entry.query = text.clone();
             entry.refresh_list_cache();
@@ -846,11 +925,7 @@ impl PluginViewState {
                 count + usize::from(view.has_more)
             }
             View::Grid(view) => {
-                let count: usize = self
-                    .filtered_grid_items()
-                    .iter()
-                    .map(|section| section.items.len())
-                    .sum();
+                let count = entry.grid_item_indices().len();
                 count + usize::from(view.has_more)
             }
             View::Detail(_) | View::Form(_) => 0,
@@ -863,19 +938,14 @@ impl PluginViewState {
         };
         let (has_more, item_count) = match &entry.view {
             View::List(view) => (view.has_more, entry.list_item_indices().len()),
-            View::Grid(view) => (
-                view.has_more,
-                self.filtered_grid_items()
-                    .iter()
-                    .map(|section| section.items.len())
-                    .sum::<usize>(),
-            ),
+            View::Grid(view) => (view.has_more, entry.grid_item_indices().len()),
             View::Detail(_) | View::Form(_) => (false, 0),
         };
         has_more && item_count > 0 && entry.selected_index == item_count
             || (has_more && item_count == 0 && entry.selected_index == 0)
     }
 
+    #[cfg(test)]
     pub fn filtered_list_items(&self) -> Vec<ListSection> {
         let Some(entry) = self.stack.last() else {
             return Vec::new();
@@ -906,36 +976,6 @@ impl PluginViewState {
         sections
     }
 
-    pub fn filtered_grid_items(&self) -> Vec<GridSection> {
-        let Some(entry) = self.stack.last() else {
-            return Vec::new();
-        };
-        let View::Grid(view) = &entry.view else {
-            return Vec::new();
-        };
-        if !view.client_filtering || entry.query.trim().is_empty() {
-            return view.sections.clone();
-        }
-        let mut matcher = TextMatcher::new();
-        let mut sections = Vec::new();
-        for section in &view.sections {
-            let items: Vec<GridItem> = section
-                .items
-                .iter()
-                .filter(|item| grid_item_matches(item, &entry.query, &mut matcher))
-                .cloned()
-                .collect();
-            if !items.is_empty() {
-                sections.push(GridSection {
-                    title: section.title.clone(),
-                    subtitle: section.subtitle.clone(),
-                    items,
-                });
-            }
-        }
-        sections
-    }
-
     pub fn move_grid_selection(&mut self, delta_row: isize, delta_col: isize) {
         let Some(entry) = self.stack.last() else {
             return;
@@ -944,11 +984,11 @@ impl PluginViewState {
             return;
         };
         let columns = effective_grid_columns(view.columns);
-        let sections = self.filtered_grid_items();
+        let ranges = entry.grid_section_ranges();
         let mut visual_rows: Vec<(usize, usize)> = Vec::new();
         let mut offset = 0usize;
-        for section in &sections {
-            let mut rem = section.items.len();
+        for &(_, _, count) in ranges.iter() {
+            let mut rem = count;
             while rem > 0 {
                 let take = rem.min(columns);
                 visual_rows.push((offset, take));
@@ -1023,18 +1063,19 @@ impl PluginViewState {
         let mut offset = 0usize;
         match &entry.view {
             View::List(_) => {
-                for section in self.filtered_list_items() {
-                    if !section.items.is_empty() {
+                let mut prev_section: Option<usize> = None;
+                for &(section_index, _) in entry.list_item_indices().iter() {
+                    if prev_section != Some(section_index) {
                         starts.push(offset);
-                        offset += section.items.len();
+                        prev_section = Some(section_index);
                     }
+                    offset += 1;
                 }
             }
             View::Grid(_) => {
-                for section in self.filtered_grid_items() {
-                    if !section.items.is_empty() {
-                        starts.push(offset);
-                        offset += section.items.len();
+                for &(_, start, count) in entry.grid_section_ranges().iter() {
+                    if count > 0 {
+                        starts.push(start);
                     }
                 }
             }
@@ -1062,7 +1103,7 @@ impl PluginViewState {
         }
     }
 
-    pub fn selected_list_item(&self) -> Option<ListItem> {
+    pub fn selected_list_item_ref(&self) -> Option<&ListItem> {
         let entry = self.stack.last()?;
         let View::List(view) = &entry.view else {
             return None;
@@ -1072,62 +1113,61 @@ impl PluginViewState {
         view.sections
             .get(section_index)
             .and_then(|section| section.items.get(item_index))
-            .cloned()
     }
 
-    pub fn selected_grid_item(&self) -> Option<GridItem> {
+    #[cfg(test)]
+    pub fn selected_list_item(&self) -> Option<ListItem> {
+        self.selected_list_item_ref().cloned()
+    }
+
+    pub fn selected_grid_item_ref(&self) -> Option<&GridItem> {
         let entry = self.stack.last()?;
-        let View::Grid(_) = &entry.view else {
+        let View::Grid(view) = &entry.view else {
             return None;
         };
-        let sections = self.filtered_grid_items();
-        let mut index = entry.selected_index;
-        for section in &sections {
-            if index < section.items.len() {
-                return Some(section.items[index].clone());
-            }
-            index -= section.items.len();
-        }
-        None
+        let indices = entry.grid_item_indices();
+        let &(section_index, item_index) = indices.get(entry.selected_index)?;
+        view.sections
+            .get(section_index)
+            .and_then(|section| section.items.get(item_index))
     }
 
-    pub fn root_action_panel(&self) -> Option<ActionPanel> {
+    pub fn root_action_panel_ref(&self) -> Option<&ActionPanel> {
         let entry = self.stack.last()?;
         match &entry.view {
-            View::List(view) => view.root_actions.clone(),
-            View::Grid(view) => view.root_actions.clone(),
-            View::Detail(view) => view.actions.clone(),
-            View::Form(view) => view.actions.clone(),
+            View::List(view) => view.root_actions.as_ref(),
+            View::Grid(view) => view.root_actions.as_ref(),
+            View::Detail(view) => view.actions.as_ref(),
+            View::Form(view) => view.actions.as_ref(),
         }
     }
 
-    pub fn active_action_panel(&self) -> Option<ActionPanel> {
+    pub fn active_action_panel_ref(&self) -> Option<&ActionPanel> {
         if self.selected_is_load_more() {
             return None;
         }
-        if let Some(item) = self.selected_list_item() {
-            if let Some(actions) = item.actions {
+        if let Some(item) = self.selected_list_item_ref() {
+            if let Some(actions) = item.actions.as_ref() {
                 return Some(actions);
             }
-        } else if let Some(item) = self.selected_grid_item()
-            && let Some(actions) = item.actions
+        } else if let Some(item) = self.selected_grid_item_ref()
+            && let Some(actions) = item.actions.as_ref()
         {
             return Some(actions);
         }
-        self.root_action_panel()
+        self.root_action_panel_ref()
     }
 
     pub fn flattened_actions(&self) -> Vec<PluginActionRow> {
-        let Some(panel) = self.active_action_panel() else {
+        let Some(panel) = self.active_action_panel_ref() else {
             return Vec::new();
         };
         let mut rows = Vec::new();
-        for section in panel.sections {
-            let title = section.title;
-            for action in section.actions {
+        for section in &panel.sections {
+            for action in &section.actions {
                 rows.push(PluginActionRow {
-                    section_title: title.clone(),
-                    action,
+                    section_title: section.title.clone(),
+                    action: action.clone(),
                 });
             }
         }
@@ -1138,11 +1178,12 @@ impl PluginViewState {
         if self.selected_is_load_more() {
             return None;
         }
-        self.active_action_panel()?
+        self.active_action_panel_ref()?
             .sections
-            .into_iter()
-            .flat_map(|section| section.actions)
+            .iter()
+            .flat_map(|section| section.actions.iter())
             .next()
+            .cloned()
     }
 
     pub fn secondary_action(&self) -> Option<Action> {
@@ -1159,11 +1200,12 @@ impl PluginViewState {
                 kind: ActionKind::SubmitForm,
             });
         }
-        self.active_action_panel()?
+        self.active_action_panel_ref()?
             .sections
-            .into_iter()
-            .flat_map(|section| section.actions)
+            .iter()
+            .flat_map(|section| section.actions.iter())
             .nth(1)
+            .cloned()
     }
 
     pub fn gate_action(&mut self, item_id: &str, action: &Action) -> bool {

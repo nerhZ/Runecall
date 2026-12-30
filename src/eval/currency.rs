@@ -418,6 +418,9 @@ fn split_ci<'a>(input: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
 }
 
 pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
+    if !input.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let (lhs, rhs_opt) =
         if let Some((l, r)) = split_ci(input, " to ").or_else(|| split_ci(input, " in ")) {
             (l, Some(r))

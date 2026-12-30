@@ -908,3 +908,53 @@ fn list_cache_handles_500_items_with_filtering_and_replace() {
     assert_eq!(state.top().unwrap().list_slots().len(), 2);
     assert_eq!(state.selected_list_item().unwrap().id, "t377");
 }
+
+#[test]
+fn unfiltered_grid_keeps_empty_titled_sections_and_filtering_hides_them() {
+    use runecall_plugin_proto::ui::{GridItem, GridSection, GridView, IconRef, IconSource};
+    let grid = GridView {
+        id: "g".into(),
+        title: "Grid".into(),
+        sections: vec![
+            GridSection {
+                title: Some("Empty".into()),
+                subtitle: None,
+                items: Vec::new(),
+            },
+            GridSection {
+                title: Some("Filled".into()),
+                subtitle: None,
+                items: vec![GridItem {
+                    id: "i1".into(),
+                    title: "Alpha".into(),
+                    subtitle: None,
+                    image: IconRef {
+                        source: IconSource::Named("star".into()),
+                        tint: None,
+                        rounded: false,
+                    },
+                    badge: None,
+                    keywords: Vec::new(),
+                    actions: None,
+                    detail: None,
+                }],
+            },
+        ],
+        client_filtering: true,
+        ..Default::default()
+    };
+    let mut state = PluginViewState::new("p", "Plugin", "cmd");
+    state.apply_frame(frame_with_view(View::Grid(grid)));
+    let ranges = state.top().unwrap().grid_section_ranges();
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(ranges[0], (0, 0, 0));
+    assert_eq!(ranges[1], (1, 0, 1));
+
+    if let Some(entry) = state.top_mut() {
+        entry.query = "alpha".into();
+        entry.refresh_list_cache();
+    }
+    let filtered = state.top().unwrap().grid_section_ranges();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0], (1, 0, 1));
+}

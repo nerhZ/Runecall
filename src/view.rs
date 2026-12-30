@@ -74,12 +74,12 @@ use emoji::{emoji_dropdown_overlay, emoji_footer, emoji_picker_view};
 use empty_state::empty_state;
 use footer::{esc_label, footer, footer_hint, footer_hint_choices};
 use hidden_pinned::hidden_pinned_view;
-pub(crate) use markdown::markdown_view;
+pub(crate) use markdown::{clear_markdown_cache, markdown_view};
 use modal::modal_overlay;
 pub use preview_window::file_preview_window_view;
 use results::{
-    alias_badge, clip_filter_bar, eval_token_spans, list_entry_el, row_clip, srgba_to_color,
-    weather_icon_color,
+    alias_badge, clip_filter_bar, eval_token_spans, list_entry_el, srgba_to_color,
+    weather_icon_color, with_row_clip,
 };
 #[cfg(test)]
 pub(crate) use settings::file_drive_key;

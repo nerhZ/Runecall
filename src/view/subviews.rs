@@ -315,92 +315,114 @@ fn screen_ocr_view(s: &AppState) -> El {
 }
 
 fn eval_history_view(s: &AppState) -> El {
-    let mut list = col().w_full().gap(4.0);
-    if s.eval.history.entries.is_empty() {
-        list = list.child(
-            el().w_full().py(28.0).center().child(
-                text("No evaluation history yet. Try 52% of 900, 100 usd in gbp, or weather.")
-                    .font(theme::style(12.0, 460.0))
-                    .color(theme::muted()),
-            ),
-        );
+    let body = if s.eval.history.entries.is_empty() {
+        col().w_full().py(28.0).center().child(
+            text("No evaluation history yet. Try 52% of 900, 100 usd in gbp, or weather.")
+                .font(theme::style(12.0, 460.0))
+                .color(theme::muted()),
+        )
     } else {
-        for (idx, entry) in s.eval.history.entries.iter().enumerate() {
-            let raw = entry.raw_input.clone();
-            let raw_del = entry.raw_input.clone();
-            let copy_val = entry.copy_value.clone();
-            let age = crate::model::format_short_age(s.now.saturating_sub(entry.evaluated_at));
-            list = list.child(
-                row()
-                    .key(format!("eval-hist-{idx}"))
-                    .role("button")
-                    .label(format!(
-                        "Copy result for {}: {}",
-                        entry.normalized_expression, entry.formatted_output
-                    ))
-                    .focusable(true)
-                    .w_full()
-                    .min_h(48.0)
-                    .px(14.0)
-                    .py(8.0)
-                    .gap(10.0)
-                    .radius(9.0)
-                    .center_y()
-                    .fill(theme::veil(0.025))
-                    .border(1.0, theme::border_faint())
-                    .hover_fill(theme::veil(0.06))
-                    .focus_fill(theme::alpha(theme::accent(), 0.11))
-                    .focus_border(theme::alpha(theme::accent(), 0.58))
-                    .no_focus_ring()
-                    .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                        s.copy_with_hud(&copy_val, "Copied result", tx);
-                    })
-                    .child(
-                        el().size(22.0, 22.0)
-                            .radius(6.0)
-                            .fill(theme::alpha(theme::accent(), 0.12))
-                            .center()
-                            .child(
-                                text(entry.module.badge())
-                                    .font(theme::style(11.5, 700.0))
-                                    .color(theme::accent_soft()),
+        const EVAL_HIST_ROW_H: f32 = 48.0;
+        const EVAL_HIST_GAP: f32 = 4.0;
+        let count = s.eval.history.entries.len();
+        col()
+            .key("eval-hist-list")
+            .w_full()
+            .pb(SCROLL_END_PAD)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                count,
+                EVAL_HIST_ROW_H + EVAL_HIST_GAP,
+                |_s: &AppState, idx| Cow::Owned(format!("eval-hist-slot-{idx}")),
+                move |s: &AppState, idx| {
+                    let Some(entry) = s.eval.history.entries.get(idx) else {
+                        return el().w_full().h(EVAL_HIST_ROW_H);
+                    };
+                    let raw = entry.raw_input.clone();
+                    let raw_del = entry.raw_input.clone();
+                    let copy_val = entry.copy_value.clone();
+                    let age =
+                        crate::model::format_short_age(s.now.saturating_sub(entry.evaluated_at));
+                    let item = row()
+                        .key(format!("eval-hist-{idx}"))
+                        .role("button")
+                        .label(format!(
+                            "Copy result for {}: {}",
+                            entry.normalized_expression, entry.formatted_output
+                        ))
+                        .focusable(true)
+                        .w_full()
+                        .h(EVAL_HIST_ROW_H)
+                        .px(14.0)
+                        .py(8.0)
+                        .gap(10.0)
+                        .radius(9.0)
+                        .center_y()
+                        .fill(theme::veil(0.025))
+                        .border(1.0, theme::border_faint())
+                        .hover_fill(theme::veil(0.06))
+                        .focus_fill(theme::alpha(theme::accent(), 0.11))
+                        .focus_border(theme::alpha(theme::accent(), 0.58))
+                        .no_focus_ring()
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+                            s.copy_with_hud(&copy_val, "Copied result", tx);
+                        })
+                        .child(
+                            el().size(22.0, 22.0)
+                                .radius(6.0)
+                                .fill(theme::alpha(theme::accent(), 0.12))
+                                .center()
+                                .child(
+                                    text(entry.module.badge())
+                                        .font(theme::style(11.5, 700.0))
+                                        .color(theme::accent_soft()),
+                                ),
+                        )
+                        .child(
+                            text(entry.normalized_expression.clone())
+                                .font(theme::style(11.5, 480.0))
+                                .color(theme::muted())
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate_fade(),
+                        )
+                        .child(
+                            text(entry.formatted_output.clone())
+                                .font(theme::style(12.0, 620.0))
+                                .color(theme::ink()),
+                        )
+                        .child(
+                            text(age)
+                                .font(theme::style(10.0, 500.0))
+                                .color(theme::faint()),
+                        )
+                        .child(
+                            small_button(format!("eval-hist-use-{idx}"), "Use", false).on_press(
+                                move |s: &mut AppState, tx: &mut Tx| {
+                                    s.apply_query_prefix(&raw, tx);
+                                },
                             ),
-                    )
-                    .child(
-                        text(entry.normalized_expression.clone())
-                            .font(theme::style(11.5, 480.0))
-                            .color(theme::muted())
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate_fade(),
-                    )
-                    .child(
-                        text(entry.formatted_output.clone())
-                            .font(theme::style(12.0, 620.0))
-                            .color(theme::ink()),
-                    )
-                    .child(
-                        text(age)
-                            .font(theme::style(10.0, 500.0))
-                            .color(theme::faint()),
-                    )
-                    .child(
-                        small_button(format!("eval-hist-use-{idx}"), "Use", false).on_press(
-                            move |s: &mut AppState, tx: &mut Tx| {
-                                s.apply_query_prefix(&raw, tx);
-                            },
-                        ),
-                    )
-                    .child(
-                        small_button(format!("eval-hist-rm-{idx}"), "×", false).on_press(
-                            move |s: &mut AppState, _tx: &mut Tx| {
-                                s.remove_eval_history(&raw_del);
-                            },
-                        ),
-                    ),
-            );
-        }
-    }
+                        )
+                        .child(
+                            small_button(format!("eval-hist-rm-{idx}"), "×", false).on_press(
+                                move |s: &mut AppState, _tx: &mut Tx| {
+                                    s.remove_eval_history(&raw_del);
+                                },
+                            ),
+                        );
+                    el().w_full()
+                        .pb(if idx + 1 < count { EVAL_HIST_GAP } else { 0.0 })
+                        .child(item)
+                },
+            )
+            .virtual_row_heights(move |_s: &AppState, idx| {
+                if idx + 1 < count {
+                    EVAL_HIST_ROW_H + EVAL_HIST_GAP
+                } else {
+                    EVAL_HIST_ROW_H
+                }
+            })
+    };
 
     let clear_btn = small_button("eval-hist-clear", "Clear All", false)
         .on_press(|s: &mut AppState, _tx: &mut Tx| s.clear_eval_history());
@@ -437,7 +459,7 @@ fn eval_history_view(s: &AppState) -> El {
                         tx.live_only();
                     }
                 })
-                .child(col().w_full().pb(SCROLL_END_PAD).child(list)),
+                .child(body),
             s.scroll.eval_history.fades(),
             0.05,
             0.06,

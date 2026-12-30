@@ -123,6 +123,7 @@ pub struct RealHost {
     plugin_dev_paths: Arc<std::sync::RwLock<Vec<String>>>,
     #[allow(dead_code)]
     plugin_platform: String,
+    initial_plugin_discovery: Mutex<Option<(Vec<DiscoveredPlugin>, Vec<PluginIssue>)>>,
     plugin_sender: mpsc::Sender<PluginWorkerMessage>,
     artwork_dispatcher: PluginArtworkDispatcher,
     _plugin_worker: Option<std::thread::JoinHandle<()>>,
@@ -278,6 +279,14 @@ impl UiHost for RealHost {
     }
 
     fn discover_plugins(&self) -> (Vec<DiscoveredPlugin>, Vec<PluginIssue>) {
+        if let Some(initial) = self
+            .initial_plugin_discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+        {
+            return initial;
+        }
         let dev_paths: Vec<PathBuf> = self
             .plugin_dev_paths
             .read()
@@ -307,6 +316,10 @@ impl UiHost for RealHost {
             .plugin_dev_paths
             .write()
             .unwrap_or_else(|err| err.into_inner()) = paths.to_vec();
+        *self
+            .initial_plugin_discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = None;
     }
 
     fn read_plugin_preferences(
@@ -480,12 +493,11 @@ impl UiHost for RealHost {
                     })
                     .and_then(|bytes| {
                         stop_plugin_worker_sync(&sender, &request.plugin_id)?;
-                        crate::plugins::marketplace::extract_verified_plugin_zip_with_constraints(
+                        crate::plugins::marketplace::extract_preverified_plugin_zip_with_constraints(
                             &bytes,
                             &request.plugin_id,
                             request.expected_version.as_deref(),
                             request.max_allowed_surface.as_ref(),
-                            &request.sha256,
                             &request.plugins_dir,
                         )
                     });

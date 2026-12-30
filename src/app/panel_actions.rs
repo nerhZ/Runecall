@@ -11,7 +11,11 @@ use std::path::Path;
 use std::path::PathBuf;
 
 impl AppState {
-    pub(super) fn panel_actions_for(&self, row: &ResultRow) -> Vec<PanelAction> {
+    pub(super) fn panel_actions_for_inner(
+        &self,
+        row: &ResultRow,
+        include_transforms: bool,
+    ) -> Vec<PanelAction> {
         let mut out = vec![PanelAction::Primary];
         match &row.action {
             Action::Launch { target, .. } => {
@@ -50,30 +54,45 @@ impl AppState {
                 out.push(PanelAction::ToggleHidden);
             }
             Action::PasteClipboard { .. } => {
-                let clip = self.find_clip_by_text_or_id(&row.id);
-                match clip.as_ref().map(|clip| clip.kind) {
-                    Some(crate::model::ClipKind::Image) => {
+                let kind_info = self.with_clip(&row.id, |clip| {
+                    let has_ocr = clip
+                        .ocr_text
+                        .as_deref()
+                        .is_some_and(|text| !text.trim().is_empty());
+                    let transforms = if include_transforms
+                        && !matches!(
+                            clip.kind,
+                            crate::model::ClipKind::Image | crate::model::ClipKind::Files
+                        ) {
+                        crate::transforms::TextTransform::available_for(&clip.text)
+                    } else {
+                        Vec::new()
+                    };
+                    (clip.kind, has_ocr, transforms)
+                });
+                match kind_info {
+                    Some((crate::model::ClipKind::Image, has_ocr, _)) => {
                         out.push(PanelAction::CopyImage);
                         out.push(PanelAction::SaveImage);
-                        if clip
-                            .as_ref()
-                            .and_then(|clip| clip.ocr_text.as_deref())
-                            .is_some_and(|text| !text.trim().is_empty())
-                        {
+                        if has_ocr {
                             out.push(PanelAction::CopyOcrText);
                         }
                     }
-                    Some(crate::model::ClipKind::Files) => out.push(PanelAction::CopyOnly),
-                    _ => {
+                    Some((crate::model::ClipKind::Files, _, _)) => out.push(PanelAction::CopyOnly),
+                    Some((_, _, transforms)) => {
                         out.push(PanelAction::CopyOnly);
                         out.push(PanelAction::PastePlainText);
                         out.push(PanelAction::SaveAsSnippet);
                         out.push(PanelAction::PasteStackToggle);
-                        if let Some(clip) = clip {
-                            for tr in crate::transforms::TextTransform::available_for(&clip.text) {
-                                out.push(PanelAction::Transform(tr));
-                            }
+                        for tr in transforms {
+                            out.push(PanelAction::Transform(tr));
                         }
+                    }
+                    None => {
+                        out.push(PanelAction::CopyOnly);
+                        out.push(PanelAction::PastePlainText);
+                        out.push(PanelAction::SaveAsSnippet);
+                        out.push(PanelAction::PasteStackToggle);
                     }
                 }
                 out.push(PanelAction::TogglePin);
@@ -281,14 +300,13 @@ impl AppState {
         crate::path_browse::parent_dir(&parsed.path)
     }
 
+    pub(super) fn with_clip<R>(&self, id: &str, f: impl FnOnce(&ClipEntry) -> R) -> Option<R> {
+        let store = self.clipboard.store.read();
+        store.entries.iter().find(|c| c.id == id).map(f)
+    }
+
     pub(super) fn find_clip_by_text_or_id(&self, id: &str) -> Option<ClipEntry> {
-        self.clipboard
-            .store
-            .read()
-            .entries
-            .iter()
-            .find(|c| c.id == id)
-            .cloned()
+        self.with_clip(id, Clone::clone)
     }
 
     pub fn panel_label(&self, action: PanelAction) -> String {
@@ -422,8 +440,8 @@ impl AppState {
             PanelAction::CopyOnly => match row.kind {
                 RowKind::Clipboard => {
                     if self
-                        .find_clip_by_text_or_id(&row.id)
-                        .is_some_and(|clip| clip.is_files())
+                        .with_clip(&row.id, ClipEntry::is_files)
+                        .unwrap_or(false)
                     {
                         "Copy Files".to_owned()
                     } else {

@@ -257,6 +257,9 @@ fn split_unit_conversion(input: &str) -> Option<(&str, &str)> {
 }
 
 pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
+    if !input.bytes().any(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let (left, right_full) = split_unit_conversion(input)?;
 
     // Check optional ` at <N> ppi|dpi|px` suffix for print sizing or CSS base override.

@@ -16,8 +16,20 @@ impl AppState {
         }
     }
 
+    #[cfg(test)]
     pub fn advance_timers(&mut self, seconds: u64, tx: &mut Tx) {
-        let active_before = self.timers.data.has_running() || self.timers.data.active_count() > 0;
+        let prev_now = self.now.saturating_sub(seconds);
+        self.advance_timers_inner(seconds, prev_now, tx);
+    }
+
+    pub(super) fn advance_timers_inner(&mut self, seconds: u64, prev_now: u64, tx: &mut Tx) {
+        let running_before = self.timers.data.has_running();
+        let reminder_changed = prev_now != self.now
+            && self.timers.data.reminders.iter().any(|r| {
+                crate::timers::reminder_due_bucket(r.due_unix, prev_now)
+                    != crate::timers::reminder_due_bucket(r.due_unix, self.now)
+            });
+        let minute_rolled = prev_now / 60 != self.now / 60;
         let mut notifications = if seconds == 0 {
             Vec::new()
         } else {
@@ -25,8 +37,8 @@ impl AppState {
         };
         let reminder_notifications = self.timers.data.advance_reminders(self.now);
         notifications.extend(reminder_notifications);
-        if active_before || !notifications.is_empty() {
-            self.invalidate_snapshot();
+        if running_before || reminder_changed || !notifications.is_empty() {
+            self.invalidate_snapshot_clock();
         }
         if !notifications.is_empty() {
             self.persist_timers();
@@ -48,17 +60,37 @@ impl AppState {
         }
         let reminder_preview_active = matches!(self.search.scope, Scope::All | Scope::System)
             && crate::timers::parse_reminder_query(&self.search.query.text, self.now).is_some();
-        if self.visible
-            && (active_before || reminder_preview_active)
-            && self.overlays.subview.is_none()
-        {
-            let shows_timers = matches!(self.search.scope, Scope::All | Scope::System)
-                && (self.search.query.text.trim().is_empty()
-                    || crate::timers::parse_query(&self.search.query.text).is_some()
-                    || crate::timers::parse_reminder_query(&self.search.query.text, self.now)
-                        .is_some());
-            if shows_timers {
-                self.invalidate_snapshot();
+        if self.visible && self.overlays.subview.is_none() {
+            let mut needs_recompute = false;
+            if running_before
+                || reminder_changed
+                || !notifications.is_empty()
+                || reminder_preview_active
+                || minute_rolled
+            {
+                let shows_timers = matches!(self.search.scope, Scope::All | Scope::System)
+                    && (self.search.query.text.trim().is_empty()
+                        || crate::timers::parse_query(&self.search.query.text).is_some()
+                        || crate::timers::parse_reminder_query(&self.search.query.text, self.now)
+                            .is_some());
+                if shows_timers {
+                    needs_recompute = true;
+                }
+            }
+            if !needs_recompute
+                && prev_now != self.now
+                && matches!(self.search.scope, Scope::All | Scope::Clipboard)
+                && self.clipboard.store.read().entries.iter().any(|clip| {
+                    crate::model::clip_age_display_bucket(prev_now.saturating_sub(clip.copied_at))
+                        != crate::model::clip_age_display_bucket(
+                            self.now.saturating_sub(clip.copied_at),
+                        )
+                })
+            {
+                needs_recompute = true;
+            }
+            if needs_recompute {
+                self.invalidate_snapshot_clock();
                 self.recompute(false);
                 let _ = tx;
             }
@@ -171,13 +203,14 @@ impl AppState {
         tx.focus("query", false);
     }
 
-    /// Keep the timer worker parked while the overlay is hidden and no timer is running.
-    /// While visible it ticks once per second so the clock, relative ages, and timestamped
-    /// actions stay current.
+    /// Keep the timer worker parked while the overlay is hidden with no timers or reminders,
+    /// ticking every second while visible or a timer/stopwatch runs, and waking on the next
+    /// reminder due time (capped at 60 s) when hidden with only reminders.
     pub(super) fn sync_timer_worker(&self) {
         if let Some(service) = &self.timers.service {
-            service.set_active(
-                self.visible || self.timers.data.has_running() || self.timers.data.has_reminders(),
+            service.set_next_due(
+                self.visible || self.timers.data.has_running(),
+                self.timers.data.next_reminder_due_unix(),
             );
         }
     }

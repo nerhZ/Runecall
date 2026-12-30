@@ -333,76 +333,83 @@ pub(super) fn footer(s: &AppState, glow: ActionGlowEnv) -> El {
                 hints = hints.child(footer_hint_choices(&["Tab", "Shift+Tab"], "Tabs"));
             }
             // Right: plugin-defined actions and the animated Actions button.
+            // Resolve the active action panel once per frame to avoid repeated lookups/clones.
+            let panel = plugin.and_then(|view| view.active_action_panel_ref());
+            let mut action_count = 0usize;
+            let mut primary_title: Option<&str> = None;
+            let mut secondary_title: Option<&str> = None;
+            let mut extra_hints: Vec<(&str, &str, &str)> = Vec::new();
+            if let Some(panel) = panel {
+                for action in panel
+                    .sections
+                    .iter()
+                    .flat_map(|section| section.actions.iter())
+                {
+                    if action_count == 0 {
+                        primary_title = Some(action.title.as_str());
+                    } else if action_count == 1 {
+                        secondary_title = Some(action.title.as_str());
+                    } else if !is_form
+                        && extra_hints.len() < 2
+                        && action.footer_hint
+                        && let Some(shortcut) = action
+                            .shortcut
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|shortcut| !shortcut.is_empty())
+                    {
+                        let title = action.title.trim();
+                        if !title.is_empty() && title.chars().count() <= 22 {
+                            extra_hints.push((action.id.as_str(), shortcut, title));
+                        }
+                    }
+                    action_count += 1;
+                }
+            }
+            if is_form
+                && let Some(entry) = plugin.and_then(|view| view.top())
+                && let runecall_plugin_proto::ui::View::Form(form) = &entry.view
+            {
+                secondary_title = Some(form.submit_label.as_str());
+            }
             if !is_form {
-                let primary_label = plugin
-                    .and_then(|view| view.primary_action())
-                    .map(|action| action.title)
-                    .map(|title| title.trim().to_owned())
+                let primary_label = primary_title
+                    .map(str::trim)
                     .filter(|title| !title.is_empty() && title.chars().count() <= 22)
-                    .unwrap_or_else(|| "Open".to_owned());
+                    .unwrap_or("Open");
                 right = right.child(
                     el().key(format!("footer-plugin-enter-{primary_label}"))
                         .transition(enter_anim(0.0, 4.0))
-                        .child(footer_hint("Enter", &primary_label)),
+                        .child(footer_hint("Enter", primary_label)),
                 );
             }
-            if let Some(secondary_label) = plugin
-                .and_then(|view| view.secondary_action())
-                .map(|action| action.title)
-                .map(|title| title.trim().to_owned())
+            if let Some(secondary_label) = secondary_title
+                .map(str::trim)
                 .filter(|title| !title.is_empty())
                 .map(|title| {
                     if title.chars().count() <= 22 {
                         title
                     } else {
-                        "Action".to_owned()
+                        "Action"
                     }
                 })
             {
                 right = right.child(
                     el().key(format!("footer-plugin-secondary-{secondary_label}"))
                         .transition(enter_anim(0.0, 4.0))
-                        .child(footer_hint("Ctrl+Enter", &secondary_label)),
+                        .child(footer_hint("Ctrl+Enter", secondary_label)),
                 );
             }
             // Opt-in footer hints (Action::footer_hint): actions beyond the
             // primary/secondary pair that carry a shortcut can ask to be
             // shown here, capped so the bar never overflows.
-            if !is_form {
-                let mut shown = 0;
-                for row in plugin
-                    .map_or_else(Vec::new, |view| view.flattened_actions())
-                    .into_iter()
-                    .skip(2)
-                {
-                    if shown >= 2 {
-                        break;
-                    }
-                    let action = row.action;
-                    if !action.footer_hint {
-                        continue;
-                    }
-                    let Some(shortcut) = action
-                        .shortcut
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|shortcut| !shortcut.is_empty())
-                    else {
-                        continue;
-                    };
-                    let title = action.title.trim();
-                    if title.is_empty() || title.chars().count() > 22 {
-                        continue;
-                    }
-                    right = right.child(
-                        el().key(format!("footer-plugin-hint-{}", action.id))
-                            .transition(enter_anim(0.0, 4.0))
-                            .child(footer_hint(shortcut, title)),
-                    );
-                    shown += 1;
-                }
+            for (action_id, shortcut, title) in extra_hints {
+                right = right.child(
+                    el().key(format!("footer-plugin-hint-{action_id}"))
+                        .transition(enter_anim(0.0, 4.0))
+                        .child(footer_hint(shortcut, title)),
+                );
             }
-            let action_count = plugin.map_or(0, |view| view.flattened_actions().len());
             if action_count > 0 {
                 right = right.child(plugin_footer_actions_button(action_count, glow));
             }

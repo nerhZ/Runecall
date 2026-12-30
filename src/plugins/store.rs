@@ -112,20 +112,27 @@ fn cache_total_bytes(entries: &BTreeMap<String, CacheEntry>) -> usize {
 }
 
 fn prune_cache(entries: &mut BTreeMap<String, CacheEntry>) {
-    while entries.len() > MAX_CACHE_ENTRIES || cache_total_bytes(entries) > MAX_CACHE_BYTES {
-        let victim = entries
-            .iter()
-            .min_by(|(key_a, entry_a), (key_b, entry_b)| {
-                let expiry_a = entry_a.expires_at_unix.unwrap_or(u64::MAX);
-                let expiry_b = entry_b.expires_at_unix.unwrap_or(u64::MAX);
-                (expiry_a, key_a.as_str()).cmp(&(expiry_b, key_b.as_str()))
-            })
-            .map(|(key, _)| key.clone());
-        match victim {
-            Some(key) => {
-                entries.remove(&key);
-            }
-            None => break,
+    let mut total_bytes = cache_total_bytes(entries);
+    if entries.len() <= MAX_CACHE_ENTRIES && total_bytes <= MAX_CACHE_BYTES {
+        return;
+    }
+    let mut victims: Vec<(u64, String, usize)> = entries
+        .iter()
+        .map(|(key, entry)| {
+            (
+                entry.expires_at_unix.unwrap_or(u64::MAX),
+                key.clone(),
+                cache_entry_bytes(key, entry),
+            )
+        })
+        .collect();
+    victims.sort_unstable_by(|a, b| (a.0, a.1.as_str()).cmp(&(b.0, b.1.as_str())));
+    for (_, key, size) in victims {
+        if entries.len() <= MAX_CACHE_ENTRIES && total_bytes <= MAX_CACHE_BYTES {
+            break;
+        }
+        if entries.remove(&key).is_some() {
+            total_bytes = total_bytes.saturating_sub(size);
         }
     }
 }
@@ -348,14 +355,10 @@ impl PluginStore {
         Ok(())
     }
 
-    pub fn replace_index(
-        &self,
-        plugin_id: &str,
-        entries: Vec<IndexEntry>,
-    ) -> Result<usize, String> {
+    pub fn replace_index(&self, plugin_id: &str, entries: &[IndexEntry]) -> Result<usize, String> {
         let path = self.index_path(plugin_id)?;
         let count = entries.len();
-        let raw = serde_json::to_vec(&entries)
+        let raw = serde_json::to_vec(entries)
             .map_err(|err| format!("could not serialize {}: {err}", path.display()))?;
         crate::config::write_atomic_bytes(&path, &raw)?;
         Ok(count)
@@ -544,20 +547,22 @@ impl PluginStore {
         let _guard = PREFS_STORE_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        let grants = self.load_dir_grants(plugin_id)?;
-        let mut kept = grants.clone();
-        let mut revoked = false;
-        for (key, grant) in &grants {
-            let preference = preferences.iter().find(|preference| preference.key == *key);
-            if super::dir_grant_is_stale(grant, preference) {
-                kept.remove(key);
-                revoked = true;
-            }
+        let mut grants = self.load_dir_grants(plugin_id)?;
+        let stale: Vec<String> = grants
+            .iter()
+            .filter_map(|(key, grant)| {
+                let preference = preferences.iter().find(|preference| preference.key == *key);
+                super::dir_grant_is_stale(grant, preference).then(|| key.clone())
+            })
+            .collect();
+        if stale.is_empty() {
+            return Ok(false);
         }
-        if revoked {
-            self.save_dir_grants(plugin_id, &kept)?;
+        for key in stale {
+            grants.remove(&key);
         }
-        Ok(revoked)
+        self.save_dir_grants(plugin_id, &grants)?;
+        Ok(true)
     }
 
     /// Revoke the grant for `key` (for example when the user clears the field).
@@ -845,12 +850,7 @@ mod tests {
                 },
             },
         ];
-        assert_eq!(
-            store
-                .replace_index("sample-plugin", entries.clone())
-                .unwrap(),
-            2
-        );
+        assert_eq!(store.replace_index("sample-plugin", &entries).unwrap(), 2);
         assert_eq!(store.load_index("sample-plugin").unwrap(), entries);
         let all = store.load_all_indices(&[
             "sample-plugin".into(),
@@ -878,7 +878,7 @@ mod tests {
         ] {
             assert!(store.secrets_get(bad, "k").is_err(), "{bad}");
             assert!(store.cache_get(bad, "k", 0).is_err(), "{bad}");
-            assert!(store.replace_index(bad, Vec::new()).is_err(), "{bad}");
+            assert!(store.replace_index(bad, &[]).is_err(), "{bad}");
             assert!(
                 store.save_preferences(bad, &BTreeMap::new()).is_err(),
                 "{bad}"

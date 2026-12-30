@@ -102,14 +102,26 @@ pub const MARKETPLACE_ICON_SIZE: u32 = 64;
 /// Marketplace requests use their lifecycle, not the plugin-view generation counter.
 pub const MARKETPLACE_ARTWORK_GENERATION: u64 = 0;
 
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = vec![0u8; bytes.len() * 2];
+    for (i, &byte) in bytes.iter().enumerate() {
+        out[i * 2] = HEX[(byte >> 4) as usize];
+        out[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
+    }
+    String::from_utf8(out).expect("hex bytes are ASCII")
+}
+
 /// Shared by the Marketplace view and request queue so they always use the same cache entry.
 pub fn marketplace_icon_cache_key(plugin_id: &str, icon_url: &str) -> String {
-    artwork_cache_key(
-        plugin_id,
-        &IconSource::Url(icon_url.to_owned()),
-        MARKETPLACE_ICON_SIZE,
-        MARKETPLACE_ICON_SIZE,
-    )
+    let mut hasher = Sha256::new();
+    hasher.update(plugin_id.as_bytes());
+    hasher.update([0]);
+    hasher.update(artwork_size_bucket(MARKETPLACE_ICON_SIZE, MARKETPLACE_ICON_SIZE).as_bytes());
+    hasher.update([0]);
+    hasher.update(b"url:");
+    hasher.update(icon_url.as_bytes());
+    hex_encode(&hasher.finalize())
 }
 
 /// Validate a registry icon URL and return the exact host to use as its one-entry network
@@ -122,12 +134,24 @@ pub fn marketplace_icon_network_host(icon_url: &str) -> Option<String> {
     parsed.host_str().map(str::to_ascii_lowercase)
 }
 
-fn source_token(source: &IconSource) -> String {
+fn feed_source_token(hasher: &mut Sha256, source: &IconSource) {
     match source {
-        IconSource::Named(name) => format!("named:{name}"),
-        IconSource::File(path) => format!("file:{path}"),
-        IconSource::Url(url) => format!("url:{url}"),
-        IconSource::Emoji(emoji) => format!("emoji:{emoji}"),
+        IconSource::Named(name) => {
+            hasher.update(b"named:");
+            hasher.update(name.as_bytes());
+        }
+        IconSource::File(path) => {
+            hasher.update(b"file:");
+            hasher.update(path.as_bytes());
+        }
+        IconSource::Url(url) => {
+            hasher.update(b"url:");
+            hasher.update(url.as_bytes());
+        }
+        IconSource::Emoji(emoji) => {
+            hasher.update(b"emoji:");
+            hasher.update(emoji.as_bytes());
+        }
     }
 }
 
@@ -148,9 +172,8 @@ pub fn artwork_cache_key_for_bucket(plugin_id: &str, source: &IconSource, bucket
     hasher.update([0]);
     hasher.update(bucket.as_bytes());
     hasher.update([0]);
-    hasher.update(source_token(source).as_bytes());
-    let digest = hasher.finalize();
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    feed_source_token(&mut hasher, source);
+    hex_encode(&hasher.finalize())
 }
 
 pub fn artwork_cache_key(
@@ -167,8 +190,7 @@ pub fn artwork_cache_key(
 }
 
 pub fn url_cache_digest(url: &str) -> String {
-    let digest = Sha256::digest(url.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    hex_encode(&Sha256::digest(url.as_bytes()))
 }
 
 fn curl_program() -> PathBuf {
@@ -366,19 +388,25 @@ pub fn load_plugin_icon_themed(
 pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>)> {
     let max_width = request.max_width.max(1);
     let max_height = request.max_height.max(1);
-    // Re-resolve directory-preference variables at execution time from the store, so
-    // artwork never uses a stale enqueue-time snapshot after a preference change.
-    let mut fs_vars = request.fs_vars.clone();
-    let store = crate::plugins::store::PluginStore::new(request.plugin_paths.clone());
-    crate::plugins::merge_preference_fs_vars(
-        &mut fs_vars,
-        &store,
-        &request.plugin_id,
-        &request.preferences,
-    );
     match &request.source {
         IconSource::Named(_) | IconSource::Emoji(_) => None,
         IconSource::File(path) => {
+            // Resolve built-in and directory-preference variables at execution time so
+            // artwork never reads stale enqueue-time grants or blocks the UI thread.
+            let mut fs_vars = if !request.plugin_dir.as_os_str().is_empty() {
+                let mut defaults = crate::plugins::default_fs_vars(Some(&request.plugin_dir));
+                defaults.extend(request.fs_vars.iter().map(|(k, v)| (k.clone(), v.clone())));
+                defaults
+            } else {
+                request.fs_vars.clone()
+            };
+            let store = crate::plugins::store::PluginStore::new(request.plugin_paths.clone());
+            crate::plugins::merge_preference_fs_vars(
+                &mut fs_vars,
+                &store,
+                &request.plugin_id,
+                &request.preferences,
+            );
             let expanded_path = if path.contains('$') {
                 crate::plugins::permissions::expand_vars(path, &fs_vars)
                     .unwrap_or_else(|| PathBuf::from(path))
@@ -436,13 +464,44 @@ pub fn load_artwork(request: &PluginArtworkRequest) -> Option<(u32, u32, Vec<u8>
             let cache_path = artwork_dir.join(format!("{digest}.{ext}"));
             fs::create_dir_all(&artwork_dir).ok()?;
             crate::config::write_atomic_bytes(&cache_path, &bytes).ok()?;
-            let _ = prune_artwork_cache(&artwork_dir, MAX_ARTWORK_CACHE_BYTES);
+            // Throttle full directory scans per directory during cold bursts so one
+            // directory cannot starve another, while capping both write and byte overshoot.
+            if should_prune_artwork_dir(&artwork_dir, bytes.len() as u64) {
+                let _ = prune_artwork_cache(&artwork_dir, MAX_ARTWORK_CACHE_BYTES);
+            }
             let decoded = decode_cached_artwork(&cache_path, max_width, max_height);
             if decoded.is_none() {
                 let _ = fs::remove_file(&cache_path);
             }
             decoded
         }
+    }
+}
+
+fn should_prune_artwork_dir(dir: &Path, written_bytes: u64) -> bool {
+    const PRUNE_INTERVAL_WRITES: usize = 16;
+    const PRUNE_INTERVAL_BYTES: u64 = 4 * 1024 * 1024;
+    const MAX_TRACKED_DIRS: usize = 256;
+    static STATE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, (usize, u64)>>> =
+        std::sync::OnceLock::new();
+    let map = STATE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let Ok(mut guard) = map.lock() else {
+        return true;
+    };
+    if let Some(entry) = guard.get_mut(dir) {
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = entry.1.saturating_add(written_bytes);
+        if entry.0 >= PRUNE_INTERVAL_WRITES || entry.1 >= PRUNE_INTERVAL_BYTES {
+            *entry = (0, 0);
+            return true;
+        }
+        false
+    } else {
+        if guard.len() >= MAX_TRACKED_DIRS {
+            guard.clear();
+        }
+        guard.insert(dir.to_path_buf(), (0, 0));
+        true
     }
 }
 
@@ -988,5 +1047,29 @@ mod tests {
             load_artwork(&request).is_some(),
             "vault B artwork must load after the preference change"
         );
+    }
+
+    #[test]
+    fn prune_throttle_is_per_directory_and_byte_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_a = dir.path().join("plugin-a");
+        let dir_b = dir.path().join("plugin-b");
+
+        assert!(should_prune_artwork_dir(&dir_a, 1024));
+        assert!(should_prune_artwork_dir(&dir_b, 1024));
+
+        // Interleaving writes to B must never starve A's 16-write prune window.
+        let mut pruned_a = false;
+        for _ in 0..15 {
+            let _ = should_prune_artwork_dir(&dir_b, 1024);
+            assert!(!should_prune_artwork_dir(&dir_a, 1024));
+        }
+        if should_prune_artwork_dir(&dir_a, 1024) {
+            pruned_a = true;
+        }
+        assert!(pruned_a, "dir_a must prune on its 16th write after initial");
+
+        // Reaching the byte threshold triggers an early prune even below 16 writes.
+        assert!(should_prune_artwork_dir(&dir_a, 4 * 1024 * 1024));
     }
 }

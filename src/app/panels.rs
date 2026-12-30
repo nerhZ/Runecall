@@ -24,7 +24,7 @@ impl AppState {
         self.overlays.panel_filter = TextEdit::new("");
         self.overlays.panel_filter.focused = true;
         self.scroll.panel.reset();
-        self.refresh_panel_actions();
+        self.refresh_panel_actions_inner(true);
         if self.overlays.panel_actions.is_empty() {
             return false;
         }
@@ -69,7 +69,7 @@ impl AppState {
         self.overlays.panel_filter = TextEdit::new("");
         self.scroll.panel.reset();
         self.scroll.context_menu.reset();
-        self.refresh_panel_actions();
+        self.refresh_panel_actions_inner(true);
         if self.overlays.panel_actions.is_empty() {
             self.overlays.context_menu = None;
             self.overlays.context_menu_target_id = None;
@@ -210,10 +210,10 @@ impl AppState {
             .all(|token| haystack.contains(token))
     }
 
-    pub(super) fn build_panel_actions(&self) -> Vec<PanelAction> {
+    pub(super) fn build_panel_actions(&self, include_transforms: bool) -> Vec<PanelAction> {
         let actions = self
             .selected_row()
-            .map(|row| self.panel_actions_for(row))
+            .map(|row| self.panel_actions_for_inner(row, include_transforms))
             .unwrap_or_default();
         if !self.overlays.panel_open {
             return actions;
@@ -229,6 +229,11 @@ impl AppState {
     }
 
     pub(crate) fn refresh_panel_actions(&mut self) {
+        let include_transforms = self.overlays.panel_open || self.overlays.context_menu.is_some();
+        self.refresh_panel_actions_inner(include_transforms);
+    }
+
+    pub(super) fn refresh_panel_actions_inner(&mut self, include_transforms: bool) {
         let previous = if self.overlays.panel_open {
             self.overlays
                 .panel_actions
@@ -239,7 +244,7 @@ impl AppState {
         } else {
             None
         };
-        self.overlays.panel_actions = self.build_panel_actions();
+        self.overlays.panel_actions = self.build_panel_actions(include_transforms);
         if self.overlays.panel_open {
             self.overlays.panel_selected = previous
                 .and_then(|action| {
@@ -275,8 +280,7 @@ impl AppState {
             }
         }
         self.sync_file_preview();
-        self.sync_visible_icons();
-        self.sync_clip_assets();
+        self.sync_clip_preview();
     }
 
     pub(super) fn sync_file_preview(&mut self) {

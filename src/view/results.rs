@@ -8,11 +8,8 @@ pub(super) fn list_entry_el(s: &AppState, entry_index: usize) -> El {
             Some(result)
                 if s.search.scope == Scope::Clipboard && result.kind == RowKind::Clipboard =>
             {
-                if let Some(clip) = row_clip(s, result) {
-                    clipboard_row(s, *row_index, result, &clip)
-                } else {
-                    result_row(s, *row_index, result)
-                }
+                with_row_clip(s, result, |clip| clipboard_row(s, *row_index, result, clip))
+                    .unwrap_or_else(|| result_row(s, *row_index, result))
             }
             Some(result) => result_row(s, *row_index, result),
             None => el().h(ROW_HEIGHT),
@@ -774,21 +771,16 @@ fn result_row(s: &AppState, index: usize, row_data: &ResultRow) -> El {
     row_el
 }
 
-fn find_clip(s: &AppState, id: &str) -> Option<ClipEntry> {
-    s.clipboard
-        .store
-        .read()
-        .entries
-        .iter()
-        .find(|clip| clip.id == id)
-        .cloned()
-}
-
-pub(super) fn row_clip(s: &AppState, row_data: &ResultRow) -> Option<ClipEntry> {
-    match &row_data.action {
-        Action::PasteClipboard { id, .. } => find_clip(s, id),
-        _ => None,
-    }
+pub(super) fn with_row_clip<R>(
+    s: &AppState,
+    row_data: &ResultRow,
+    f: impl FnOnce(&ClipEntry) -> R,
+) -> Option<R> {
+    let Action::PasteClipboard { id, .. } = &row_data.action else {
+        return None;
+    };
+    let store = s.clipboard.store.read();
+    store.entries.iter().find(|clip| clip.id == *id).map(f)
 }
 
 fn row_pixels<'a>(s: &'a AppState, row_data: &ResultRow) -> Option<(&'a rune::Pixels, bool)> {
@@ -935,8 +927,10 @@ fn clipboard_thumbnail(s: &AppState, clip: &ClipEntry) -> El {
 
 fn row_icon(s: &AppState, row_data: &ResultRow, selected: bool) -> El {
     if row_data.kind == RowKind::Clipboard {
-        let clip = row_clip(s, row_data);
-        return row_icon_with_clip(s, row_data, selected, clip.as_ref());
+        return with_row_clip(s, row_data, |clip| {
+            row_icon_with_clip(s, row_data, selected, Some(clip))
+        })
+        .unwrap_or_else(|| row_icon_with_clip(s, row_data, selected, None));
     }
     row_icon_with_clip(s, row_data, selected, None)
 }

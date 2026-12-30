@@ -191,7 +191,62 @@ fn markdown_table_row(cells: &[Vec<crate::markdown::Inline>], header: bool, mute
     row_el
 }
 
+const MAX_MARKDOWN_CACHE: usize = 16;
+const MAX_MARKDOWN_CACHE_BYTES: usize = 512 * 1024;
+const MAX_MARKDOWN_ENTRY_BYTES: usize = 128 * 1024;
+
+#[derive(Default)]
+struct MarkdownCache {
+    entries: std::collections::VecDeque<(String, std::sync::Arc<crate::markdown::MarkdownDoc>)>,
+    total_bytes: usize,
+}
+
+thread_local! {
+    static MARKDOWN_CACHE: std::cell::RefCell<MarkdownCache> =
+        const { std::cell::RefCell::new(MarkdownCache {
+            entries: std::collections::VecDeque::new(),
+            total_bytes: 0,
+        }) };
+}
+
+pub(crate) fn clear_markdown_cache() {
+    MARKDOWN_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.entries.clear();
+        cache.total_bytes = 0;
+    });
+}
+
+fn cached_markdown_doc(body: &str) -> std::sync::Arc<crate::markdown::MarkdownDoc> {
+    if body.len() > MAX_MARKDOWN_ENTRY_BYTES {
+        return std::sync::Arc::new(crate::markdown::parse(body));
+    }
+    MARKDOWN_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some(pos) = cache.entries.iter().position(|(src, _)| src == body) {
+            let entry = cache.entries.remove(pos).expect("checked cache position");
+            let doc = std::sync::Arc::clone(&entry.1);
+            cache.entries.push_back(entry);
+            return doc;
+        }
+        let doc = std::sync::Arc::new(crate::markdown::parse(body));
+        while cache.entries.len() >= MAX_MARKDOWN_CACHE
+            || cache.total_bytes + body.len() > MAX_MARKDOWN_CACHE_BYTES
+        {
+            let Some((old, _)) = cache.entries.pop_front() else {
+                break;
+            };
+            cache.total_bytes = cache.total_bytes.saturating_sub(old.len());
+        }
+        cache.total_bytes = cache.total_bytes.saturating_add(body.len());
+        cache
+            .entries
+            .push_back((body.to_owned(), std::sync::Arc::clone(&doc)));
+        doc
+    })
+}
+
 pub(crate) fn markdown_view(body: &str) -> El {
-    let doc = crate::markdown::parse(body);
+    let doc = cached_markdown_doc(body);
     markdown_blocks_el(&doc.blocks, 0.0, false)
 }

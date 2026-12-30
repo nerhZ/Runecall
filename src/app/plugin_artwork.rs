@@ -8,11 +8,10 @@ use crate::plugins::artwork::PluginArtworkResult;
 use crate::plugins::artwork::artwork_cache_key;
 use crate::plugins::artwork::marketplace_icon_cache_key;
 use crate::plugins::artwork::marketplace_icon_network_host;
-use crate::plugins::store::PluginStore;
 use rune::Pixels;
 use rune::Tx;
 use runecall_plugin_proto::ui::IconSource;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 impl AppState {
@@ -42,13 +41,13 @@ impl AppState {
         if let Some(entry) = view.top() {
             match &entry.view {
                 runecall_plugin_proto::ui::View::List(list) => {
-                    if let Some(item) = view.selected_list_item()
-                        && let Some(detail) = item.detail
+                    if let Some(item) = view.selected_list_item_ref()
+                        && let Some(detail) = item.detail.as_ref()
                     {
                         if let Some(image) = &detail.image {
                             push_icon(&mut requests, &Some(image.clone()), 480, 360, true);
                         }
-                        for meta in detail.metadata {
+                        for meta in &detail.metadata {
                             if let runecall_plugin_proto::ui::MetadataItem::TagList {
                                 tags, ..
                             } = meta
@@ -79,8 +78,8 @@ impl AppState {
                     }
                 }
                 runecall_plugin_proto::ui::View::Grid(grid) => {
-                    if let Some(item) = view.selected_grid_item()
-                        && let Some(detail) = item.detail
+                    if let Some(item) = view.selected_grid_item_ref()
+                        && let Some(detail) = item.detail.as_ref()
                         && let Some(image) = &detail.image
                     {
                         push_icon(&mut requests, &Some(image.clone()), 480, 360, true);
@@ -90,29 +89,31 @@ impl AppState {
                         runecall_plugin_proto::ui::GridAspect::Portrait2x3 => (240, 360),
                         runecall_plugin_proto::ui::GridAspect::Landscape16x9 => (360, 203),
                     };
-                    let sections = view.filtered_grid_items();
-                    let items: Vec<_> = sections
-                        .iter()
-                        .flat_map(|section| section.items.iter())
-                        .collect();
+                    let indices = entry.grid_item_indices();
                     let columns = crate::plugins::ui_state::effective_grid_columns(grid.columns);
                     let window = 64usize;
                     let scroll_row = (entry.scroll.offset() / 160.0).floor() as usize;
                     let scroll_start = scroll_row.saturating_sub(1) * columns;
                     let sel_start = (entry.selected_index / columns).saturating_sub(1) * columns;
                     for start in [scroll_start, sel_start] {
-                        let end = start.saturating_add(window).min(items.len());
+                        let end = start.saturating_add(window).min(indices.len());
                         let start = start.min(end);
-                        for item in &items[start..end] {
-                            push_icon(
-                                &mut requests,
-                                &Some(item.image.clone()),
-                                width,
-                                height,
-                                false,
-                            );
-                            if let Some(badge) = &item.badge {
-                                push_icon(&mut requests, &badge.icon, 64, 64, false);
+                        for &(section_index, item_index) in &indices[start..end] {
+                            if let Some(item) = grid
+                                .sections
+                                .get(section_index)
+                                .and_then(|section| section.items.get(item_index))
+                            {
+                                push_icon(
+                                    &mut requests,
+                                    &Some(item.image.clone()),
+                                    width,
+                                    height,
+                                    false,
+                                );
+                                if let Some(badge) = &item.badge {
+                                    push_icon(&mut requests, &badge.icon, 64, 64, false);
+                                }
                             }
                         }
                     }
@@ -132,6 +133,23 @@ impl AppState {
             }
         }
         if requests.is_empty() {
+            return;
+        }
+        // Filter against caches and deduplicate before looking up plugin metadata.
+        let mut seen = HashSet::with_capacity(requests.len());
+        let mut uncached = Vec::new();
+        for (source, max_width, max_height, priority) in requests {
+            let key = artwork_cache_key(&plugin_id, &source, max_width, max_height);
+            if self.plugins.artwork.contains_key(&key)
+                || self.plugins.artwork_pending.contains(&key)
+                || self.plugins.artwork_failed.contains(&key)
+                || !seen.insert(key.clone())
+            {
+                continue;
+            }
+            uncached.push((key, source, max_width, max_height, priority));
+        }
+        if uncached.is_empty() {
             return;
         }
         let Some((permissions, plugin_dir, preferences)) = self
@@ -155,19 +173,9 @@ impl AppState {
             .clone()
             .unwrap_or_else(|| std::env::temp_dir().join("runecall-plugin-cache"))
             .join(&plugin_id);
-        let mut fs_vars = crate::plugins::default_fs_vars(Some(&plugin_dir));
         let plugin_paths = PluginPaths::from_state_paths(&self.paths);
-        let store = PluginStore::new(plugin_paths.clone());
-        crate::plugins::merge_preference_fs_vars(&mut fs_vars, &store, &plugin_id, &preferences);
         let generation = self.plugins.artwork_generation;
-        for (source, max_width, max_height, priority) in requests {
-            let key = artwork_cache_key(&plugin_id, &source, max_width, max_height);
-            if self.plugins.artwork.contains_key(&key)
-                || self.plugins.artwork_pending.contains(&key)
-                || self.plugins.artwork_failed.contains(&key)
-            {
-                continue;
-            }
+        for (key, source, max_width, max_height, priority) in uncached {
             self.plugins.artwork_pending.insert(key.clone());
             self.host.load_plugin_artwork(PluginArtworkRequest {
                 generation,
@@ -180,7 +188,7 @@ impl AppState {
                 permissions: permissions.clone(),
                 cache_dir: cache_dir.clone(),
                 plugin_dir: plugin_dir.clone(),
-                fs_vars: fs_vars.clone(),
+                fs_vars: HashMap::new(),
                 preferences: preferences.clone(),
                 plugin_paths: plugin_paths.clone(),
                 priority,
@@ -199,27 +207,38 @@ impl AppState {
         self.plugins.marketplace.icon_failed.insert(key);
     }
 
+    /// Resolve Marketplace artwork when the caller already computed the cache key.
+    pub fn marketplace_icon_for_key(
+        &self,
+        plugin_id: &str,
+        icon_key: Option<&str>,
+        installed: bool,
+    ) -> Option<(&Pixels, bool)> {
+        if let Some(key) = icon_key
+            && let Some(pixels) = self.plugins.marketplace.icons.get(key)
+        {
+            return Some((
+                pixels,
+                self.plugins.marketplace.icon_monochrome.contains(key),
+            ));
+        }
+        if installed {
+            return self.plugin_icon_for(plugin_id, None);
+        }
+        None
+    }
+
     /// Resolve Marketplace artwork in display order: registry icon, installed icon, then None
     /// for the view's monogram fallback.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn marketplace_icon_for(
         &self,
         plugin_id: &str,
         icon_url: Option<&str>,
         installed: bool,
     ) -> Option<(&Pixels, bool)> {
-        if let Some(icon_url) = icon_url {
-            let key = marketplace_icon_cache_key(plugin_id, icon_url);
-            if let Some(pixels) = self.plugins.marketplace.icons.get(&key) {
-                return Some((
-                    pixels,
-                    self.plugins.marketplace.icon_monochrome.contains(&key),
-                ));
-            }
-        }
-        if installed {
-            return self.plugin_icon_for(plugin_id, None);
-        }
-        None
+        let key = icon_url.map(|url| marketplace_icon_cache_key(plugin_id, url));
+        self.marketplace_icon_for_key(plugin_id, key.as_deref(), installed)
     }
 
     /// Queue one registry icon when its Marketplace card mounts. The exact URL host is the
@@ -283,10 +302,12 @@ impl AppState {
         };
         let monochrome = crate::plugins::artwork::normalize_monochrome_light_icon(&mut rgba);
         const MAX_CACHED_MARKETPLACE_ICONS: usize = 128;
-        self.plugins
-            .marketplace
-            .icon_order
-            .retain(|existing| existing != &result.key);
+        if self.plugins.marketplace.icons.contains_key(&result.key) {
+            self.plugins
+                .marketplace
+                .icon_order
+                .retain(|existing| existing != &result.key);
+        }
         self.plugins.marketplace.icons.remove(&result.key);
         self.plugins.marketplace.icon_monochrome.remove(&result.key);
         while self.plugins.marketplace.icons.len() >= MAX_CACHED_MARKETPLACE_ICONS {
@@ -333,20 +354,17 @@ impl AppState {
             self.plugins.artwork_failed.insert(result.key);
             return;
         };
-        const MAX_CACHED_ARTWORK: usize = 256;
-        self.plugins
-            .artwork_order
-            .retain(|existing| existing != &result.key);
-        while self.plugins.artwork.len() >= MAX_CACHED_ARTWORK {
-            let Some(oldest) = self.plugins.artwork_order.pop_front() else {
-                break;
-            };
-            self.plugins.artwork.remove(&oldest);
+        let entry_bytes = rgba.len();
+        if entry_bytes > crate::app::PluginsState::MAX_CACHED_ARTWORK_BYTES {
+            return;
         }
-        self.plugins.artwork_order.push_back(result.key.clone());
-        self.plugins
-            .artwork
-            .insert(result.key, Pixels::from_rgba(width, height, rgba));
+        if !self.plugins.insert_artwork(
+            result.key,
+            Pixels::from_rgba(width, height, rgba),
+            entry_bytes,
+        ) {
+            return;
+        }
         self.animate_if_enabled(tx);
     }
 }

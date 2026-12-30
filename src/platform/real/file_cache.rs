@@ -147,7 +147,12 @@ pub(super) fn flush_file_index_cache(cache: &FileIndexCacheSlot, index_lock: &Mu
         return;
     }
     match result {
-        Ok(()) => state.dirty = false,
+        Ok(()) => {
+            state.dirty = false;
+            // Release the normalized path B-tree once flushed so idle RAM drops back down;
+            // a later watcher burst rebuilds it lazily.
+            state.keys = None;
+        }
         Err(err) => {
             // Retry after another debounce window instead of spinning on every loop.
             state.last_change = Instant::now();

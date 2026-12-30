@@ -355,10 +355,7 @@ pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<(), String> {
         return Err("expected SHA-256 must be exactly 64 hexadecimal characters".to_owned());
     }
     let digest = Sha256::digest(bytes);
-    let actual = digest
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let actual = crate::plugins::artwork::hex_encode(&digest);
     if actual.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {
@@ -442,12 +439,6 @@ struct ZipCentralEntry {
     compressed_size: u64,
     uncompressed_size: u64,
     local_offset: u64,
-}
-
-struct ExtractedEntry {
-    path: String,
-    is_dir: bool,
-    data: Vec<u8>,
 }
 
 fn le_u16(bytes: &[u8], offset: usize) -> Option<u16> {
@@ -618,145 +609,157 @@ fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipCentralEntry>, String>
     Ok(entries)
 }
 
-fn extract_zip_entries(bytes: &[u8]) -> Result<Vec<ExtractedEntry>, String> {
-    let central = parse_central_directory(bytes)?;
-    let mut entries = Vec::with_capacity(central.len());
-    let mut total_extracted = 0u64;
-    for entry in central {
-        if entry.is_dir {
-            entries.push(ExtractedEntry {
-                path: entry.path,
-                is_dir: true,
-                data: Vec::new(),
-            });
-            continue;
-        }
-        let local_offset = usize::try_from(entry.local_offset)
-            .map_err(|_| "ZIP local header offset is too large".to_owned())?;
-        if local_offset
-            .checked_add(30)
-            .is_none_or(|end| end > bytes.len())
-        {
-            return Err(format!(
-                "ZIP local header for `{}` is out of bounds",
-                entry.path
-            ));
-        }
-        if le_u32(bytes, local_offset) != Some(LOCAL_SIG) {
-            return Err(format!(
-                "ZIP local header for `{}` has an invalid signature",
-                entry.path
-            ));
-        }
-        let local_flags = le_u16(bytes, local_offset + 6).unwrap_or(0);
-        if local_flags & 0x0001 != 0 || local_flags & 0x0040 != 0 {
-            return Err("encrypted ZIP entries are not supported".to_owned());
-        }
-        let local_method = le_u16(bytes, local_offset + 8).unwrap_or(0);
-        if local_method != entry.method {
-            return Err(format!(
-                "ZIP local and central compression methods differ for `{}`",
-                entry.path
-            ));
-        }
-        let local_name_len = le_u16(bytes, local_offset + 26).unwrap_or(0) as usize;
-        let local_extra_len = le_u16(bytes, local_offset + 28).unwrap_or(0) as usize;
-        let local_name_start = local_offset + 30;
-        let local_name_end = local_name_start
-            .checked_add(local_name_len)
-            .ok_or_else(|| "ZIP local header name overflow".to_owned())?;
-        let data_start = local_name_end
-            .checked_add(local_extra_len)
-            .ok_or_else(|| "ZIP local header extra-field overflow".to_owned())?;
-        if data_start > bytes.len() {
-            return Err(format!(
-                "ZIP local header for `{}` is truncated",
-                entry.path
-            ));
-        }
-        let local_name = bytes
-            .get(local_name_start..local_name_end)
-            .ok_or_else(|| "ZIP local header name is out of bounds".to_owned())?;
-        if local_name != entry.raw_name.as_bytes() {
-            return Err(format!(
-                "ZIP local and central entry names differ for `{}`",
-                entry.path
-            ));
-        }
-        let compressed_size = usize::try_from(entry.compressed_size)
-            .map_err(|_| "ZIP compressed entry is too large".to_owned())?;
-        let data_end = data_start
-            .checked_add(compressed_size)
-            .ok_or_else(|| "ZIP entry data size overflow".to_owned())?;
-        if data_end > bytes.len() {
-            return Err(format!(
-                "ZIP compressed data for `{}` is truncated",
-                entry.path
-            ));
-        }
-        let compressed = &bytes[data_start..data_end];
-        let mut data = match entry.method {
-            0 => {
-                if entry.compressed_size != entry.uncompressed_size {
-                    return Err(format!(
-                        "stored ZIP entry `{}` has mismatched sizes",
-                        entry.path
-                    ));
-                }
-                compressed.to_vec()
+fn stream_zip_entry_to_file(
+    bytes: &[u8],
+    entry: &ZipCentralEntry,
+    target: &Path,
+    total_extracted: &mut u64,
+    scratch: &mut [u8],
+) -> Result<(), String> {
+    use std::io::Write;
+    let local_offset = usize::try_from(entry.local_offset)
+        .map_err(|_| "ZIP local header offset is too large".to_owned())?;
+    if local_offset
+        .checked_add(30)
+        .is_none_or(|end| end > bytes.len())
+    {
+        return Err(format!(
+            "ZIP local header for `{}` is out of bounds",
+            entry.path
+        ));
+    }
+    if le_u32(bytes, local_offset) != Some(LOCAL_SIG) {
+        return Err(format!(
+            "ZIP local header for `{}` has an invalid signature",
+            entry.path
+        ));
+    }
+    let local_flags = le_u16(bytes, local_offset + 6).unwrap_or(0);
+    if local_flags & 0x0001 != 0 || local_flags & 0x0040 != 0 {
+        return Err("encrypted ZIP entries are not supported".to_owned());
+    }
+    let local_method = le_u16(bytes, local_offset + 8).unwrap_or(0);
+    if local_method != entry.method {
+        return Err(format!(
+            "ZIP local and central compression methods differ for `{}`",
+            entry.path
+        ));
+    }
+    let local_name_len = le_u16(bytes, local_offset + 26).unwrap_or(0) as usize;
+    let local_extra_len = le_u16(bytes, local_offset + 28).unwrap_or(0) as usize;
+    let local_name_start = local_offset + 30;
+    let local_name_end = local_name_start
+        .checked_add(local_name_len)
+        .ok_or_else(|| "ZIP local header name overflow".to_owned())?;
+    let data_start = local_name_end
+        .checked_add(local_extra_len)
+        .ok_or_else(|| "ZIP local header extra-field overflow".to_owned())?;
+    if data_start > bytes.len() {
+        return Err(format!(
+            "ZIP local header for `{}` is truncated",
+            entry.path
+        ));
+    }
+    let local_name = bytes
+        .get(local_name_start..local_name_end)
+        .ok_or_else(|| "ZIP local header name is out of bounds".to_owned())?;
+    if local_name != entry.raw_name.as_bytes() {
+        return Err(format!(
+            "ZIP local and central entry names differ for `{}`",
+            entry.path
+        ));
+    }
+    let compressed_size = usize::try_from(entry.compressed_size)
+        .map_err(|_| "ZIP compressed entry is too large".to_owned())?;
+    let data_end = data_start
+        .checked_add(compressed_size)
+        .ok_or_else(|| "ZIP entry data size overflow".to_owned())?;
+    if data_end > bytes.len() {
+        return Err(format!(
+            "ZIP compressed data for `{}` is truncated",
+            entry.path
+        ));
+    }
+    let compressed = &bytes[data_start..data_end];
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
+    }
+    let mut file = fs::File::create(target)
+        .map_err(|err| format!("could not write {}: {err}", target.display()))?;
+    let mut hasher = crc32fast::Hasher::new();
+    let mut written = 0u64;
+    match entry.method {
+        0 => {
+            if entry.compressed_size != entry.uncompressed_size {
+                return Err(format!(
+                    "stored ZIP entry `{}` has mismatched sizes",
+                    entry.path
+                ));
             }
-            8 => {
-                let remaining = MAX_EXTRACT_TOTAL_BYTES.saturating_sub(total_extracted);
-                let mut decoder = DeflateDecoder::new(compressed);
-                let mut limited = (&mut decoder).take(remaining.saturating_add(1));
-                let mut decoded = Vec::new();
-                limited
-                    .read_to_end(&mut decoded)
+            let remaining = MAX_EXTRACT_TOTAL_BYTES.saturating_sub(*total_extracted);
+            if compressed.len() as u64 > remaining {
+                return Err(format!(
+                    "ZIP archive expands beyond the {} MiB limit",
+                    MAX_EXTRACT_TOTAL_BYTES / (1024 * 1024)
+                ));
+            }
+            hasher.update(compressed);
+            file.write_all(compressed)
+                .map_err(|err| format!("could not write {}: {err}", target.display()))?;
+            written = compressed.len() as u64;
+        }
+        8 => {
+            let remaining = MAX_EXTRACT_TOTAL_BYTES.saturating_sub(*total_extracted);
+            let mut decoder = DeflateDecoder::new(compressed);
+            loop {
+                let n = decoder
+                    .read(scratch)
                     .map_err(|err| format!("could not inflate `{}`: {err}", entry.path))?;
-                if decoded.len() as u64 > remaining {
+                if n == 0 {
+                    break;
+                }
+                written = written
+                    .checked_add(n as u64)
+                    .ok_or_else(|| "ZIP archive uncompressed size overflow".to_owned())?;
+                if written > remaining {
                     return Err(format!(
                         "ZIP archive expands beyond the {} MiB limit",
                         MAX_EXTRACT_TOTAL_BYTES / (1024 * 1024)
                     ));
                 }
-                decoded
+                hasher.update(&scratch[..n]);
+                file.write_all(&scratch[..n])
+                    .map_err(|err| format!("could not write {}: {err}", target.display()))?;
             }
-            _ => unreachable!("method validated while parsing the central directory"),
-        };
-        if data.len() as u64 != entry.uncompressed_size {
-            return Err(format!(
-                "ZIP entry `{}` has an unexpected uncompressed size",
-                entry.path
-            ));
         }
-        let mut hasher = crc32fast::Hasher::new();
-        hasher.update(&data);
-        if hasher.finalize() != entry.crc {
-            return Err(format!(
-                "ZIP entry `{}` failed its CRC-32 check",
-                entry.path
-            ));
-        }
-        total_extracted = total_extracted
-            .checked_add(data.len() as u64)
-            .ok_or_else(|| "ZIP archive uncompressed size overflow".to_owned())?;
-        if total_extracted > MAX_EXTRACT_TOTAL_BYTES {
-            return Err(format!(
-                "ZIP archive expands beyond the {} MiB limit",
-                MAX_EXTRACT_TOTAL_BYTES / (1024 * 1024)
-            ));
-        }
-        data.shrink_to_fit();
-        entries.push(ExtractedEntry {
-            path: entry.path,
-            is_dir: false,
-            data,
-        });
+        _ => unreachable!("method validated while parsing the central directory"),
     }
-    Ok(entries)
+    if written != entry.uncompressed_size {
+        return Err(format!(
+            "ZIP entry `{}` has an unexpected uncompressed size",
+            entry.path
+        ));
+    }
+    if hasher.finalize() != entry.crc {
+        return Err(format!(
+            "ZIP entry `{}` failed its CRC-32 check",
+            entry.path
+        ));
+    }
+    *total_extracted = total_extracted
+        .checked_add(written)
+        .ok_or_else(|| "ZIP archive uncompressed size overflow".to_owned())?;
+    if *total_extracted > MAX_EXTRACT_TOTAL_BYTES {
+        return Err(format!(
+            "ZIP archive expands beyond the {} MiB limit",
+            MAX_EXTRACT_TOTAL_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
 }
 
-fn wrapper_prefix(entries: &[ExtractedEntry]) -> Result<Option<String>, String> {
+fn wrapper_prefix_central(entries: &[ZipCentralEntry]) -> Result<Option<String>, String> {
     if entries
         .iter()
         .any(|entry| !entry.is_dir && entry.path == "plugin.toml")
@@ -853,9 +856,30 @@ pub fn extract_verified_plugin_zip_with_constraints(
         return Err("invalid plugin id".to_owned());
     }
     verify_sha256(zip_bytes, expected_sha256)?;
-    let entries = extract_zip_entries(zip_bytes)?;
-    let strip_prefix = wrapper_prefix(&entries)?;
-    if !entries.iter().any(|entry| {
+    extract_preverified_plugin_zip_with_constraints(
+        zip_bytes,
+        expected_plugin_id,
+        expected_version,
+        max_allowed_surface,
+        plugins_dir,
+    )
+}
+
+/// Extract a plugin ZIP whose SHA-256 digest was already verified by the caller, streaming
+/// entries straight into staging to avoid buffering the full unpacked archive in memory.
+pub(crate) fn extract_preverified_plugin_zip_with_constraints(
+    zip_bytes: &[u8],
+    expected_plugin_id: &str,
+    expected_version: Option<&str>,
+    max_allowed_surface: Option<&ApprovedPluginSurface>,
+    plugins_dir: &Path,
+) -> Result<PathBuf, String> {
+    if !crate::plugins::valid_plugin_id(expected_plugin_id) {
+        return Err("invalid plugin id".to_owned());
+    }
+    let central = parse_central_directory(zip_bytes)?;
+    let strip_prefix = wrapper_prefix_central(&central)?;
+    if !central.iter().any(|entry| {
         !entry.is_dir
             && strip_prefix
                 .as_deref()
@@ -877,7 +901,9 @@ pub fn extract_verified_plugin_zip_with_constraints(
     fs::create_dir(&staging)
         .map_err(|err| format!("could not create plugin staging folder: {err}"))?;
     let result = (|| -> Result<PathBuf, String> {
-        for entry in &entries {
+        let mut total_extracted = 0u64;
+        let mut scratch = vec![0u8; 64 * 1024];
+        for entry in &central {
             let relative = match &strip_prefix {
                 Some(prefix) => {
                     if let Some(rest) = entry.path.strip_prefix(prefix) {
@@ -900,12 +926,13 @@ pub fn extract_verified_plugin_zip_with_constraints(
                 fs::create_dir_all(&target)
                     .map_err(|err| format!("could not create {}: {err}", target.display()))?;
             } else {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|err| format!("could not create {}: {err}", parent.display()))?;
-                }
-                fs::write(&target, &entry.data)
-                    .map_err(|err| format!("could not write {}: {err}", target.display()))?;
+                stream_zip_entry_to_file(
+                    zip_bytes,
+                    entry,
+                    &target,
+                    &mut total_extracted,
+                    &mut scratch,
+                )?;
             }
         }
         let manifest_path = staging.join("plugin.toml");

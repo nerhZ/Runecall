@@ -141,18 +141,18 @@ pub(super) fn artwork_pixels<'a>(
     source: &IconSource,
     max_width: u32,
     max_height: u32,
-) -> Option<&'a rune::Pixels> {
+) -> Option<(String, &'a rune::Pixels)> {
     if !matches!(source, IconSource::Url(_) | IconSource::File(_)) {
         return None;
     }
     let key = artwork_cache_key(plugin_id, source, max_width, max_height);
     if let Some(pixels) = s.plugins.artwork.get(&key) {
-        return Some(pixels);
+        return Some((key, pixels));
     }
     for bucket in ["lg", "md", "sm"] {
         let fallback_key = artwork_cache_key_for_bucket(plugin_id, source, bucket);
         if let Some(pixels) = s.plugins.artwork.get(&fallback_key) {
-            return Some(pixels);
+            return Some((key, pixels));
         }
     }
     None
@@ -188,7 +188,7 @@ pub(super) fn plugin_icon_el(
     };
     match &icon.source {
         IconSource::Url(_) | IconSource::File(_) => {
-            if let Some(pixels) = artwork_pixels(s, plugin_id, &icon.source, 64, 64) {
+            if let Some((_, pixels)) = artwork_pixels(s, plugin_id, &icon.source, 64, 64) {
                 return el()
                     .size(size, size)
                     .radius(radius)

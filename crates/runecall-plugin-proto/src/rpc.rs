@@ -233,12 +233,76 @@ impl fmt::Display for RpcError {
 
 impl std::error::Error for RpcError {}
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum RpcMessage {
     Request(RpcRequest),
     Response(RpcResponse),
     Notification(RpcNotification),
+}
+
+impl<'de> Deserialize<'de> for RpcMessage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mut map = serde_json::Map::<String, Value>::deserialize(deserializer)?;
+        let jsonrpc = match map.remove("jsonrpc") {
+            Some(Value::String(s)) => s,
+            Some(_) => {
+                return Err(serde::de::Error::custom(
+                    "JSON-RPC field `jsonrpc` must be a string",
+                ));
+            }
+            None => return Err(serde::de::Error::missing_field("jsonrpc")),
+        };
+        // Follow the previous untagged fallback order (Request -> Response -> Notification) so
+        // extra null or malformed `id`/`method` fields remain ignored when another variant matches.
+        let valid_id = map.get("id").and_then(|v| RpcId::deserialize(v).ok());
+        let valid_method = map.get("method").and_then(Value::as_str).map(str::to_owned);
+        if let (Some(id), Some(method)) = (valid_id.clone(), valid_method.clone()) {
+            let params = map.remove("params").unwrap_or(Value::Null);
+            return Ok(Self::Request(RpcRequest {
+                jsonrpc,
+                id,
+                method,
+                params,
+            }));
+        }
+        if let Some(id) = valid_id
+            && map.contains_key("result") != map.contains_key("error")
+        {
+            if let Some(error_val) = map.get("error") {
+                if let Ok(error) = serde_json::from_value::<RpcError>(error_val.clone()) {
+                    return Ok(Self::Response(RpcResponse {
+                        jsonrpc,
+                        id,
+                        result: None,
+                        error: Some(error),
+                    }));
+                }
+            } else {
+                let result = map.remove("result");
+                return Ok(Self::Response(RpcResponse {
+                    jsonrpc,
+                    id,
+                    result,
+                    error: None,
+                }));
+            }
+        }
+        if let Some(method) = valid_method {
+            let params = map.remove("params").unwrap_or(Value::Null);
+            return Ok(Self::Notification(RpcNotification {
+                jsonrpc,
+                method,
+                params,
+            }));
+        }
+        Err(serde::de::Error::custom(
+            "JSON-RPC message did not match request, response, or notification",
+        ))
+    }
 }
 
 impl RpcMessage {
@@ -622,19 +686,57 @@ impl fmt::Display for FramingError {
 
 impl std::error::Error for FramingError {}
 
-pub fn encode_line(message: &RpcMessage) -> Result<String, FramingError> {
-    let json = serde_json::to_string(message)
-        .map_err(|error| FramingError::Serialize(error.to_string()))?;
-    if json.contains('\n') || json.contains('\r') {
+fn finish_encoded_line(buf: &mut Vec<u8>) -> Result<(), FramingError> {
+    if buf.contains(&b'\n') || buf.contains(&b'\r') {
         return Err(FramingError::EmbeddedNewline);
     }
-    if json.len() > MAX_MESSAGE_BYTES {
+    if buf.len() > MAX_MESSAGE_BYTES {
         return Err(FramingError::TooLarge {
-            len: json.len(),
+            len: buf.len(),
             max: MAX_MESSAGE_BYTES,
         });
     }
-    Ok(format!("{json}\n"))
+    buf.push(b'\n');
+    Ok(())
+}
+
+/// Serialize `message` directly into a reusable byte buffer with trailing `\n`.
+pub fn encode_line_into(message: &RpcMessage, buf: &mut Vec<u8>) -> Result<(), FramingError> {
+    buf.clear();
+    serde_json::to_writer(&mut *buf, message)
+        .map_err(|error| FramingError::Serialize(error.to_string()))?;
+    finish_encoded_line(buf)
+}
+
+/// Serialize a notification directly from a typed payload without building a `Value` DOM.
+pub fn encode_notification_into<T: Serialize>(
+    method: &str,
+    params: &T,
+    buf: &mut Vec<u8>,
+) -> Result<(), FramingError> {
+    #[derive(Serialize)]
+    struct BorrowedNotification<'a, P> {
+        jsonrpc: &'static str,
+        method: &'a str,
+        params: &'a P,
+    }
+    buf.clear();
+    serde_json::to_writer(
+        &mut *buf,
+        &BorrowedNotification {
+            jsonrpc: JSONRPC_VERSION,
+            method,
+            params,
+        },
+    )
+    .map_err(|error| FramingError::Serialize(error.to_string()))?;
+    finish_encoded_line(buf)
+}
+
+pub fn encode_line(message: &RpcMessage) -> Result<String, FramingError> {
+    let mut buf = Vec::new();
+    encode_line_into(message, &mut buf)?;
+    String::from_utf8(buf).map_err(|error| FramingError::Serialize(error.to_string()))
 }
 
 pub fn decode_line(line: &str) -> Result<RpcMessage, FramingError> {
@@ -701,10 +803,13 @@ impl From<FramingError> for ReadFrameError {
     }
 }
 
-pub fn read_framed_line<R: BufRead>(reader: &mut R) -> Result<Option<RpcMessage>, ReadFrameError> {
-    let mut buf = Vec::new();
-    let n =
-        std::io::Read::take(reader, (MAX_MESSAGE_BYTES + 2) as u64).read_until(b'\n', &mut buf)?;
+/// Read one framed JSON-RPC message using a reusable byte buffer.
+pub fn read_framed_line_into<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> Result<Option<RpcMessage>, ReadFrameError> {
+    buf.clear();
+    let n = std::io::Read::take(reader, (MAX_MESSAGE_BYTES + 2) as u64).read_until(b'\n', buf)?;
     if n == 0 {
         return Ok(None);
     }
@@ -714,11 +819,14 @@ pub fn read_framed_line<R: BufRead>(reader: &mut R) -> Result<Option<RpcMessage>
             max: MAX_MESSAGE_BYTES,
         }));
     }
-    let text = String::from_utf8(buf)
+    let text = std::str::from_utf8(buf)
         .map_err(|error| ReadFrameError::Framing(FramingError::Deserialize(error.to_string())))?;
-    decode_line(&text)
-        .map(Some)
-        .map_err(ReadFrameError::Framing)
+    decode_line(text).map(Some).map_err(ReadFrameError::Framing)
+}
+
+pub fn read_framed_line<R: BufRead>(reader: &mut R) -> Result<Option<RpcMessage>, ReadFrameError> {
+    let mut buf = Vec::new();
+    read_framed_line_into(reader, &mut buf)
 }
 
 #[cfg(test)]
@@ -1057,5 +1165,15 @@ mod tests {
         let null_result: RpcResponse =
             serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"result":null}"#).unwrap();
         assert_eq!(null_result.result, Some(Value::Null));
+
+        // Matches previous untagged fallback behavior when extra malformed fields exist.
+        assert!(matches!(
+            decode_line(r#"{"jsonrpc":"2.0","method":"event.search_changed","id":null}"#).unwrap(),
+            RpcMessage::Notification(n) if n.method == "event.search_changed"
+        ));
+        assert!(matches!(
+            decode_line(r#"{"jsonrpc":"2.0","id":1,"result":{},"method":null}"#).unwrap(),
+            RpcMessage::Response(r) if r.id == RpcId::Int(1)
+        ));
     }
 }

@@ -102,6 +102,72 @@ fn plugin_artwork_negative_cache_and_lru_eviction() {
     assert!(!rt.state.plugins.artwork.contains_key("art-3"));
     assert!(rt.state.plugins.artwork.contains_key("art-4"));
     assert!(rt.state.plugins.artwork.contains_key("art-259"));
+    assert_eq!(rt.state.plugins.artwork_bytes, 256 * 4);
+    assert_eq!(rt.state.plugins.artwork_sizes.len(), 256);
+    assert_eq!(rt.state.plugins.artwork_order_len(), 256);
+
+    // An oversized entry above the 48 MiB cap must be skipped without evicting cached entries.
+    rt.update(|s, tx| {
+        s.finish_plugin_artwork(
+            PluginArtworkResult {
+                generation: s.plugins.artwork_generation,
+                lifecycle: crate::plugins::artwork::ArtworkLifecycle::Plugin,
+                key: "oversized".into(),
+                pixels: Some((
+                    1,
+                    1,
+                    vec![0u8; crate::app::PluginsState::MAX_CACHED_ARTWORK_BYTES + 4],
+                )),
+            },
+            tx,
+        );
+    });
+    assert!(!rt.state.plugins.artwork.contains_key("oversized"));
+    assert_eq!(rt.state.plugins.artwork.len(), 256);
+    assert_eq!(rt.state.plugins.artwork_bytes, 256 * 4);
+    assert!(rt.state.plugins.artwork.contains_key("art-4"));
+    assert!(rt.state.plugins.artwork.contains_key("art-259"));
+}
+
+#[test]
+fn apply_demo_clears_all_artwork_companion_collections() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        s.plugins.insert_artwork(
+            "demo-old".into(),
+            rune::Pixels::from_rgba(1, 1, vec![1, 2, 3, 255]),
+            4,
+        );
+        s.plugins.artwork_pending.insert("pending-old".into());
+        s.plugins.artwork_failed.insert("failed-old".into());
+        crate::fixtures::apply_demo(s);
+    });
+    assert!(rt.state.plugins.artwork.is_empty());
+    assert!(rt.state.plugins.artwork_sizes.is_empty());
+    assert_eq!(rt.state.plugins.artwork_bytes, 0);
+    assert_eq!(rt.state.plugins.artwork_order_len(), 0);
+    assert!(rt.state.plugins.artwork_pending.is_empty());
+    assert!(rt.state.plugins.artwork_failed.is_empty());
+}
+
+#[test]
+fn plugin_grid_scene_tracks_artwork_accounting() {
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| {
+        crate::fixtures::scene_plugin_grid(s);
+    });
+    assert!(!rt.state.plugins.artwork.is_empty());
+    assert_eq!(
+        rt.state.plugins.artwork_sizes.len(),
+        rt.state.plugins.artwork.len()
+    );
+    assert_eq!(
+        rt.state.plugins.artwork_order_len(),
+        rt.state.plugins.artwork.len()
+    );
+    assert!(rt.state.plugins.artwork_bytes > 0);
+    let expected: usize = rt.state.plugins.artwork_sizes.values().sum();
+    assert_eq!(rt.state.plugins.artwork_bytes, expected);
 }
 
 #[test]

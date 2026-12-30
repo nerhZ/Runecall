@@ -62,19 +62,55 @@ pub fn country_for_code(code: &str) -> Option<Country> {
         .find(|country| country.code.eq_ignore_ascii_case(code))
 }
 
+struct HolidayIndex {
+    alias_keys: Vec<(String, &'static str)>,
+    country_keys: Vec<(String, String, Country)>,
+    exact_alias: std::collections::HashMap<String, &'static str>,
+    exact_country: std::collections::HashMap<String, Country>,
+}
+
+fn holiday_index() -> &'static HolidayIndex {
+    static INDEX: std::sync::OnceLock<HolidayIndex> = std::sync::OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut alias_keys = Vec::with_capacity(ALIASES.len());
+        let mut exact_alias = std::collections::HashMap::with_capacity(ALIASES.len());
+        for &(alias, code) in ALIASES {
+            let key = normalize_key(alias);
+            exact_alias.entry(key.clone()).or_insert(code);
+            alias_keys.push((key, code));
+        }
+        let mut country_keys = Vec::with_capacity(COUNTRIES.len());
+        let mut exact_country = std::collections::HashMap::with_capacity(COUNTRIES.len() * 2);
+        for &country in COUNTRIES {
+            let name_key = normalize_key(country.name);
+            let code_key = country.code.to_ascii_lowercase();
+            exact_country.entry(code_key.clone()).or_insert(country);
+            exact_country.entry(name_key.clone()).or_insert(country);
+            country_keys.push((name_key, code_key, country));
+        }
+        HolidayIndex {
+            alias_keys,
+            country_keys,
+            exact_alias,
+            exact_country,
+        }
+    })
+}
+
 /// Whether `input` is a prefix of a known country name, alias, or ISO 3166-1 alpha-2 code.
 pub(crate) fn country_prefix_plausible(input: &str) -> bool {
     let key = normalize_key(input);
     if key.is_empty() {
         return false;
     }
-    ALIASES
+    let idx = holiday_index();
+    idx.alias_keys
         .iter()
-        .any(|(alias, _)| normalize_key(alias).starts_with(&key))
-        || COUNTRIES.iter().any(|country| {
-            normalize_key(country.name).starts_with(&key)
-                || country.code.to_ascii_lowercase().starts_with(&key)
-        })
+        .any(|(alias, _)| alias.starts_with(&key))
+        || idx
+            .country_keys
+            .iter()
+            .any(|(name, code, _)| name.starts_with(&key) || code.starts_with(&key))
 }
 
 /// Resolve a country name, common alias, or ISO 3166-1 alpha-2 code.
@@ -83,15 +119,11 @@ pub fn resolve_country(input: &str) -> Option<Country> {
     if key.is_empty() {
         return None;
     }
-    if let Some((_, code)) = ALIASES
-        .iter()
-        .find(|(alias, _)| normalize_key(alias) == key)
-    {
+    let idx = holiday_index();
+    if let Some(&code) = idx.exact_alias.get(&key) {
         return country_for_code(code);
     }
-    COUNTRIES.iter().copied().find(|country| {
-        country.code.eq_ignore_ascii_case(&key) || normalize_key(country.name) == key
-    })
+    idx.exact_country.get(&key).copied()
 }
 
 /// Fetch the next upcoming public holiday for a country from Nager.Date (keyless).

@@ -53,8 +53,7 @@ pub(super) fn settings_marketplace_icon(
         .icon_url
         .as_deref()
         .map(|icon_url| crate::plugins::artwork::marketplace_icon_cache_key(&plugin.id, icon_url));
-    let artwork =
-        s.marketplace_icon_for(&plugin.id, plugin.icon_url.as_deref(), installed.is_some());
+    let artwork = s.marketplace_icon_for_key(&plugin.id, icon_key.as_deref(), installed.is_some());
     let has_artwork = artwork.is_some();
     let content = if let Some((pixels, monochrome)) = artwork {
         let image = el().size(24.0, 24.0).pixels_fit(pixels, SurfaceFit::Fit);
@@ -101,13 +100,9 @@ pub(super) fn settings_marketplace_icon(
 pub(super) fn settings_marketplace_card(
     s: &AppState,
     plugin: &crate::plugins::marketplace::MarketplacePlugin,
+    installed: Option<&crate::plugins::DiscoveredPlugin>,
 ) -> El {
     use crate::plugins::marketplace::{is_verified_marketplace_plugin, version_is_newer};
-    let installed = s
-        .plugins
-        .installed
-        .iter()
-        .find(|installed| installed.manifest.id == plugin.id);
     let is_dev = installed.is_some_and(|installed| installed.is_dev);
     let is_busy = s.plugins.marketplace.busy_plugin.as_deref() == Some(plugin.id.as_str());
     let verified = is_verified_marketplace_plugin(&s.settings.plugin_registry_url, plugin);
@@ -335,6 +330,18 @@ pub(super) fn settings_marketplace_card(
         .children(blocks)
 }
 
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|win| win.eq_ignore_ascii_case(n))
+}
+
 pub(super) fn settings_plugins_marketplace_tab(s: &AppState) -> El {
     let query = s
         .plugins
@@ -343,6 +350,12 @@ pub(super) fn settings_plugins_marketplace_tab(s: &AppState) -> El {
         .text
         .trim()
         .to_ascii_lowercase();
+    let installed_by_id: std::collections::HashMap<&str, &crate::plugins::DiscoveredPlugin> = s
+        .plugins
+        .installed
+        .iter()
+        .map(|plugin| (plugin.manifest.id.as_str(), plugin))
+        .collect();
     let filtered: Vec<_> = s
         .plugins
         .marketplace
@@ -350,13 +363,13 @@ pub(super) fn settings_plugins_marketplace_tab(s: &AppState) -> El {
         .iter()
         .filter(|plugin| {
             query.is_empty()
-                || plugin.name.to_ascii_lowercase().contains(&query)
-                || plugin.description.to_ascii_lowercase().contains(&query)
-                || plugin.author.to_ascii_lowercase().contains(&query)
+                || contains_ascii_ci(&plugin.name, &query)
+                || contains_ascii_ci(&plugin.description, &query)
+                || contains_ascii_ci(&plugin.author, &query)
                 || plugin
                     .default_keyword
                     .as_deref()
-                    .is_some_and(|keyword| keyword.to_ascii_lowercase().contains(&query))
+                    .is_some_and(|keyword| contains_ascii_ci(keyword, &query))
         })
         .collect();
     let count_label = if s.plugins.marketplace.loading {
@@ -506,12 +519,13 @@ pub(super) fn settings_plugins_marketplace_tab(s: &AppState) -> El {
             ));
     } else {
         for plugin in filtered {
+            let installed = installed_by_id.get(plugin.id.as_str()).copied();
             body = body
                 .child(
                     el().key(format!("marketplace-spacer-{}", plugin.id))
                         .h(14.0),
                 )
-                .child(settings_marketplace_card(s, plugin));
+                .child(settings_marketplace_card(s, plugin, installed));
         }
     }
     body

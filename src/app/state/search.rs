@@ -37,6 +37,10 @@ pub struct SearchState {
     pub(crate) status_hide_at: Option<Instant>,
     pub(in crate::app) snapshot: Option<Arc<SearchSnapshot>>,
     pub(in crate::app) snapshot_dirty: bool,
+    /// True when heavy collections (`catalog`, `usage`, `eval_history`, `plugins`,
+    /// `plugin_indices`) may have changed since `snapshot`; clock/window/live-eval/clipboard-only
+    /// updates leave this false so `build_snapshot()` reuses their existing `Arc`s.
+    pub(in crate::app) snapshot_content_dirty: bool,
     #[cfg(test)]
     pub snapshot_builds: u64,
     #[cfg(test)]

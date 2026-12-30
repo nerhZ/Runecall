@@ -6,7 +6,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -451,6 +451,24 @@ pub fn next_reminder_due(
     next_occurrence(now_unix, hour, minute, repeat)
 }
 
+/// Zero-allocation display bucket matching [`format_reminder_due`] exactly so callers can
+/// detect countdown label transitions without formatting strings.
+pub fn reminder_due_bucket(due_unix: u64, now_unix: u64) -> (u8, u64, u64) {
+    if due_unix <= now_unix {
+        return (0, 0, 0);
+    }
+    let secs = due_unix - now_unix;
+    if secs < 60 {
+        (1, secs, 0)
+    } else if secs < 3600 {
+        (2, secs / 60, 0)
+    } else if secs < 86_400 {
+        (3, secs / 3600, (secs % 3600) / 60)
+    } else {
+        (4, secs / 86_400, (secs % 86_400) / 3600)
+    }
+}
+
 /// Short relative description of a reminder's next firing time.
 pub fn format_reminder_due(due_unix: u64, now_unix: u64) -> String {
     if due_unix <= now_unix {
@@ -615,9 +633,9 @@ impl TimerState {
         clean.saved_at = now_unix;
         clean.timers.truncate(MAX_TIMERS);
         clean.reminders.truncate(MAX_REMINDERS);
-        let json = serde_json::to_string_pretty(&clean)
+        let json = serde_json::to_vec(&clean)
             .map_err(|err| format!("Could not encode timer data: {err}"))?;
-        crate::secure_store::write_encrypted(path, json.as_bytes())
+        crate::secure_store::write_encrypted(path, &json)
     }
 
     pub fn has_running(&self) -> bool {
@@ -628,8 +646,13 @@ impl TimerState {
         self.timers.len() + usize::from(self.stopwatch.is_active()) + self.reminders.len()
     }
 
+    #[cfg(test)]
     pub fn has_reminders(&self) -> bool {
         !self.reminders.is_empty()
+    }
+
+    pub fn next_reminder_due_unix(&self) -> Option<u64> {
+        self.reminders.iter().map(|r| r.due_unix).min()
     }
 
     fn next_reminder_id(&mut self) -> String {
@@ -1157,34 +1180,52 @@ enum TimerSignal {
     Stop,
 }
 
-/// One-second background pulse for live countdown rows and completion notifications. The
-/// worker sleeps without waking while the overlay is hidden with no timer running; `AppState`
-/// wakes it through [`TimerService::set_active`] when visible or when work appears. Tests drive
+/// Background pulse for live countdown rows and completion notifications. The worker parks
+/// indefinitely while hidden with no timers or reminders, ticks every 1 s when visible or a
+/// timer/stopwatch is running, and sleeps until the next reminder due time (capped at 60 s so
+/// wall-clock/DST adjustments stay accurate) when hidden with only reminders.
+/// `AppState` updates the schedule through [`TimerService::set_next_due`]. Tests drive
 /// `AppState::on_background_tick` or `advance_timers` directly.
 pub struct TimerService {
     signal: Sender<TimerSignal>,
-    active: Arc<AtomicBool>,
+    /// 0 = parked, 1 = 1 s interval, >= 2 = Unix timestamp deadline for next reminder.
+    schedule: Arc<std::sync::atomic::AtomicU64>,
 }
+
+const TIMER_PARKED: u64 = 0;
+const TIMER_TICK_1S: u64 = 1;
+const MAX_REMINDER_SLEEP_SECS: u64 = 60;
 
 impl TimerService {
     pub fn spawn(handle: rune::AppHandle<crate::app::AppState>) -> Result<Self, String> {
         let (tx, rx) = mpsc::channel::<TimerSignal>();
-        let active = Arc::new(AtomicBool::new(false));
-        let worker_active = Arc::clone(&active);
+        let schedule = Arc::new(std::sync::atomic::AtomicU64::new(TIMER_PARKED));
+        let worker_schedule = Arc::clone(&schedule);
         std::thread::Builder::new()
             .name("runecall-timers".to_owned())
             .spawn(move || {
                 loop {
-                    let signal = if worker_active.load(Ordering::Acquire) {
-                        match rx.recv_timeout(Duration::from_secs(1)) {
-                            Ok(signal) => Some(signal),
-                            Err(RecvTimeoutError::Timeout) => None,
-                            Err(RecvTimeoutError::Disconnected) => break,
-                        }
-                    } else {
+                    let mode = worker_schedule.load(Ordering::Acquire);
+                    let signal = if mode == TIMER_PARKED {
                         match rx.recv() {
                             Ok(signal) => Some(signal),
                             Err(_) => break,
+                        }
+                    } else {
+                        let wait = if mode == TIMER_TICK_1S {
+                            Duration::from_secs(1)
+                        } else {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            let secs = mode.saturating_sub(now).clamp(1, MAX_REMINDER_SLEEP_SECS);
+                            Duration::from_secs(secs)
+                        };
+                        match rx.recv_timeout(wait) {
+                            Ok(signal) => Some(signal),
+                            Err(RecvTimeoutError::Timeout) => None,
+                            Err(RecvTimeoutError::Disconnected) => break,
                         }
                     };
                     match signal {
@@ -1199,14 +1240,23 @@ impl TimerService {
                 }
             })
             .map_err(|err| format!("could not start timer worker: {err}"))?;
-        Ok(Self { signal: tx, active })
+        Ok(Self {
+            signal: tx,
+            schedule,
+        })
     }
 
-    /// Tell the worker whether it needs to pulse once per second. Wakes a parked worker when
-    /// work appears and lets an active worker park promptly once everything is idle.
-    pub fn set_active(&self, active: bool) {
-        let was_active = self.active.swap(active, Ordering::AcqRel);
-        if was_active != active {
+    /// Update the worker schedule. Wakes the worker whenever the mode or deadline changes.
+    pub fn set_next_due(&self, tick_every_sec: bool, next_reminder_due: Option<u64>) {
+        let next = if tick_every_sec {
+            TIMER_TICK_1S
+        } else if let Some(due) = next_reminder_due {
+            due.max(2)
+        } else {
+            TIMER_PARKED
+        };
+        let prev = self.schedule.swap(next, Ordering::AcqRel);
+        if prev != next {
             let _ = self.signal.send(TimerSignal::Wake);
         }
     }
@@ -1737,5 +1787,34 @@ mod tests {
         assert_eq!(loaded.reminders[0].repeat, ReminderRepeat::Weekdays);
         assert_eq!(loaded.reminders[0].due_unix, now + 3600);
         assert_eq!(loaded.reminders[0].time_text(), "09:30");
+    }
+
+    #[test]
+    fn reminder_due_bucket_matches_formatted_transitions() {
+        let due = 10_000u64;
+        assert_ne!(
+            reminder_due_bucket(due, due - 120),
+            reminder_due_bucket(due, due - 119)
+        );
+        assert_eq!(format_reminder_due(due, due - 120), "in 2m");
+        assert_eq!(format_reminder_due(due, due - 119), "in 1m");
+        assert_eq!(
+            reminder_due_bucket(due, due - 119),
+            reminder_due_bucket(due, due - 118)
+        );
+        assert_ne!(
+            reminder_due_bucket(due, due - 3600),
+            reminder_due_bucket(due, due - 3599)
+        );
+        assert_eq!(format_reminder_due(due, due - 3600), "in 1h");
+        assert_eq!(format_reminder_due(due, due - 3599), "in 59m");
+        assert_ne!(
+            reminder_due_bucket(due, due - 60),
+            reminder_due_bucket(due, due - 59)
+        );
+        assert_ne!(
+            reminder_due_bucket(due, due - 1),
+            reminder_due_bucket(due, due)
+        );
     }
 }

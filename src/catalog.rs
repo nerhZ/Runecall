@@ -62,8 +62,16 @@ pub fn scan_start_menu() -> AppScan {
     }
     #[cfg(windows)]
     {
-        let mut scan = scan_roots(&start_menu_roots());
-        let packaged = scan_packaged_apps();
+        let roots = start_menu_roots();
+        let (mut scan, packaged) = std::thread::scope(|scope| {
+            let packaged_handle = scope.spawn(scan_packaged_apps);
+            let scan = scan_roots(&roots);
+            let packaged = packaged_handle.join().unwrap_or(PackagedScan {
+                entries: Vec::new(),
+                issues: vec!["Start Menu (packaged apps): scan thread panicked".to_owned()],
+            });
+            (scan, packaged)
+        });
         for issue in packaged.issues {
             push_issue(&mut scan.issues, issue);
         }
@@ -379,20 +387,29 @@ fn parse_start_apps_json(raw: &str) -> Result<Vec<(String, String)>, String> {
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let value: serde_json::Value = serde_json::from_str(trimmed)
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum StartAppsOutput {
+        Many(Vec<StartAppItem>),
+        One(StartAppItem),
+    }
+    #[derive(serde::Deserialize)]
+    struct StartAppItem {
+        #[serde(rename = "Name")]
+        name: Option<String>,
+        #[serde(rename = "AppID")]
+        app_id: Option<String>,
+    }
+    let parsed: StartAppsOutput = serde_json::from_str(trimmed)
         .map_err(|err| format!("invalid Get-StartApps JSON: {err}"))?;
-    let items: Vec<&serde_json::Value> = match &value {
-        serde_json::Value::Array(items) => items.iter().collect(),
-        serde_json::Value::Object(_) => vec![&value],
-        _ => return Err("unexpected Get-StartApps JSON shape".to_owned()),
+    let items: Vec<StartAppItem> = match parsed {
+        StartAppsOutput::Many(items) => items,
+        StartAppsOutput::One(item) => vec![item],
     };
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for item in items {
-        let Some(name) = item.get("Name").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(app_id) = item.get("AppID").and_then(|v| v.as_str()) else {
+        let (Some(name), Some(app_id)) = (item.name, item.app_id) else {
             continue;
         };
         let name = name.trim();
@@ -732,11 +749,14 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                 }
             };
             let mut entries: Vec<_> = read.filter_map(Result::ok).collect();
-            entries.sort_by(|a, b| {
-                let left = a.file_name().to_string_lossy().to_ascii_lowercase();
-                let right = b.file_name().to_string_lossy().to_ascii_lowercase();
-                left.cmp(&right)
+            entries.sort_by_cached_key(|entry| {
+                entry.file_name().to_string_lossy().to_ascii_lowercase()
             });
+            let normalized_folder_prefix = folders
+                .iter()
+                .map(|part| part.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+                .join("/");
 
             let mut child_dirs: Vec<(PathBuf, String)> = Vec::new();
             for entry in entries {
@@ -760,15 +780,13 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                     continue;
                 }
                 let path = entry.path();
-                let extension = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or_default()
-                    .to_owned();
-                if !extension.eq_ignore_ascii_case("lnk") && !extension.eq_ignore_ascii_case("url")
-                {
+                let Some(ext_str) = path.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if !ext_str.eq_ignore_ascii_case("lnk") && !ext_str.eq_ignore_ascii_case("url") {
                     continue;
                 }
+                let extension = ext_str.to_owned();
                 let Some(name) = path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -779,15 +797,8 @@ pub fn scan_roots(roots: &[PathBuf]) -> AppScan {
                 if name.is_empty() || name.starts_with('.') {
                     continue;
                 }
-                let normalized_folder: Vec<String> = folders
-                    .iter()
-                    .map(|part| part.to_ascii_lowercase())
-                    .collect();
-                let fallback_key = format!(
-                    "{}/{}",
-                    normalized_folder.join("/"),
-                    name.to_ascii_lowercase()
-                );
+                let fallback_key =
+                    format!("{normalized_folder_prefix}/{}", name.to_ascii_lowercase());
                 let (key, resolved_target, resolved_args) =
                     shortcut_identity(&path, &extension, &fallback_key);
                 if is_non_app_shortcut(&name, resolved_target.as_deref()) {

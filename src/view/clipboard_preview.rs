@@ -6,8 +6,8 @@ pub(super) fn clipboard_preview(s: &AppState) -> El {
     let Some(row_data) = s.selected_row() else {
         return el().grow(1.0);
     };
-    let Some(clip) = row_clip(s, row_data) else {
-        return col()
+    with_row_clip(s, row_data, |clip| clipboard_preview_for(s, clip)).unwrap_or_else(|| {
+        col()
             .key("clip-preview")
             .role("region")
             .label("Clipboard preview")
@@ -27,9 +27,11 @@ pub(super) fn clipboard_preview(s: &AppState) -> El {
                     .font(theme::style(11.5, 450.0))
                     .color(theme::faint())
                     .wrap(),
-            );
-    };
+            )
+    })
+}
 
+fn clipboard_preview_for(s: &AppState, clip: &ClipEntry) -> El {
     let age = clip.relative_time(s.now);
     let type_label = clip.preview_header(s.now);
     let mut pane = col()

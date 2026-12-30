@@ -20,8 +20,8 @@ pub use catalog::{
 #[cfg(test)]
 pub use clipboard::format_relative_age;
 pub use clipboard::{
-    ClipEntry, ClipKind, OCR_PIPELINE_VERSION, classify_text, format_count, format_short_age,
-    looks_like_code,
+    ClipEntry, ClipKind, OCR_PIPELINE_VERSION, classify_text, clip_age_display_bucket,
+    format_count, format_short_age, looks_like_code,
 };
 pub use rows::{
     Action, BuiltinAction, ClipFilter, LaunchTarget, ResultRow, RowKind, ScriptOutputMode, Section,

@@ -113,8 +113,7 @@ impl TextTransform {
             TextTransform::TitleCase,
         ];
         let trimmed = text.trim();
-        let words = split_words(trimmed);
-        if words.len() >= 2 {
+        if has_two_words(trimmed) {
             out.extend([
                 TextTransform::CamelCase,
                 TextTransform::PascalCase,
@@ -139,48 +138,44 @@ impl TextTransform {
         if trimmed.len() >= 4
             && trimmed.len().is_multiple_of(4)
             && !trimmed.contains(char::is_whitespace)
-            && base64_decode(trimmed)
-                .and_then(|b| String::from_utf8(b).ok())
-                .is_some()
+            && is_valid_base64_utf8(trimmed)
         {
             out.push(TextTransform::Base64Decode);
         }
-        let lines: Vec<&str> = text.lines().collect();
-        if lines.len() >= 2 {
+        let (multi_line, has_dup_line, has_blank_line) = line_stats(text);
+        if multi_line {
             out.push(TextTransform::SortLines);
             out.push(TextTransform::SortLinesNatural);
-            let mut seen = HashSet::new();
-            if lines.iter().any(|line| !seen.insert(*line)) {
+            if has_dup_line {
                 out.push(TextTransform::DedupeLines);
             }
         }
-        if decode_jwt(text).is_ok() {
+        if !trimmed.contains(char::is_whitespace)
+            && trimmed.bytes().filter(|&b| b == b'.').count() == 2
+            && decode_jwt(trimmed).is_ok()
+        {
             out.push(TextTransform::JwtDecode);
         }
         out.push(TextTransform::Sha256);
         out.push(TextTransform::Md5);
         out.push(TextTransform::HtmlEncode);
-        if text.contains('&') {
-            let decoded = html_decode(text);
-            if decoded != text {
-                out.push(TextTransform::HtmlDecode);
-            }
+        if text.contains('&') && has_html_entity(text) {
+            out.push(TextTransform::HtmlDecode);
         }
-        let slug = slugify_text(text);
-        if !slug.is_empty() && slug != text {
+        if would_slugify(text) {
             out.push(TextTransform::Slugify);
         }
-        if lines.len() >= 2 {
+        if multi_line {
             out.push(TextTransform::ReverseLines);
             out.push(TextTransform::NumberLines);
-            if lines.iter().any(|line| line.trim().is_empty()) {
+            if has_blank_line {
                 out.push(TextTransform::RemoveBlankLines);
             }
         }
-        if !extract_urls(text).is_empty() {
+        if has_url(text) {
             out.push(TextTransform::ExtractUrls);
         }
-        if !extract_emails(text).is_empty() {
+        if has_email(text) {
             out.push(TextTransform::ExtractEmails);
         }
         out
@@ -231,11 +226,7 @@ impl TextTransform {
             }
             TextTransform::SortLines => {
                 let mut lines: Vec<&str> = text.lines().collect();
-                lines.sort_by(|a, b| {
-                    a.to_lowercase()
-                        .cmp(&b.to_lowercase())
-                        .then_with(|| a.cmp(b))
-                });
+                lines.sort_by_cached_key(|line| (line.to_lowercase(), *line));
                 Ok(lines.join("\n"))
             }
             TextTransform::SortLinesNatural => {
@@ -264,12 +255,13 @@ impl TextTransform {
                 Ok(lines.into_iter().rev().collect::<Vec<_>>().join("\n"))
             }
             TextTransform::NumberLines => {
-                let mut out = String::new();
+                use std::fmt::Write;
+                let mut out = String::with_capacity(text.len() + text.lines().count() * 4);
                 for (index, line) in text.lines().enumerate() {
                     if index > 0 {
                         out.push('\n');
                     }
-                    out.push_str(&format!("{}. {line}", index + 1));
+                    let _ = write!(&mut out, "{}. {line}", index + 1);
                 }
                 Ok(out)
             }
@@ -285,53 +277,79 @@ impl TextTransform {
 }
 
 /// Case-insensitive natural comparison: digit runs compare by numeric value so `file2`
-/// sorts before `file10`.
+/// sorts before `file10`. Operates lazily over lowercased char iterators with no heap allocation.
 fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    let a_chars: Vec<char> = a.chars().flat_map(char::to_lowercase).collect();
-    let b_chars: Vec<char> = b.chars().flat_map(char::to_lowercase).collect();
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < a_chars.len() && j < b_chars.len() {
-        if a_chars[i].is_ascii_digit() && b_chars[j].is_ascii_digit() {
-            let a_start = i;
-            while i < a_chars.len() && a_chars[i].is_ascii_digit() {
-                i += 1;
+    let mut a_it = a.chars().flat_map(char::to_lowercase).peekable();
+    let mut b_it = b.chars().flat_map(char::to_lowercase).peekable();
+    loop {
+        match (a_it.peek().copied(), b_it.peek().copied()) {
+            (Some(ac), Some(bc)) if ac.is_ascii_digit() && bc.is_ascii_digit() => {
+                let mut a_len = 0usize;
+                let mut b_len = 0usize;
+                let mut a_sig = 0usize;
+                let mut b_sig = 0usize;
+                while let Some(&d) = a_it.peek() {
+                    if d == '0' {
+                        a_len += 1;
+                        a_it.next();
+                    } else {
+                        break;
+                    }
+                }
+                while let Some(&d) = b_it.peek() {
+                    if d == '0' {
+                        b_len += 1;
+                        b_it.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut first_diff = Ordering::Equal;
+                loop {
+                    let ad = a_it.peek().copied().filter(char::is_ascii_digit);
+                    let bd = b_it.peek().copied().filter(char::is_ascii_digit);
+                    match (ad, bd) {
+                        (Some(x), Some(y)) => {
+                            if first_diff == Ordering::Equal {
+                                first_diff = x.cmp(&y);
+                            }
+                            a_sig += 1;
+                            b_sig += 1;
+                            a_len += 1;
+                            b_len += 1;
+                            a_it.next();
+                            b_it.next();
+                        }
+                        (Some(_), None) => {
+                            return Ordering::Greater;
+                        }
+                        (None, Some(_)) => {
+                            return Ordering::Less;
+                        }
+                        (None, None) => break,
+                    }
+                }
+                let ord = a_sig
+                    .cmp(&b_sig)
+                    .then(first_diff)
+                    .then_with(|| a_len.cmp(&b_len));
+                if ord != Ordering::Equal {
+                    return ord;
+                }
             }
-            let b_start = j;
-            while j < b_chars.len() && b_chars[j].is_ascii_digit() {
-                j += 1;
-            }
-            let a_digits = &a_chars[a_start..i];
-            let b_digits = &b_chars[b_start..j];
-            let a_trimmed = trim_leading_zeros(a_digits);
-            let b_trimmed = trim_leading_zeros(b_digits);
-            let ordering = a_trimmed
-                .len()
-                .cmp(&b_trimmed.len())
-                .then_with(|| a_trimmed.cmp(b_trimmed))
-                .then_with(|| a_digits.len().cmp(&b_digits.len()));
-            if ordering != Ordering::Equal {
-                return ordering;
-            }
-            continue;
-        }
-        match a_chars[i].cmp(&b_chars[j]) {
-            Ordering::Equal => {
-                i += 1;
-                j += 1;
-            }
-            other => return other,
+            (Some(ac), Some(bc)) => match ac.cmp(&bc) {
+                Ordering::Equal => {
+                    a_it.next();
+                    b_it.next();
+                }
+                other => return other,
+            },
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return Ordering::Equal,
         }
     }
-    a_chars.len().cmp(&b_chars.len())
-}
-
-fn trim_leading_zeros(digits: &[char]) -> &[char] {
-    let first_nonzero = digits
-        .iter()
-        .position(|&ch| ch != '0')
-        .unwrap_or(digits.len().saturating_sub(1));
-    &digits[first_nonzero..]
 }
 
 fn html_encode(text: &str) -> String {
@@ -349,6 +367,43 @@ fn html_encode(text: &str) -> String {
     out
 }
 
+fn decode_html_entity(entity: &str) -> Option<char> {
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some('\u{00A0}'),
+        other if other.starts_with("#x") || other.starts_with("#X") => {
+            u32::from_str_radix(&other[2..], 16)
+                .ok()
+                .and_then(char::from_u32)
+        }
+        other if other.starts_with('#') => other[1..].parse::<u32>().ok().and_then(char::from_u32),
+        _ => None,
+    }
+}
+
+fn has_html_entity(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(pos) = rest.find('&') {
+        let after = &rest[pos..];
+        let Some(semi) = after.find(';') else {
+            return false;
+        };
+        let entity = &after[1..semi];
+        if let Some(ch) = decode_html_entity(entity) {
+            let mut buf = [0u8; 4];
+            if ch.encode_utf8(&mut buf) != &after[..=semi] {
+                return true;
+            }
+        }
+        rest = &after[semi + 1..];
+    }
+    false
+}
+
 fn html_decode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -360,24 +415,7 @@ fn html_decode(text: &str) -> String {
             return out;
         };
         let entity = &after[1..semi];
-        let decoded = match entity {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some('\u{00A0}'),
-            other if other.starts_with("#x") || other.starts_with("#X") => {
-                u32::from_str_radix(&other[2..], 16)
-                    .ok()
-                    .and_then(char::from_u32)
-            }
-            other if other.starts_with('#') => {
-                other[1..].parse::<u32>().ok().and_then(char::from_u32)
-            }
-            _ => None,
-        };
-        match decoded {
+        match decode_html_entity(entity) {
             Some(ch) => out.push(ch),
             None => {
                 out.push_str(&after[..=semi]);
@@ -445,15 +483,103 @@ fn trim_token_punctuation(token: &str) -> &str {
     })
 }
 
+fn would_slugify(text: &str) -> bool {
+    let mut orig = text.chars();
+    let mut any_emitted = false;
+    let mut pending_dash = false;
+    let mut diverges = false;
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        let mapped = fold_slug_char(ch).unwrap_or(ch);
+        if mapped.is_ascii_alphanumeric() {
+            if pending_dash && any_emitted && !diverges && orig.next() != Some('-') {
+                diverges = true;
+            }
+            pending_dash = false;
+            any_emitted = true;
+            if !diverges && orig.next() != Some(mapped) {
+                diverges = true;
+            }
+            if diverges {
+                return true;
+            }
+        } else if any_emitted {
+            pending_dash = true;
+        } else {
+            // Leading non-alphanumeric dropped from slug.
+            return text.chars().any(|c| {
+                c.to_lowercase()
+                    .any(|lc| fold_slug_char(lc).unwrap_or(lc).is_ascii_alphanumeric())
+            });
+        }
+    }
+    any_emitted && (diverges || orig.next().is_some())
+}
+
+fn line_stats(text: &str) -> (bool, bool, bool) {
+    let mut count = 0usize;
+    let mut has_dup = false;
+    let mut has_blank = false;
+    let mut seen: HashSet<&str> = HashSet::new();
+    for line in text.lines() {
+        count += 1;
+        if !has_blank && line.trim().is_empty() {
+            has_blank = true;
+        }
+        if !has_dup && !seen.insert(line) {
+            has_dup = true;
+        }
+    }
+    (count >= 2, has_dup, has_blank)
+}
+
+fn is_url_token(candidate: &str) -> bool {
+    let b = candidate.as_bytes();
+    (b.len() >= 7 && b[..7].eq_ignore_ascii_case(b"http://"))
+        || (b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"https://"))
+        || (b.len() >= 4 && b[..4].eq_ignore_ascii_case(b"www."))
+}
+
+fn is_email_token(candidate: &str) -> bool {
+    let Some((local, domain)) = candidate.split_once('@') else {
+        return false;
+    };
+    if local.is_empty() || domain.contains('@') || !domain.contains('.') {
+        return false;
+    }
+    let valid_local = local
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'));
+    let valid_domain = domain.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }) && domain
+        .rsplit('.')
+        .next()
+        .is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()));
+    valid_local && valid_domain
+}
+
+fn has_url(text: &str) -> bool {
+    text.split_whitespace()
+        .map(trim_token_punctuation)
+        .any(is_url_token)
+}
+
+fn has_email(text: &str) -> bool {
+    text.contains('@')
+        && text
+            .split_whitespace()
+            .map(trim_token_punctuation)
+            .any(is_email_token)
+}
+
 fn extract_urls(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
     let mut out = Vec::new();
     for token in text.split_whitespace() {
         let candidate = trim_token_punctuation(token);
-        let lower = candidate.to_ascii_lowercase();
-        let is_url = lower.starts_with("http://")
-            || lower.starts_with("https://")
-            || lower.starts_with("www.");
-        if is_url && !out.iter().any(|seen: &String| seen == candidate) {
+        if is_url_token(candidate) && seen.insert(candidate) {
             out.push(candidate.to_owned());
         }
     }
@@ -461,27 +587,11 @@ fn extract_urls(text: &str) -> Vec<String> {
 }
 
 fn extract_emails(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
     let mut out = Vec::new();
     for token in text.split_whitespace() {
         let candidate = trim_token_punctuation(token);
-        let Some((local, domain)) = candidate.split_once('@') else {
-            continue;
-        };
-        if local.is_empty() || domain.contains('@') || !domain.contains('.') {
-            continue;
-        }
-        let valid_local = local
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-'));
-        let valid_domain = domain.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        }) && domain
-            .rsplit('.')
-            .next()
-            .is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()));
-        if valid_local && valid_domain && !out.iter().any(|seen: &String| seen == candidate) {
+        if is_email_token(candidate) && seen.insert(candidate) {
             out.push(candidate.to_owned());
         }
     }
@@ -504,6 +614,85 @@ fn join_case(words: &[String], pascal: bool) -> String {
     out
 }
 
+fn has_two_words(text: &str) -> bool {
+    let mut iter = text.chars().peekable();
+    let mut prev: Option<char> = None;
+    let mut in_word = false;
+    let mut word_count = 0usize;
+    while let Some(ch) = iter.next() {
+        if !ch.is_alphanumeric() {
+            in_word = false;
+            prev = Some(ch);
+            continue;
+        }
+        let next = iter.peek().copied();
+        let starts_new = if !in_word {
+            true
+        } else if ch.is_uppercase() {
+            let prev_breaks = prev.is_some_and(|p| p.is_lowercase() || p.is_numeric());
+            let acronym_breaks =
+                prev.is_some_and(|p| p.is_uppercase()) && next.is_some_and(|n| n.is_lowercase());
+            prev_breaks || acronym_breaks
+        } else {
+            false
+        };
+        if starts_new {
+            word_count += 1;
+            if word_count >= 2 {
+                return true;
+            }
+            in_word = true;
+        }
+        prev = Some(ch);
+    }
+    false
+}
+
+fn is_valid_base64_utf8(input: &str) -> bool {
+    // Reject non-base64 bytes early before allocating; then check strict UTF-8 on decoded output.
+    let bytes = input.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return false;
+    }
+    let chunks = bytes.as_chunks::<4>().0;
+    for (index, chunk) in chunks.iter().enumerate() {
+        let last = index + 1 == chunks.len();
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        if (pad2 || pad3) && !last {
+            return false;
+        }
+        if pad2 && !pad3 {
+            return false;
+        }
+        if b64_val(chunk[0]).is_none() || b64_val(chunk[1]).is_none() {
+            return false;
+        }
+        let Some(v1) = b64_val(chunk[1]) else {
+            return false;
+        };
+        let v2 = if pad2 {
+            0
+        } else if let Some(v) = b64_val(chunk[2]) {
+            v
+        } else {
+            return false;
+        };
+        if pad3 {
+            if !pad2 && (v2 & 0x03) != 0 {
+                return false;
+            }
+        } else if b64_val(chunk[3]).is_none() {
+            return false;
+        }
+        if pad2 && (v1 & 0x0f) != 0 {
+            return false;
+        }
+    }
+    base64_decode(input)
+        .and_then(|b| String::from_utf8(b).ok())
+        .is_some()
+}
 /// Split identifiers and prose into lowercase words for camel/snake/kebab conversions.
 fn split_words(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
@@ -579,7 +768,7 @@ fn decode_jwt_segment(
     let serde_json::Value::Object(object) = value else {
         return Err("segment must be a JSON object".to_owned());
     };
-    let pretty = serde_json::to_string_pretty(&serde_json::Value::Object(object.clone()))
+    let pretty = serde_json::to_string_pretty(&object)
         .map_err(|err| format!("could not format segment JSON: {err}"))?;
     Ok((pretty, object))
 }
@@ -1023,5 +1212,25 @@ mod tests {
         assert!(!TextTransform::available_for("plain text").contains(&TextTransform::ExtractUrls));
         assert!(!TextTransform::available_for("hello").contains(&TextTransform::Slugify));
         assert!(!TextTransform::available_for("hello").contains(&TextTransform::HtmlDecode));
+        assert!(!TextTransform::available_for("[1e400]").contains(&TextTransform::JsonPretty));
+        assert!(!TextTransform::available_for("[1e400]").contains(&TextTransform::JsonMinify));
+
+        // Valid JWT larger than 16 KiB must remain offered and decodable.
+        let big_payload = format!(r#"{{"data":"{}"}}"#, "a".repeat(17_000));
+        let jwt = format!(
+            "{}.{}.{}",
+            base64_encode(br#"{"alg":"HS256"}"#)
+                .trim_end_matches('=')
+                .replace('+', "-")
+                .replace('/', "_"),
+            base64_encode(big_payload.as_bytes())
+                .trim_end_matches('=')
+                .replace('+', "-")
+                .replace('/', "_"),
+            "c2ln"
+        );
+        assert!(jwt.len() > 16_384);
+        assert!(TextTransform::available_for(&jwt).contains(&TextTransform::JwtDecode));
+        assert!(TextTransform::JwtDecode.apply(&jwt).is_ok());
     }
 }

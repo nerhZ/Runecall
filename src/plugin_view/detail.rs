@@ -177,11 +177,8 @@ pub(super) fn detail_hero(
             0.55,
         ))
         .border(1.0, theme::border_faint());
-    if let Some(pixels) = artwork_pixels(s, plugin_id, &icon.source, 480, 360) {
-        let art_key = format!(
-            "plugin-hero-{plugin_id}-{}",
-            artwork_cache_key(plugin_id, &icon.source, 480, 360)
-        );
+    if let Some((key, pixels)) = artwork_pixels(s, plugin_id, &icon.source, 480, 360) {
+        let art_key = format!("plugin-hero-{plugin_id}-{key}");
         frame = frame.child(
             el().key(art_key)
                 .w_full()

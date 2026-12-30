@@ -469,18 +469,24 @@ fn push_table_inline(cell: &mut Vec<Inline>, inline: Inline) {
     }
 }
 
-fn sanitize_inline_text(text: &str) -> String {
+fn sanitize_text(text: &str) -> String {
+    if !text
+        .chars()
+        .any(|ch| ch.is_control() && ch != '\n' && ch != '\t')
+    {
+        return text.to_owned();
+    }
     text.chars()
         .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
-        .collect::<String>()
-        .replace('\r', "")
+        .collect()
+}
+
+fn sanitize_inline_text(text: &str) -> String {
+    sanitize_text(text)
 }
 
 fn sanitize_code_text(text: &str) -> String {
-    text.chars()
-        .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
-        .collect::<String>()
-        .replace('\r', "")
+    sanitize_text(text)
 }
 
 pub fn safe_link_url(raw: &str) -> Option<String> {

@@ -307,13 +307,80 @@ pub(super) fn decode_legacy_json_cache(
     Some(files)
 }
 
+fn validate_binary_cache(bytes: &[u8], expected: Option<(&[PathBuf], &FileScanOptions)>) -> bool {
+    let Some((cached_roots, cached_options, mut pos)) = decode_binary_header(bytes) else {
+        return false;
+    };
+    let root_keys = if let Some((roots, options)) = expected {
+        let keys = sorted_root_keys(roots);
+        if sorted_root_keys(&cached_roots) != keys
+            || cached_options.include_system != options.include_system
+            || sorted_root_keys(&cached_options.excludes) != sorted_root_keys(&options.excludes)
+        {
+            return false;
+        }
+        keys
+    } else {
+        sorted_root_keys(&cached_roots)
+    };
+    let Some(file_count) = take_varint(bytes, &mut pos).map(|v| v as usize) else {
+        return false;
+    };
+    if file_count > bytes.len().saturating_sub(pos) {
+        return false;
+    }
+    let mut previous = Vec::<u8>::new();
+    let mut raw = Vec::<u8>::new();
+    let mut key = String::new();
+    for _ in 0..file_count {
+        let (Some(prefix), Some(suffix_len)) = (
+            take_varint(bytes, &mut pos).map(|v| v as usize),
+            take_varint(bytes, &mut pos).map(|v| v as usize),
+        ) else {
+            return false;
+        };
+        if prefix > previous.len() {
+            return false;
+        }
+        let Some(end) = pos.checked_add(suffix_len) else {
+            return false;
+        };
+        let Some(suffix) = bytes.get(pos..end) else {
+            return false;
+        };
+        pos = end;
+        if bytes.get(pos).is_none() {
+            return false;
+        }
+        pos += 1;
+        if take_varint_u64(bytes, &mut pos).is_none() {
+            return false;
+        }
+        raw.clear();
+        raw.extend_from_slice(&previous[..prefix]);
+        raw.extend_from_slice(suffix);
+        let Some(path) = cache_path_from_bytes(&raw) else {
+            return false;
+        };
+        normalized_path_key_into(&path, &mut key);
+        if !root_keys
+            .iter()
+            .any(|root| key_is_same_or_child(&key, root))
+        {
+            return false;
+        }
+        std::mem::swap(&mut previous, &mut raw);
+    }
+    pos == bytes.len()
+}
+
 pub(crate) fn valid_cache_bytes(
     bytes: &[u8],
     roots: &[PathBuf],
     options: &FileScanOptions,
 ) -> bool {
     if bytes.starts_with(CACHE_MAGIC) {
-        decode_binary_cache(bytes, roots, options).is_some()
+        validate_binary_cache(bytes, Some((roots, options)))
     } else {
         decode_legacy_json_cache(bytes, roots, options).is_some()
     }
@@ -324,10 +391,7 @@ pub(crate) fn valid_cache_bytes(
 /// deciding whether a save may replace an existing file.
 pub(super) fn valid_cache_format_bytes(bytes: &[u8]) -> bool {
     if any_cache_magic(bytes) {
-        let Some((roots, options, _)) = decode_binary_header(bytes) else {
-            return false;
-        };
-        decode_binary_cache(bytes, &roots, &options).is_some()
+        validate_binary_cache(bytes, None)
     } else {
         let Ok(cache) = serde_json::from_slice::<LegacyFileIndexCache>(bytes) else {
             return false;

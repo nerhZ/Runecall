@@ -1,11 +1,11 @@
 use super::*;
 
 pub(super) fn plugin_selected_title(plugin: &PluginViewState, entry: &PluginNavEntry) -> String {
-    if let Some(item) = plugin.selected_list_item() {
-        return item.title;
+    if let Some(item) = plugin.selected_list_item_ref() {
+        return item.title.clone();
     }
-    if let Some(item) = plugin.selected_grid_item() {
-        return item.title;
+    if let Some(item) = plugin.selected_grid_item_ref() {
+        return item.title.clone();
     }
     entry_view_title(&entry.view).to_owned()
 }

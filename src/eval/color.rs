@@ -167,38 +167,43 @@ pub fn named_colors() -> &'static [(&'static str, [u8; 4])] {
     CSS_NAMED_COLORS
 }
 
-/// Normalise a CSS colour keyword: case-insensitive, ignoring spaces and hyphens so
-/// `yellow green` and `yellowgreen` resolve to the same name. Rejects non-ASCII and
-/// non-letter characters (other than separators).
-fn normalize_color_keyword(text: &str) -> Option<String> {
+/// Normalise a CSS colour keyword into a stack buffer: case-insensitive, ignoring spaces and
+/// hyphens so `yellow green` and `yellowgreen` resolve to the same name. Rejects non-ASCII,
+/// non-letter characters (other than separators), and inputs longer than the longest CSS color.
+fn normalize_color_keyword<'a>(text: &str, buf: &'a mut [u8; 20]) -> Option<&'a str> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let mut key = String::with_capacity(trimmed.len());
-    for ch in trimmed.chars() {
-        if matches!(ch, ' ' | '\t' | '-') {
+    let mut len = 0usize;
+    for b in trimmed.bytes() {
+        if matches!(b, b' ' | b'\t' | b'-') {
             continue;
         }
-        if !ch.is_ascii_alphabetic() {
+        if !b.is_ascii_alphabetic() || len >= buf.len() {
             return None;
         }
-        key.push(ch.to_ascii_lowercase());
+        buf[len] = b.to_ascii_lowercase();
+        len += 1;
     }
-    (!key.is_empty()).then_some(key)
+    if len < 3 {
+        return None;
+    }
+    std::str::from_utf8(&buf[..len]).ok()
 }
 
 /// Parse a CSS named colour keyword (`purple`, `yellow green`, `rebeccapurple`, `transparent`).
 /// Returns the canonical lowercase name and 8-bit sRGBA.
 pub fn parse_named_color(text: &str) -> Option<(&'static str, [u8; 4])> {
-    let key = normalize_color_keyword(text)?;
+    let mut buf = [0u8; 20];
+    let key = normalize_color_keyword(text, &mut buf)?;
     if key == "transparent" {
         return Some(("transparent", [0, 0, 0, 0]));
     }
     CSS_NAMED_COLORS
-        .iter()
-        .find(|&&(name, _)| name == key)
-        .map(|&(name, rgba)| (name, rgba))
+        .binary_search_by_key(&key, |&(name, _)| name)
+        .ok()
+        .map(|idx| CSS_NAMED_COLORS[idx])
 }
 
 /// Parse any supported CSS Colour 4 literal into 8-bit sRGBA `[r, g, b, a]`.

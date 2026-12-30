@@ -342,6 +342,28 @@ pub fn is_http_url(text: &str) -> bool {
         .is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
 }
 
+/// Zero-allocation display bucket covering both [`format_relative_age`] and [`format_short_age`]
+/// so background ticks only recompute when a visible clipboard age label changes.
+pub fn clip_age_display_bucket(age_secs: u64) -> (u8, u64) {
+    if age_secs < 45 {
+        (0, 0)
+    } else if age_secs < 60 {
+        (1, 0)
+    } else if age_secs < 3_600 {
+        (2, age_secs / 60)
+    } else if age_secs < 86_400 {
+        (3, age_secs / 3_600)
+    } else if age_secs < 7 * 86_400 {
+        (4, age_secs / 86_400)
+    } else if age_secs < 30 * 86_400 {
+        (5, age_secs / (7 * 86_400))
+    } else if age_secs < 365 * 86_400 {
+        (6, age_secs / (30 * 86_400))
+    } else {
+        (7, age_secs / (365 * 86_400))
+    }
+}
+
 /// Compact age label for clipboard split-view rows: `now`, `5m`, `1h`, `2d`, `3w`, `4mo`, `1y`.
 pub fn format_short_age(age_secs: u64) -> String {
     if age_secs < 60 {

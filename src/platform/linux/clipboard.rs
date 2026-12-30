@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 
 use crate::app::{AppState, now_unix};
 use crate::clipboard::{
-    ClipboardStore, UpsertOutcome, cleanup_orphan_images, images_dir_for, new_clip_id, save_file,
+    ClipboardStore, UpsertOutcome, cleanup_orphan_images_with_status, images_dir_for, new_clip_id,
+    save_file,
 };
 use crate::platform::ClipboardCommand;
 use crate::platform::png_util::{decode_png, encode_png};
@@ -369,7 +370,12 @@ fn current_clipboard_hash(allow_images: bool) -> Option<[u8; 32]> {
     Some(hash_bytes(tag, &raw))
 }
 
-fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
+fn persist(
+    store: &ClipboardStore,
+    path: Option<&PathBuf>,
+    known_images: &mut std::collections::HashSet<String>,
+    cleanup_pending: &mut bool,
+) {
     let Some(path) = path else {
         return;
     };
@@ -377,13 +383,30 @@ fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
         return;
     }
     let entries = store.read().entries.clone();
+    let current_images: std::collections::HashSet<String> = entries
+        .iter()
+        .filter_map(|e| e.image_file.clone())
+        .collect();
     if let Err(err) = save_file(path, &entries) {
         eprintln!("runecall: clipboard: {err}");
+        // Keep tracking newly added image files even when save failed, so a later delete still
+        // triggers orphan cleanup on the next successful persist.
+        known_images.extend(current_images);
         return;
     }
-    let images_dir = images_dir_for(path);
-    if let Err(err) = cleanup_orphan_images(&images_dir, &entries) {
-        eprintln!("runecall: clipboard images: {err}");
+    let image_removed = known_images
+        .iter()
+        .any(|name| !current_images.contains(name));
+    *known_images = current_images;
+    if image_removed || *cleanup_pending {
+        let images_dir = images_dir_for(path);
+        match cleanup_orphan_images_with_status(&images_dir, &entries) {
+            Ok((_, had_error)) => *cleanup_pending = had_error,
+            Err(err) => {
+                *cleanup_pending = true;
+                eprintln!("runecall: clipboard images: {err}");
+            }
+        }
     }
 }
 
@@ -525,6 +548,22 @@ fn worker_loop(
     denylist: Vec<String>,
 ) {
     migrate_plaintext_storage(&store, path.as_ref());
+    let mut known_images: std::collections::HashSet<String> = store
+        .read()
+        .entries
+        .iter()
+        .filter_map(|e| e.image_file.clone())
+        .collect();
+    let mut cleanup_pending = false;
+    if let Some(p) = path.as_ref()
+        && store.is_persist_enabled()
+    {
+        let entries = store.read().entries.clone();
+        match cleanup_orphan_images_with_status(&images_dir_for(p), &entries) {
+            Ok((_, had_error)) => cleanup_pending = had_error,
+            Err(_) => cleanup_pending = true,
+        }
+    }
     let images_dir = path.as_ref().map(|p| images_dir_for(p));
     let mut last_hash: Option<[u8; 32]> = None;
 
@@ -534,20 +573,47 @@ fn worker_loop(
         } else {
             HIDDEN_POLL
         };
+        let mut need_persist = false;
+        let mut saw_command = false;
         match rx.recv_timeout(interval) {
             Ok(ClipboardCommand::Persist) => {
-                persist(&store, path.as_ref());
-                continue;
+                need_persist = true;
+                saw_command = true;
             }
             Ok(ClipboardCommand::Resume) => {
                 // Never backfill copies made while paused: resync to current clipboard first.
                 last_hash = current_clipboard_hash(images_dir.is_some());
-                persist(&store, path.as_ref());
-                continue;
+                need_persist = true;
+                saw_command = true;
             }
             Ok(ClipboardCommand::Wake) => {}
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {}
+        }
+        while let Ok(cmd) = rx.try_recv() {
+            match cmd {
+                ClipboardCommand::Persist => {
+                    need_persist = true;
+                    saw_command = true;
+                }
+                ClipboardCommand::Resume => {
+                    last_hash = current_clipboard_hash(images_dir.is_some());
+                    need_persist = true;
+                    saw_command = true;
+                }
+                ClipboardCommand::Wake => {}
+            }
+        }
+        if need_persist {
+            persist(
+                &store,
+                path.as_ref(),
+                &mut known_images,
+                &mut cleanup_pending,
+            );
+        }
+        if saw_command {
+            continue;
         }
 
         if paused.load(Ordering::Acquire) {
@@ -612,7 +678,12 @@ fn worker_loop(
                 let outcome =
                     store.upsert_files_with_source(new_clip_id(millis), files, now, source_app);
                 if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
-                    persist(&store, path.as_ref());
+                    persist(
+                        &store,
+                        path.as_ref(),
+                        &mut known_images,
+                        &mut cleanup_pending,
+                    );
                     notify_changed(&handle);
                 }
             }
@@ -629,7 +700,12 @@ fn worker_loop(
                         Ok(UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_))
                     )
                 {
-                    persist(&store, path.as_ref());
+                    persist(
+                        &store,
+                        path.as_ref(),
+                        &mut known_images,
+                        &mut cleanup_pending,
+                    );
                     notify_changed(&handle);
                 }
             }
@@ -643,7 +719,12 @@ fn worker_loop(
                 }
                 let outcome = store.upsert_with_source(new_clip_id(millis), text, now, source_app);
                 if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
-                    persist(&store, path.as_ref());
+                    persist(
+                        &store,
+                        path.as_ref(),
+                        &mut known_images,
+                        &mut cleanup_pending,
+                    );
                     notify_changed(&handle);
                 }
             }

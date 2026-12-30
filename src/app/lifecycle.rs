@@ -73,6 +73,8 @@ impl AppState {
             self.plugins.view = None;
             self.overlays.subview = None;
             self.plugins.artwork.clear();
+            self.plugins.artwork_sizes.clear();
+            self.plugins.artwork_bytes = 0;
             self.plugins.artwork_order.clear();
             self.plugins.artwork_pending.clear();
             self.plugins.artwork_failed.clear();
@@ -178,6 +180,8 @@ impl AppState {
         self.plugins.view = None;
         self.overlays.subview = None;
         self.plugins.artwork.clear();
+        self.plugins.artwork_sizes.clear();
+        self.plugins.artwork_bytes = 0;
         self.plugins.artwork_order.clear();
         self.plugins.artwork_pending.clear();
         self.plugins.artwork_failed.clear();
@@ -252,6 +256,7 @@ impl AppState {
                 .cancel_clipboard_images(self.clipboard.asset_generation);
             self.search.snapshot = None;
             self.search.snapshot_dirty = true;
+            crate::view::clear_markdown_cache();
             return;
         }
         self.release_render_caches();
@@ -322,7 +327,7 @@ impl AppState {
         self.scroll.list.reset();
         self.scroll.preview.reset();
         self.reload_commands_if_changed();
-        self.reload_plugins();
+        self.reload_plugins_if_changed();
         if let Some(dir) = self.paths.clipboard.as_deref().and_then(|p| p.parent()) {
             let cache = dir.join("currency.json");
             if self.eval.currency.is_stale(self.now) {
@@ -340,7 +345,7 @@ impl AppState {
             self.host.clipboard_command(ClipboardCommand::Persist);
         }
         self.ensure_clipboard_ocr();
-        self.invalidate_snapshot();
+        self.invalidate_snapshot_volatile();
         self.refresh_runtime_counts();
         self.sync_timer_worker();
         self.sync_plugin_status_ticker();
@@ -380,5 +385,6 @@ impl AppState {
             .cancel_clipboard_images(self.clipboard.asset_generation);
         self.search.snapshot = None;
         self.search.snapshot_dirty = true;
+        crate::view::clear_markdown_cache();
     }
 }

@@ -169,19 +169,15 @@ pub(super) fn list_view_body(
             .min_h(0.0)
             .child(pane);
     }
+    let default_detail = DetailContent::default();
     let selected_detail = if plugin.selected_is_load_more() {
         None
     } else {
         plugin
-            .selected_list_item()
-            .and_then(|item| item.detail)
-            .or_else(|| {
-                plugin
-                    .selected_list_item()
-                    .map(|_| DetailContent::default())
-            })
+            .selected_list_item_ref()
+            .map(|item| item.detail.as_ref().unwrap_or(&default_detail))
     };
-    let detail = split_detail_pane(s, plugin, entry, selected_detail.as_ref());
+    let detail = split_detail_pane(s, plugin, entry, selected_detail);
     row()
         .w_full()
         .grow(1.0)

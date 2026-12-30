@@ -18,7 +18,8 @@ use crate::proto::rpc::{
     OAuthTokenParams, OAuthTokenResult, OkResult, OpenUriParams, OptionalValueResult,
     ReadFrameError, RegistryReadParams, RpcError, RpcId, RpcMessage, RpcRequest, RpcResponse,
     SearchChangedParams, SecretsDeleteParams, SecretsGetParams, SecretsSetParams,
-    SelectionChangedParams, encode_line, methods, read_framed_line,
+    SelectionChangedParams, encode_line_into, encode_notification_into, methods,
+    read_framed_line_into,
 };
 use crate::proto::ui::{NavDirective, RenderFrame};
 
@@ -109,6 +110,8 @@ pub struct HostClient<'a> {
     writer: &'a mut dyn Write,
     next_id: u64,
     deferred: VecDeque<RpcMessage>,
+    read_buf: Vec<u8>,
+    write_buf: Vec<u8>,
 }
 
 impl<'a> HostClient<'a> {
@@ -118,18 +121,20 @@ impl<'a> HostClient<'a> {
             writer,
             next_id: 0,
             deferred: VecDeque::new(),
+            read_buf: Vec::new(),
+            write_buf: Vec::new(),
         }
     }
 
     fn write_message(&mut self, message: &RpcMessage) -> Result<(), SdkError> {
-        let line = encode_line(message)?;
-        self.writer.write_all(line.as_bytes())?;
+        encode_line_into(message, &mut self.write_buf)?;
+        self.writer.write_all(&self.write_buf)?;
         self.writer.flush()?;
         Ok(())
     }
 
     fn read_wire_message(&mut self) -> Result<Option<RpcMessage>, SdkError> {
-        match read_framed_line(&mut self.reader) {
+        match read_framed_line_into(&mut self.reader, &mut self.read_buf) {
             Ok(message) => Ok(message),
             Err(ReadFrameError::Io(error)) => Err(SdkError::Io(error)),
             Err(ReadFrameError::Framing(error)) => Err(SdkError::Framing(error)),
@@ -187,14 +192,11 @@ impl<'a> HostClient<'a> {
         serde_json::from_value(value).map_err(SdkError::Json)
     }
 
-    fn notify(&mut self, method: &str, params: Value) -> Result<(), SdkError> {
-        let notification = RpcMessage::notification(method, params);
-        self.write_message(&notification)
-    }
-
     pub fn emit_render(&mut self, frame: &RenderFrame) -> Result<(), SdkError> {
-        let params = serde_json::to_value(frame)?;
-        self.notify(methods::UI_RENDER, params)
+        encode_notification_into(methods::UI_RENDER, frame, &mut self.write_buf)?;
+        self.writer.write_all(&self.write_buf)?;
+        self.writer.flush()?;
+        Ok(())
     }
 
     pub fn http_fetch(&mut self, params: HttpFetchParams) -> Result<HttpFetchResult, SdkError> {

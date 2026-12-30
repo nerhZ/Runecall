@@ -64,6 +64,8 @@ impl AppState {
             self.scroll.script.reset();
             self.scroll.screen_ocr.reset();
             self.rebuild_entries();
+            self.sync_visible_icons();
+            self.sync_clip_thumbs();
             self.refresh_panel_actions();
             if self.search.snapshot_dirty {
                 // Background ticks (for example a timer completing while a subview was open)

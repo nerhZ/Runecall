@@ -1975,10 +1975,10 @@ fn highlight_spans_handle_unicode_graphemes_and_no_match() {
 fn snapshot_and_sync_search_agree() {
     let f = Fixture::default();
     let snapshot = SearchSnapshot {
-        catalog: f.catalog.clone(),
+        catalog: Arc::new(f.catalog.clone()),
         windows: f.windows.clone(),
-        clipboard: f.clipboard.clone(),
-        usage: f.usage.clone(),
+        clipboard: Arc::new(f.clipboard.clone()),
+        usage: Arc::new(f.usage.clone()),
         paused: f.paused,
         now: NOW,
         max_rows: MAX_ROWS,
@@ -1986,7 +1986,7 @@ fn snapshot_and_sync_search_agree() {
         hidden: f.hidden.clone(),
         aliases: f.aliases.clone(),
         clip_filter: f.clip_filter,
-        eval_history: f.eval_history.clone(),
+        eval_history: Arc::new(f.eval_history.clone()),
         currency: f.currency.clone(),
         eval_config: f.eval_config.clone(),
         locale: f.locale.clone(),
@@ -2005,8 +2005,8 @@ fn snapshot_and_sync_search_agree() {
         emoji_skin_tone: f.emoji_skin_tone,
         view_keywords: f.view_keywords.clone(),
         plugin_keywords: f.plugin_keywords.clone(),
-        plugins: f.plugins.clone(),
-        plugin_indices: f.plugin_indices.clone(),
+        plugins: Arc::new(f.plugins.clone()),
+        plugin_indices: Arc::new(f.plugin_indices.clone()),
     };
     let a = search_snapshot(&snapshot, "code", Scope::All);
     let b = f.run("code", Scope::All);
@@ -2189,10 +2189,10 @@ fn file_search_can_abandon_a_stale_generation() {
         ..Fixture::default()
     };
     let snapshot = SearchSnapshot {
-        catalog: f.catalog.clone(),
+        catalog: Arc::new(f.catalog.clone()),
         windows: f.windows.clone(),
-        clipboard: f.clipboard.clone(),
-        usage: f.usage.clone(),
+        clipboard: Arc::new(f.clipboard.clone()),
+        usage: Arc::new(f.usage.clone()),
         paused: f.paused,
         now: NOW,
         max_rows: MAX_ROWS,
@@ -2200,7 +2200,7 @@ fn file_search_can_abandon_a_stale_generation() {
         hidden: f.hidden.clone(),
         aliases: f.aliases.clone(),
         clip_filter: f.clip_filter,
-        eval_history: f.eval_history.clone(),
+        eval_history: Arc::new(f.eval_history.clone()),
         currency: f.currency.clone(),
         eval_config: f.eval_config.clone(),
         locale: f.locale.clone(),
@@ -2219,8 +2219,8 @@ fn file_search_can_abandon_a_stale_generation() {
         emoji_skin_tone: f.emoji_skin_tone,
         view_keywords: f.view_keywords.clone(),
         plugin_keywords: f.plugin_keywords.clone(),
-        plugins: f.plugins.clone(),
-        plugin_indices: f.plugin_indices.clone(),
+        plugins: Arc::new(f.plugins.clone()),
+        plugin_indices: Arc::new(f.plugin_indices.clone()),
     };
     let latest = std::sync::atomic::AtomicU64::new(2);
     let cancelled =

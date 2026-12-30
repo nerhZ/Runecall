@@ -9,12 +9,32 @@ use std::sync::Arc;
 impl AppState {
     pub fn invalidate_snapshot(&mut self) {
         self.search.snapshot_dirty = true;
+        self.search.snapshot_content_dirty = true;
         let mut cache = self
             .catalog
             .managed_lists_cache
             .write()
             .unwrap_or_else(|err| err.into_inner());
         cache.aliases = None;
+        cache.items = None;
+    }
+
+    /// Mark the search snapshot stale for a wall-clock tick without discarding managed-list
+    /// caches or heavy `Arc`-wrapped collections that do not depend on `now`.
+    pub(super) fn invalidate_snapshot_clock(&mut self) {
+        self.search.snapshot_dirty = true;
+    }
+
+    /// Mark the search snapshot stale when only volatile fields (`windows`, `clipboard`,
+    /// `live_eval`, `now`, `timers`, `system_status`) changed, reusing heavy `Arc`s while
+    /// clearing `managed_lists_cache.items` (which includes window and clipboard labels).
+    pub(super) fn invalidate_snapshot_volatile(&mut self) {
+        self.search.snapshot_dirty = true;
+        let mut cache = self
+            .catalog
+            .managed_lists_cache
+            .write()
+            .unwrap_or_else(|err| err.into_inner());
         cache.items = None;
     }
 
@@ -32,26 +52,47 @@ impl AppState {
         {
             return Arc::clone(snapshot);
         }
-        let clips = self.clipboard.store.read().entries.clone();
+        let clips = self.clipboard.store.snapshot_arc();
         #[cfg(test)]
         {
             self.search.snapshot_builds += 1;
         }
-        let enabled_plugins: Vec<DiscoveredPlugin> = self.enabled_plugins();
-        let plugin_indices: HashMap<_, _> = self
-            .plugins
-            .indices
-            .iter()
-            .filter(|(plugin_id, _)| {
-                crate::plugins::plugin_enabled(plugin_id, &self.local.disabled_plugins)
-            })
-            .map(|(plugin_id, entries)| (plugin_id.clone(), entries.clone()))
-            .collect();
+        let reuse = (!self.search.snapshot_content_dirty)
+            .then_some(self.search.snapshot.as_ref())
+            .flatten();
+        let (catalog, usage, eval_history, enabled_plugins, plugin_indices) =
+            if let Some(prev) = reuse {
+                (
+                    Arc::clone(&prev.catalog),
+                    Arc::clone(&prev.usage),
+                    Arc::clone(&prev.eval_history),
+                    Arc::clone(&prev.plugins),
+                    Arc::clone(&prev.plugin_indices),
+                )
+            } else {
+                let enabled_plugins: Vec<DiscoveredPlugin> = self.enabled_plugins();
+                let plugin_indices: HashMap<_, _> = self
+                    .plugins
+                    .indices
+                    .iter()
+                    .filter(|(plugin_id, _)| {
+                        crate::plugins::plugin_enabled(plugin_id, &self.local.disabled_plugins)
+                    })
+                    .map(|(plugin_id, entries)| (plugin_id.clone(), entries.clone()))
+                    .collect();
+                (
+                    Arc::new(self.catalog.data.clone()),
+                    Arc::new(self.usage.clone()),
+                    Arc::new(self.eval.history.entries.clone()),
+                    Arc::new(enabled_plugins),
+                    Arc::new(plugin_indices),
+                )
+            };
         let snapshot = Arc::new(SearchSnapshot {
-            catalog: self.catalog.data.clone(),
+            catalog,
             windows: self.catalog.windows.clone(),
             clipboard: clips,
-            usage: self.usage.clone(),
+            usage,
             paused: self.clipboard.paused,
             now: self.now,
             max_rows: MAX_ROWS,
@@ -59,7 +100,7 @@ impl AppState {
             hidden: self.local.hidden.clone(),
             aliases: self.local.aliases.clone(),
             clip_filter: self.search.clip_filter,
-            eval_history: self.eval.history.entries.clone(),
+            eval_history,
             currency: self.eval.currency.clone(),
             eval_config: self.settings.evaluation.clone(),
             locale: self.eval.locale.clone(),
@@ -83,6 +124,7 @@ impl AppState {
         });
         self.search.snapshot = Some(Arc::clone(&snapshot));
         self.search.snapshot_dirty = false;
+        self.search.snapshot_content_dirty = false;
         snapshot
     }
 }

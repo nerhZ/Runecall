@@ -217,10 +217,10 @@ pub struct SearchInput<'a> {
 /// Owned snapshot handed to the background search worker.
 #[derive(Clone, Debug, Default)]
 pub struct SearchSnapshot {
-    pub catalog: Catalog,
+    pub catalog: Arc<Catalog>,
     pub windows: Vec<WindowEntry>,
-    pub clipboard: Vec<ClipEntry>,
-    pub usage: Usage,
+    pub clipboard: Arc<Vec<ClipEntry>>,
+    pub usage: Arc<Usage>,
     pub paused: bool,
     pub now: u64,
     pub max_rows: usize,
@@ -228,7 +228,7 @@ pub struct SearchSnapshot {
     pub hidden: Vec<String>,
     pub aliases: BTreeMap<String, String>,
     pub clip_filter: ClipFilter,
-    pub eval_history: Vec<crate::eval::EvalHistoryEntry>,
+    pub eval_history: Arc<Vec<crate::eval::EvalHistoryEntry>>,
     pub currency: crate::eval::CurrencyRates,
     pub eval_config: crate::eval::EngineConfig,
     pub locale: crate::eval::LocaleFormat,
@@ -247,8 +247,8 @@ pub struct SearchSnapshot {
     pub emoji_skin_tone: u8,
     pub view_keywords: BTreeMap<String, String>,
     pub plugin_keywords: BTreeMap<String, String>,
-    pub plugins: Vec<DiscoveredPlugin>,
-    pub plugin_indices: HashMap<String, Vec<IndexEntry>>,
+    pub plugins: Arc<Vec<DiscoveredPlugin>>,
+    pub plugin_indices: Arc<HashMap<String, Vec<IndexEntry>>>,
 }
 
 impl SearchSnapshot {

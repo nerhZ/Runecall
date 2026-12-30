@@ -207,7 +207,10 @@ fn coalesce_live_request(pending: &mut LiveRequest, mut newer: LiveRequest) {
     *pending = newer;
 }
 
+const MAX_LIVE_CACHE_ENTRIES: usize = 256;
+
 fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHandle<AppState>) {
+    // Key -> (expires_at, result)
     let mut cache: HashMap<String, (Instant, EvaluationResult)> = HashMap::new();
     let mut auto_geo: Option<(Instant, (String, f64, f64))> = None;
 
@@ -273,8 +276,8 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
             CACHE_TTL
         };
         if !pending.force
-            && let Some((at, hit)) = cache.get(&cache_key)
-            && at.elapsed() < cache_ttl
+            && let Some((expires_at, hit)) = cache.get(&cache_key)
+            && Instant::now() < *expires_at
         {
             let generation = pending.generation;
             let q = pending.query.clone();
@@ -343,7 +346,18 @@ fn worker_loop(rx: Receiver<LiveRequest>, latest: Arc<AtomicU64>, handle: AppHan
             continue;
         }
         if let Ok(ref eval_res) = result {
-            cache.insert(cache_key, (Instant::now(), eval_res.clone()));
+            let now = Instant::now();
+            cache.retain(|_, (expires_at, _)| now < *expires_at);
+            if !cache.contains_key(&cache_key)
+                && cache.len() >= MAX_LIVE_CACHE_ENTRIES
+                && let Some(oldest_key) = cache
+                    .iter()
+                    .min_by_key(|(_, (expires_at, _))| *expires_at)
+                    .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest_key);
+            }
+            cache.insert(cache_key, (now + cache_ttl, eval_res.clone()));
         }
         let generation = pending.generation;
         let q = pending.query;

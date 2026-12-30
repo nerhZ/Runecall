@@ -522,10 +522,6 @@ impl AppState {
                 cache_path,
             })
         {
-            self.invalidate_snapshot();
-            if self.visible {
-                self.recompute(false);
-            }
             return;
         }
         // Headless/test hosts apply synchronously so state transitions stay deterministic.

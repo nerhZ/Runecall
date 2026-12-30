@@ -238,51 +238,14 @@ impl AppState {
         is_image.then(|| id.clone())
     }
 
-    pub(super) fn sync_clip_assets(&mut self) {
+    pub(super) fn sync_clip_thumbs(&mut self) {
         if !self.visible || self.overlays.subview.is_some() {
-            self.clipboard.preview = None;
-            let stale_previews: Vec<String> = self
-                .clipboard
-                .image_pending
-                .iter()
-                .filter(|key| key.starts_with("preview:"))
-                .cloned()
-                .collect();
-            for key in stale_previews {
-                self.clipboard.image_pending.remove(&key);
-            }
             return;
         }
         let Some(dir) = self.paths.clipboard_images.clone() else {
-            self.clipboard.preview = None;
             return;
         };
-        let target_preview = self.selected_clipboard_image_id();
-        if self
-            .clipboard
-            .preview
-            .as_ref()
-            .is_some_and(|(current, _)| Some(current) != target_preview.as_ref())
-        {
-            self.clipboard.preview = None;
-        }
-        let stale_preview_pending: Vec<String> = self
-            .clipboard
-            .image_pending
-            .iter()
-            .filter(|key| {
-                key.starts_with("preview:")
-                    && !target_preview
-                        .as_ref()
-                        .is_some_and(|id| *key == &format!("preview:{id}"))
-            })
-            .cloned()
-            .collect();
-        for key in stale_preview_pending {
-            self.clipboard.image_pending.remove(&key);
-        }
         let mut thumb_targets: Vec<(String, String)> = Vec::new();
-        let mut preview_target: Option<(String, String)> = None;
         {
             let data = self.clipboard.store.read();
             for row in &self.search.results {
@@ -303,9 +266,6 @@ impl AppState {
                     continue;
                 }
                 thumb_targets.push((id.clone(), file.to_owned()));
-                if target_preview.as_ref() == Some(id) {
-                    preview_target = Some((id.clone(), file.to_owned()));
-                }
             }
         }
         let generation = self.clipboard.asset_generation;
@@ -327,31 +287,74 @@ impl AppState {
                 kind: ClipImageKind::Thumbnail,
             });
         }
-        if let Some((id, file)) = preview_target {
-            let pending_key = format!("preview:{id}");
-            let have_preview = self
-                .clipboard
-                .preview
-                .as_ref()
-                .is_some_and(|(current, _)| current == &id);
-            if !have_preview
-                && !self.clipboard.image_pending.contains(&pending_key)
-                && !self.clipboard.image_failed.contains(&pending_key)
-            {
-                self.clipboard.image_pending.insert(pending_key);
-                self.clipboard.preview_sequence = self.clipboard.preview_sequence.wrapping_add(1);
-                requests.push(ClipImageRequest {
-                    generation,
-                    sequence: self.clipboard.preview_sequence.max(1),
-                    clip_id: id,
-                    path: dir.join(file),
-                    kind: ClipImageKind::Preview,
-                });
-            }
-        }
         for request in requests {
             self.host.load_clipboard_image(request);
         }
+    }
+
+    pub(super) fn sync_clip_preview(&mut self) {
+        if !self.visible || self.overlays.subview.is_some() {
+            self.clipboard.preview = None;
+            self.clipboard
+                .image_pending
+                .retain(|key| !key.starts_with("preview:"));
+            return;
+        }
+        let Some(dir) = self.paths.clipboard_images.clone() else {
+            self.clipboard.preview = None;
+            return;
+        };
+        let target_preview = self.selected_clipboard_image_id();
+        if self
+            .clipboard
+            .preview
+            .as_ref()
+            .is_some_and(|(current, _)| Some(current) != target_preview.as_ref())
+        {
+            self.clipboard.preview = None;
+        }
+        let target_pending_key = target_preview.as_deref().map(|id| format!("preview:{id}"));
+        self.clipboard.image_pending.retain(|key| {
+            !key.starts_with("preview:")
+                || target_pending_key
+                    .as_deref()
+                    .is_some_and(|target| key == target)
+        });
+        let Some(id) = target_preview else {
+            return;
+        };
+        let pending_key = target_pending_key.expect("present when target_preview is Some");
+        if self
+            .clipboard
+            .preview
+            .as_ref()
+            .is_some_and(|(current, _)| current == &id)
+            || self.clipboard.image_pending.contains(&pending_key)
+            || self.clipboard.image_failed.contains(&pending_key)
+        {
+            return;
+        }
+        let file = {
+            let data = self.clipboard.store.read();
+            data.entries
+                .iter()
+                .find(|clip| clip.id == id && clip.kind == crate::model::ClipKind::Image)
+                .and_then(|clip| clip.image_file.as_deref())
+                .filter(|file| crate::clipboard::is_safe_image_filename(file))
+                .map(str::to_owned)
+        };
+        let Some(file) = file else {
+            return;
+        };
+        self.clipboard.image_pending.insert(pending_key);
+        self.clipboard.preview_sequence = self.clipboard.preview_sequence.wrapping_add(1);
+        self.host.load_clipboard_image(ClipImageRequest {
+            generation: self.clipboard.asset_generation,
+            sequence: self.clipboard.preview_sequence.max(1),
+            clip_id: id,
+            path: dir.join(file),
+            kind: ClipImageKind::Preview,
+        });
     }
 
     pub(super) fn clipboard_has_image(&self, id: &str) -> bool {
@@ -470,7 +473,7 @@ impl AppState {
         self.clipboard.ocr_failed.remove(id);
         if self.clipboard.store.set_ocr_text(id, text) {
             self.host.clipboard_command(ClipboardCommand::Persist);
-            self.invalidate_snapshot();
+            self.invalidate_snapshot_volatile();
             if self.visible {
                 self.recompute(false);
             }

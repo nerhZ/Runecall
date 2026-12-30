@@ -158,6 +158,7 @@ impl AppState {
                 status_hide_at: None,
                 snapshot: None,
                 snapshot_dirty: true,
+                snapshot_content_dirty: true,
                 #[cfg(test)]
                 snapshot_builds: 0,
                 pending_reset: true,
@@ -333,6 +334,8 @@ impl AppState {
                 viz_phase: 0,
                 toast_seq: 0,
                 artwork: HashMap::new(),
+                artwork_sizes: HashMap::new(),
+                artwork_bytes: 0,
                 artwork_order: VecDeque::new(),
                 artwork_pending: HashSet::new(),
                 artwork_failed: HashSet::new(),
@@ -343,6 +346,7 @@ impl AppState {
                 next_session_id: 1,
                 oauth_in_flight: false,
                 initialized: false,
+                discovery_signature: None,
             },
             catalog: CatalogState {
                 managed_lists_cache: std::sync::RwLock::new(ManagedListsCache::default()),

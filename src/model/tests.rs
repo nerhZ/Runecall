@@ -283,3 +283,19 @@ fn file_entry_ids_ignore_windows_separator_style() {
     assert_eq!(entry.id(), "file:note.txt");
     assert_eq!(entry.name, "note.txt");
 }
+
+#[test]
+fn clip_age_display_bucket_tracks_relative_and_short_age_transitions() {
+    assert_ne!(clip_age_display_bucket(44), clip_age_display_bucket(45));
+    assert_eq!(format_relative_age(44), "just now");
+    assert_eq!(format_relative_age(45), "1m ago");
+    assert_ne!(clip_age_display_bucket(59), clip_age_display_bucket(60));
+    assert_eq!(format_short_age(59), "now");
+    assert_eq!(format_short_age(60), "1m");
+    assert_eq!(clip_age_display_bucket(58), clip_age_display_bucket(59));
+    assert_ne!(clip_age_display_bucket(119), clip_age_display_bucket(120));
+    assert_ne!(
+        clip_age_display_bucket(3_599),
+        clip_age_display_bucket(3_600)
+    );
+}

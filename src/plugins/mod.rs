@@ -394,7 +394,7 @@ pub fn directory_preference_schema_hash(preference: &PreferenceSpec) -> String {
         default_json
     );
     let digest = Sha256::digest(canonical.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    artwork::hex_encode(&digest)
 }
 
 /// Deterministic SHA-256 over a manifest's full preference list (JSON serialization
@@ -408,7 +408,7 @@ pub fn preferences_reload_signature_hash(preferences: &[PreferenceSpec]) -> Stri
     use sha2::{Digest, Sha256};
     let serialized = serde_json::to_string(preferences).unwrap_or_default();
     let digest = Sha256::digest(serialized.as_bytes());
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    artwork::hex_encode(&digest)
 }
 
 /// Whether a stored grant no longer matches the given manifest schema: the

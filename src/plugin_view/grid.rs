@@ -1,5 +1,97 @@
 use super::*;
 
+enum GridSlot {
+    SectionHeader {
+        section_index: usize,
+        has_subtitle: bool,
+    },
+    Row {
+        start: usize,
+        len: usize,
+        has_subtitle: bool,
+    },
+    LoadMore,
+}
+
+fn grid_slot_count(view: &GridView, entry: &PluginNavEntry, columns: usize) -> usize {
+    let ranges = entry.grid_section_ranges();
+    let mut count = 0usize;
+    for &(section_index, _, item_count) in ranges.iter() {
+        let Some(section) = view.sections.get(section_index) else {
+            continue;
+        };
+        if section
+            .title
+            .as_deref()
+            .is_some_and(|title| !title.trim().is_empty())
+        {
+            count += 1;
+        }
+        count += item_count.div_ceil(columns);
+    }
+    if view.has_more {
+        count += 1;
+    }
+    count
+}
+
+fn grid_slot_at(
+    view: &GridView,
+    entry: &PluginNavEntry,
+    columns: usize,
+    target: usize,
+) -> Option<GridSlot> {
+    let indices = entry.grid_item_indices();
+    let ranges = entry.grid_section_ranges();
+    let mut cursor = 0usize;
+    for &(section_index, start, item_count) in ranges.iter() {
+        let Some(section) = view.sections.get(section_index) else {
+            continue;
+        };
+        if section
+            .title
+            .as_deref()
+            .is_some_and(|title| !title.trim().is_empty())
+        {
+            if cursor == target {
+                let has_subtitle = section
+                    .subtitle
+                    .as_deref()
+                    .is_some_and(|subtitle| !subtitle.trim().is_empty());
+                return Some(GridSlot::SectionHeader {
+                    section_index,
+                    has_subtitle,
+                });
+            }
+            cursor += 1;
+        }
+        let rows = item_count.div_ceil(columns);
+        if target < cursor + rows {
+            let row_offset = target - cursor;
+            let row_start = start + row_offset * columns;
+            let row_end = (row_start + columns).min(start + item_count);
+            let len = row_end.saturating_sub(row_start);
+            let has_subtitle = indices[row_start..row_end].iter().any(|&(s_idx, i_idx)| {
+                view.sections
+                    .get(s_idx)
+                    .and_then(|s| s.items.get(i_idx))
+                    .and_then(|item| item.subtitle.as_deref())
+                    .is_some_and(|subtitle| !subtitle.trim().is_empty())
+            });
+            return Some(GridSlot::Row {
+                start: row_start,
+                len,
+                has_subtitle,
+            });
+        }
+        cursor += rows;
+    }
+    if view.has_more && cursor == target {
+        return Some(GridSlot::LoadMore);
+    }
+    None
+}
+
 pub(super) fn grid_view_body(
     s: &AppState,
     plugin: &PluginViewState,
@@ -7,8 +99,7 @@ pub(super) fn grid_view_body(
     view: &GridView,
     gpu_spinner: bool,
 ) -> El {
-    let sections = plugin.filtered_grid_items();
-    let total: usize = sections.iter().map(|section| section.items.len()).sum();
+    let total = entry.grid_item_indices().len();
     let pane = if total == 0 {
         if plugin.loading || entry.auto_loading {
             loading_state_el(s, format!("Loading {}...", plugin.plugin_name), gpu_spinner)
@@ -40,54 +131,138 @@ pub(super) fn grid_view_body(
             GridAspect::Landscape16x9 => image_width * 9.0 / 16.0,
         }
         .clamp(76.0, 240.0);
-        let mut grid = col()
+        let scale = f32::from(theme::font_scale_percent()) / 100.0;
+        let header_h = (8.0 + 9.5 * scale * 1.25).ceil();
+        let header_sub_h = (8.0 + 9.5 * scale * 1.25 + 1.0 + 10.0 * scale * 1.25).ceil();
+        let title_h = (11.5 * scale * 1.25).ceil();
+        let subtitle_extra_h = (1.0 + 10.0 * scale * 1.25).ceil();
+        let base_tile_row_h = image_height + 10.0 + 4.0 + 7.0 + title_h + 2.0;
+        let load_more_row_h = image_height + 10.0 + 4.0 + 7.0 + (10.0 * scale * 1.25).ceil() + 2.0;
+        let slot_count = grid_slot_count(view, entry, columns);
+        let grid = col()
             .key("plugin-grid")
             .w_full()
-            .gap(gap)
-            .pb(SCROLL_END_PAD);
-        let mut global_index = 0usize;
-        for (section_index, section) in sections.iter().enumerate() {
-            if let Some(title) = &section.title
-                && !title.trim().is_empty()
-            {
-                grid = grid.child(section_header(
-                    format!("plugin-grid-section-{section_index}"),
-                    title,
-                    section.subtitle.as_deref(),
-                ));
-            }
-            for chunk in section.items.chunks(columns) {
-                let mut grid_row = row().w_full().gap(gap);
-                for item in chunk {
-                    let selected = global_index == entry.selected_index;
-                    grid_row = grid_row.child(grid_tile(
-                        s,
-                        &plugin.plugin_id,
-                        item,
-                        global_index,
-                        selected,
-                        image_height,
-                        view.fit,
-                    ));
-                    global_index += 1;
+            .pb(SCROLL_END_PAD)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                slot_count,
+                base_tile_row_h + subtitle_extra_h + gap,
+                move |s: &AppState, i| {
+                    let Some(entry) = s.plugins.view.as_ref().and_then(PluginViewState::top) else {
+                        return Cow::Owned(format!("plugin-grid-empty-{i}"));
+                    };
+                    let View::Grid(view) = &entry.view else {
+                        return Cow::Owned(format!("plugin-grid-empty-{i}"));
+                    };
+                    match grid_slot_at(view, entry, columns, i) {
+                        Some(GridSlot::SectionHeader { section_index, .. }) => {
+                            Cow::Owned(format!("plugin-grid-section-{section_index}"))
+                        }
+                        Some(GridSlot::Row { start, .. }) => {
+                            Cow::Owned(format!("plugin-grid-row-{start}"))
+                        }
+                        Some(GridSlot::LoadMore) => Cow::Borrowed("plugin-grid-load-more"),
+                        None => Cow::Owned(format!("plugin-grid-missing-{i}")),
+                    }
+                },
+                move |s: &AppState, i| {
+                    let Some(plugin) = s.plugins.view.as_ref() else {
+                        return el();
+                    };
+                    let Some(entry) = plugin.top() else {
+                        return el();
+                    };
+                    let View::Grid(view) = &entry.view else {
+                        return el();
+                    };
+                    let is_last = i + 1 >= slot_count;
+                    let pad_b = if is_last { 0.0 } else { gap };
+                    match grid_slot_at(view, entry, columns, i) {
+                        Some(GridSlot::SectionHeader {
+                            section_index,
+                            has_subtitle,
+                        }) => {
+                            let Some(section) = view.sections.get(section_index) else {
+                                return el();
+                            };
+                            let title = section.title.as_deref().unwrap_or_default();
+                            let h = if has_subtitle { header_sub_h } else { header_h };
+                            el().w_full().h(h + pad_b).pb(pad_b).child(section_header(
+                                format!("plugin-grid-section-inner-{section_index}"),
+                                title,
+                                section.subtitle.as_deref(),
+                            ))
+                        }
+                        Some(GridSlot::Row { start, len, .. }) => {
+                            let indices = entry.grid_item_indices();
+                            let mut grid_row = row().w_full().gap(gap).pb(pad_b);
+                            for offset in 0..len {
+                                let global_index = start + offset;
+                                let Some(&(s_idx, i_idx)) = indices.get(global_index) else {
+                                    continue;
+                                };
+                                let Some(item) = view
+                                    .sections
+                                    .get(s_idx)
+                                    .and_then(|section| section.items.get(i_idx))
+                                else {
+                                    continue;
+                                };
+                                let selected = global_index == entry.selected_index;
+                                grid_row = grid_row.child(grid_tile(
+                                    s,
+                                    &plugin.plugin_id,
+                                    item,
+                                    global_index,
+                                    selected,
+                                    image_height,
+                                    view.fit,
+                                ));
+                            }
+                            for _ in len..columns {
+                                grid_row = grid_row.child(el().grow(1.0).min_w(0.0));
+                            }
+                            grid_row
+                        }
+                        Some(GridSlot::LoadMore) => {
+                            let mut grid_row = row().w_full().gap(gap).pb(pad_b);
+                            grid_row = grid_row.child(grid_load_more_tile(
+                                selected_load_more(plugin),
+                                image_height,
+                            ));
+                            for _ in 1..columns {
+                                grid_row = grid_row.child(el().grow(1.0).min_w(0.0));
+                            }
+                            grid_row
+                        }
+                        None => el(),
+                    }
+                },
+            )
+            .virtual_row_heights(move |s: &AppState, i| {
+                let Some(entry) = s.plugins.view.as_ref().and_then(PluginViewState::top) else {
+                    return base_tile_row_h;
+                };
+                let View::Grid(view) = &entry.view else {
+                    return base_tile_row_h;
+                };
+                let is_last = i + 1 >= slot_count;
+                let pad_b = if is_last { 0.0 } else { gap };
+                match grid_slot_at(view, entry, columns, i) {
+                    Some(GridSlot::SectionHeader {
+                        has_subtitle: true, ..
+                    }) => header_sub_h + pad_b,
+                    Some(GridSlot::SectionHeader {
+                        has_subtitle: false,
+                        ..
+                    }) => header_h + pad_b,
+                    Some(GridSlot::Row { has_subtitle, .. }) => {
+                        base_tile_row_h + if has_subtitle { subtitle_extra_h } else { 0.0 } + pad_b
+                    }
+                    Some(GridSlot::LoadMore) => load_more_row_h + pad_b,
+                    None => base_tile_row_h,
                 }
-                for _ in chunk.len()..columns {
-                    grid_row = grid_row.child(el().grow(1.0).min_w(0.0));
-                }
-                grid = grid.child(grid_row);
-            }
-        }
-        if view.has_more {
-            let mut grid_row = row().w_full().gap(gap);
-            grid_row = grid_row.child(grid_load_more_tile(
-                selected_load_more(plugin),
-                image_height,
-            ));
-            for _ in 1..columns {
-                grid_row = grid_row.child(el().grow(1.0).min_w(0.0));
-            }
-            grid = grid.child(grid_row);
-        }
+            });
         main_scroll(entry, grid)
     };
     if !entry.showing_detail {
@@ -99,19 +274,15 @@ pub(super) fn grid_view_body(
             .min_h(0.0)
             .child(pane);
     }
+    let default_detail = DetailContent::default();
     let selected_detail = if plugin.selected_is_load_more() {
         None
     } else {
         plugin
-            .selected_grid_item()
-            .and_then(|item| item.detail)
-            .or_else(|| {
-                plugin
-                    .selected_grid_item()
-                    .map(|_| DetailContent::default())
-            })
+            .selected_grid_item_ref()
+            .map(|item| item.detail.as_ref().unwrap_or(&default_detail))
     };
-    let detail = split_detail_pane(s, plugin, entry, selected_detail.as_ref());
+    let detail = split_detail_pane(s, plugin, entry, selected_detail);
     row()
         .w_full()
         .grow(1.0)
@@ -165,11 +336,8 @@ pub(super) fn grid_tile(
                 theme::border_faint()
             },
         );
-    if let Some(pixels) = artwork_pixels(s, plugin_id, &item.image.source, 240, 360) {
-        let art_key = format!(
-            "plugin-art-{plugin_id}-{}",
-            artwork_cache_key(plugin_id, &item.image.source, 240, 360)
-        );
+    if let Some((key, pixels)) = artwork_pixels(s, plugin_id, &item.image.source, 240, 360) {
+        let art_key = format!("plugin-art-{plugin_id}-{key}");
         image = image.child(
             el().key(art_key)
                 .w_full()

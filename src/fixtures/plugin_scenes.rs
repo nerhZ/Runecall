@@ -60,9 +60,13 @@ pub(super) fn register_plugin_art(
 ) -> IconRef {
     let source = IconSource::Url(url.to_owned());
     let pixels = plugin_gradient(seed, size.0, size.1, palette.0, palette.1);
-    state.plugins.artwork.insert(
+    let byte_len = (size.0 as usize)
+        .saturating_mul(size.1 as usize)
+        .saturating_mul(4);
+    state.plugins.insert_artwork(
         artwork_cache_key(plugin_id, &source, size.0, size.1),
         pixels,
+        byte_len,
     );
     IconRef {
         source,

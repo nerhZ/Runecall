@@ -48,6 +48,9 @@ pub struct ClipboardData {
 #[derive(Debug)]
 pub struct ClipboardStore {
     inner: RwLock<ClipboardData>,
+    /// Bumped on every `write()` so `snapshot_arc()` only clones when entries change.
+    version: AtomicU64,
+    snapshot_cache: RwLock<Option<(u64, std::sync::Arc<Vec<ClipEntry>>)>>,
     /// Pinned IDs mirrored from local prefs so worker writes never trim a pin.
     pinned: RwLock<Vec<String>>,
     /// False when startup failed to parse `clipboard.json` (or saw a newer version), preventing
@@ -59,6 +62,8 @@ impl Default for ClipboardStore {
     fn default() -> Self {
         Self {
             inner: RwLock::new(ClipboardData::default()),
+            version: AtomicU64::new(0),
+            snapshot_cache: RwLock::new(None),
             pinned: RwLock::new(Vec::new()),
             persist_enabled: AtomicBool::new(true),
         }
@@ -115,6 +120,8 @@ impl ClipboardStore {
     pub fn new(entries: Vec<ClipEntry>) -> Self {
         Self {
             inner: RwLock::new(ClipboardData { entries }),
+            version: AtomicU64::new(0),
+            snapshot_cache: RwLock::new(None),
             pinned: RwLock::new(Vec::new()),
             persist_enabled: AtomicBool::new(true),
         }
@@ -145,7 +152,30 @@ impl ClipboardStore {
     }
 
     pub fn write(&self) -> std::sync::RwLockWriteGuard<'_, ClipboardData> {
-        self.inner.write().unwrap_or_else(|e| e.into_inner())
+        let guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        self.version.fetch_add(1, Ordering::Release);
+        guard
+    }
+
+    /// Return a cached `Arc` of current clipboard entries, cloning only after a `write()`.
+    pub fn snapshot_arc(&self) -> std::sync::Arc<Vec<ClipEntry>> {
+        let data = self.read();
+        let version = self.version.load(Ordering::Acquire);
+        if let Some((cached_ver, arc)) = self
+            .snapshot_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            && *cached_ver == version
+        {
+            return std::sync::Arc::clone(arc);
+        }
+        let arc = std::sync::Arc::new(data.entries.clone());
+        *self
+            .snapshot_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some((version, std::sync::Arc::clone(&arc)));
+        arc
     }
 
     pub fn len(&self) -> usize {
@@ -546,16 +576,21 @@ pub fn load_file_with_pins(
     Ok(file.entries)
 }
 
-/// Atomically write typed history as pretty JSON. Temporary files stay beside the target so the
-/// final rename remains on the same volume.
+#[derive(Serialize)]
+struct ClipboardFileRef<'a> {
+    version: u32,
+    entries: &'a [ClipEntry],
+}
+
+/// Atomically write typed history as compact encrypted JSON without cloning `entries`.
 pub fn save_file(path: &Path, entries: &[ClipEntry]) -> Result<(), String> {
-    let payload = ClipboardFile {
+    let payload = ClipboardFileRef {
         version: FILE_VERSION,
-        entries: entries.to_vec(),
+        entries,
     };
-    let json = serde_json::to_string_pretty(&payload)
+    let json = serde_json::to_vec(&payload)
         .map_err(|err| format!("Could not encode clipboard history: {err}"))?;
-    crate::secure_store::write_encrypted(path, json.as_bytes())
+    crate::secure_store::write_encrypted(path, &json)
 }
 
 /// Folder holding content-addressed clipboard image PNGs next to `clipboard.json`.
@@ -568,28 +603,42 @@ pub fn images_dir_for(clipboard_path: &Path) -> std::path::PathBuf {
 
 /// Delete image files under `images_dir` that no entry references. Only files named `img-*.png`
 /// are touched, so unrelated files are never removed.
+#[cfg(test)]
 pub fn cleanup_orphan_images(images_dir: &Path, entries: &[ClipEntry]) -> Result<usize, String> {
+    cleanup_orphan_images_with_status(images_dir, entries).map(|(removed, _)| removed)
+}
+
+/// Variant of orphan cleanup that also reports whether any individual `remove_file` call failed,
+/// so background workers can retry on a later persist.
+pub fn cleanup_orphan_images_with_status(
+    images_dir: &Path,
+    entries: &[ClipEntry],
+) -> Result<(usize, bool), String> {
     let referenced: HashSet<&str> = entries
         .iter()
         .filter_map(|e| e.image_file.as_deref())
         .collect();
     let read = match fs::read_dir(images_dir) {
         Ok(read) => read,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok((0, false)),
         Err(err) => return Err(format!("Could not read {}: {err}", images_dir.display())),
     };
     let mut removed = 0usize;
+    let mut had_error = false;
     for entry in read.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if !(name.starts_with("img-") && name.ends_with(".png")) {
             continue;
         }
-        if !referenced.contains(name.as_ref()) && fs::remove_file(entry.path()).is_ok() {
-            removed += 1;
+        if !referenced.contains(name.as_ref()) {
+            match fs::remove_file(entry.path()) {
+                Ok(()) => removed += 1,
+                Err(_) => had_error = true,
+            }
         }
     }
-    Ok(removed)
+    Ok((removed, had_error))
 }
 
 #[cfg(test)]
@@ -817,7 +866,7 @@ mod tests {
             "plaintext must not appear in the encrypted file"
         );
         let raw = crate::secure_store::read_to_string(&path).unwrap().unwrap();
-        assert!(raw.contains("\"version\": 3"));
+        assert!(raw.contains("\"version\":3"));
         let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
             .unwrap()
             .filter_map(Result::ok)
@@ -897,8 +946,8 @@ mod tests {
         // Saving writes the new schema (encrypted at rest).
         save_file(&path, &loaded).unwrap();
         let raw = crate::secure_store::read_to_string(&path).unwrap().unwrap();
-        assert!(raw.contains("\"version\": 3"));
-        assert!(raw.contains("\"kind\": \"url\""));
+        assert!(raw.contains("\"version\":3"));
+        assert!(raw.contains("\"kind\":\"url\""));
     }
 
     #[cfg(windows)]

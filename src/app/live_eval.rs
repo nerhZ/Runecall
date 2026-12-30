@@ -11,7 +11,7 @@ impl AppState {
             let generation = self.eval.live_generation.wrapping_add(1);
             self.eval.live_generation = generation;
             if self.eval.live.is_some() || self.eval.live_intent.is_some() {
-                self.invalidate_snapshot();
+                self.invalidate_snapshot_volatile();
             }
             self.eval.live = None;
             self.eval.live_intent = None;
@@ -45,7 +45,7 @@ impl AppState {
             if self.settings.evaluation.enable_weather {
                 self.ensure_local_weather(force);
             }
-            self.invalidate_snapshot();
+            self.invalidate_snapshot_volatile();
             return;
         }
         let intent = crate::eval::live::detect_intent(&q, &self.settings.evaluation);
@@ -65,14 +65,14 @@ impl AppState {
                 if let Some(cur) = &mut self.eval.live {
                     cur.raw_input = q;
                 }
-                self.invalidate_snapshot();
+                self.invalidate_snapshot_volatile();
                 return;
             }
             let generation = self.eval.live_generation.wrapping_add(1);
             self.eval.live_generation = generation;
             self.eval.live_intent = Some(intent.clone());
             self.eval.live = Some(crate::eval::live::loading_placeholder(&q, &intent));
-            self.invalidate_snapshot();
+            self.invalidate_snapshot_volatile();
             if let Some(svc) = &self.eval.live_service {
                 svc.request(crate::eval::live::LiveRequest {
                     generation,
@@ -89,7 +89,7 @@ impl AppState {
             if self.eval.live.is_some() || self.eval.live_intent.is_some() {
                 self.eval.live = None;
                 self.eval.live_intent = None;
-                self.invalidate_snapshot();
+                self.invalidate_snapshot_volatile();
             }
             if let Some(svc) = &self.eval.live_service {
                 svc.cancel(generation);
@@ -136,7 +136,7 @@ impl AppState {
                 self.overlays.notice = Some(Notice::error(err));
             }
         }
-        self.invalidate_snapshot();
+        self.invalidate_snapshot_volatile();
         if self.visible {
             self.recompute(false);
         }
@@ -172,7 +172,7 @@ impl AppState {
         // Reconcile any loaded or in-flight live card immediately: disabling a source clears it
         // and cancels its generation; enabling one starts a fresh lookup for the current query.
         self.maybe_schedule_live_eval();
-        self.invalidate_snapshot();
+        self.invalidate_snapshot_volatile();
         self.recompute(false);
     }
 
@@ -217,7 +217,7 @@ impl AppState {
         } else {
             self.maybe_schedule_live_eval();
         }
-        self.invalidate_snapshot();
+        self.invalidate_snapshot_volatile();
         self.recompute(false);
         self.settings_ui.notice = Some(Notice::success("Saved evaluation settings"));
     }
@@ -227,7 +227,7 @@ impl AppState {
             service.cancel(self.eval.live_generation);
         }
         if self.eval.live.is_some() || self.eval.live_intent.is_some() {
-            self.invalidate_snapshot();
+            self.invalidate_snapshot_volatile();
         }
         self.eval.live_intent_active =
             crate::eval::live::detect_intent(&self.search.query.text, &self.settings.evaluation)

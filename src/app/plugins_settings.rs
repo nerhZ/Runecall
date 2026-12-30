@@ -30,6 +30,76 @@ impl AppState {
         crate::plugins::plugin_enabled(plugin_id, &self.local.disabled_plugins)
     }
 
+    /// Rediscover plugins only when installed, dev, or index directory mtimes/sizes changed.
+    /// Avoids full canonicalize + TOML/JSON parsing + icon stats on every launcher summon.
+    pub fn reload_plugins_if_changed(&mut self) {
+        let sig = self.plugin_discovery_signature();
+        if self.plugins.discovery_signature.as_ref() == Some(&sig) {
+            return;
+        }
+        self.reload_plugins();
+    }
+
+    fn plugin_discovery_signature(
+        &self,
+    ) -> Vec<(std::path::PathBuf, Option<std::time::SystemTime>, u64)> {
+        let mut sig = Vec::new();
+        let push_stat =
+            |out: &mut Vec<(std::path::PathBuf, Option<std::time::SystemTime>, u64)>,
+             path: &std::path::Path| {
+                let meta = std::fs::metadata(path).ok();
+                let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+                let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                out.push((path.to_path_buf(), mtime, len));
+            };
+        let push_dir = |out: &mut Vec<(std::path::PathBuf, Option<std::time::SystemTime>, u64)>,
+                        dir: &std::path::Path,
+                        check_manifest: bool| {
+            if dir.as_os_str().is_empty() {
+                return;
+            }
+            push_stat(out, dir);
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                push_stat(out, &path);
+                if check_manifest {
+                    let manifest = path.join("plugin.toml");
+                    if manifest.is_file() {
+                        push_stat(out, &manifest);
+                    }
+                }
+            }
+        };
+        if let Some(plugins_dir) = &self.paths.plugins_dir {
+            push_dir(&mut sig, plugins_dir, true);
+        }
+        for dev in &self.settings.plugin_dev_paths {
+            let p = std::path::Path::new(dev);
+            push_dir(&mut sig, p, true);
+        }
+        if let Some(index_dir) = &self.paths.plugin_index_dir {
+            push_dir(&mut sig, index_dir, false);
+        }
+        for plugin in &self.plugins.installed {
+            if let Some(rel) = &plugin.manifest.icon {
+                let icon_path = crate::plugins::join_relative_normalized(&plugin.plugin_dir, rel);
+                push_stat(&mut sig, &icon_path);
+            }
+            for command in &plugin.manifest.commands {
+                if let Some(rel) = &command.icon {
+                    let icon_path =
+                        crate::plugins::join_relative_normalized(&plugin.plugin_dir, rel);
+                    push_stat(&mut sig, &icon_path);
+                }
+            }
+        }
+        sig.sort_by(|a, b| a.0.cmp(&b.0));
+        sig
+    }
+
     /// Rediscover installed/dev plugins and reload their cached root-search indices.
     pub fn reload_plugins(&mut self) {
         // The signature decides whether running workers receive PluginHostRequest::Reload
@@ -102,6 +172,7 @@ impl AppState {
             self.sync_entry_hotkeys();
         }
         self.invalidate_snapshot();
+        self.plugins.discovery_signature = Some(self.plugin_discovery_signature());
         if self.settings_ui.tab == SettingsTab::Plugins {
             self.refresh_plugin_settings_drafts();
         }
@@ -650,6 +721,8 @@ impl AppState {
             }
         }
         self.plugins.artwork.clear();
+        self.plugins.artwork_sizes.clear();
+        self.plugins.artwork_bytes = 0;
         self.plugins.artwork_order.clear();
         self.plugins.artwork_pending.clear();
         self.plugins.artwork_failed.clear();

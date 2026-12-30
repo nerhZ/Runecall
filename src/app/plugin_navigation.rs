@@ -209,14 +209,27 @@ impl AppState {
         let view = self.plugins.view.as_ref()?;
         let entry = view.top()?;
         if view.selected_is_load_more() {
-            return Some("plugin-load-more".to_owned());
+            return Some(if entry.is_grid() {
+                "plugin-grid-load-more".to_owned()
+            } else {
+                "plugin-load-more".to_owned()
+            });
         }
         match &entry.view {
             runecall_plugin_proto::ui::View::List(_) => {
                 Some(format!("plugin-list-item-{}", entry.selected_index))
             }
-            runecall_plugin_proto::ui::View::Grid(_) => {
-                Some(format!("plugin-grid-item-{}", entry.selected_index))
+            runecall_plugin_proto::ui::View::Grid(grid) => {
+                let columns = crate::plugins::ui_state::effective_grid_columns(grid.columns);
+                let ranges = entry.grid_section_ranges();
+                for &(_, start, count) in ranges.iter() {
+                    if entry.selected_index >= start && entry.selected_index < start + count {
+                        let row_start =
+                            start + ((entry.selected_index - start) / columns) * columns;
+                        return Some(format!("plugin-grid-row-{row_start}"));
+                    }
+                }
+                None
             }
             runecall_plugin_proto::ui::View::Detail(_)
             | runecall_plugin_proto::ui::View::Form(_) => None,

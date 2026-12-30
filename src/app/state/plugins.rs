@@ -25,6 +25,8 @@ pub struct PluginsState {
     pub viz_phase: u8,
     pub(in crate::app) toast_seq: u64,
     pub artwork: HashMap<String, Pixels>,
+    pub(crate) artwork_sizes: HashMap<String, usize>,
+    pub(crate) artwork_bytes: usize,
     pub(in crate::app) artwork_order: VecDeque<String>,
     pub artwork_pending: HashSet<String>,
     pub artwork_failed: HashSet<String>,
@@ -35,6 +37,64 @@ pub struct PluginsState {
     pub(in crate::app) next_session_id: u64,
     pub(in crate::app) oauth_in_flight: bool,
     pub(in crate::app) initialized: bool,
+    /// Lightweight dir/manifest/index mtime+size snapshot to skip unchanged summon reloads.
+    pub(in crate::app) discovery_signature:
+        Option<Vec<(PathBuf, Option<std::time::SystemTime>, u64)>>,
+}
+
+impl PluginsState {
+    pub(crate) const MAX_CACHED_ARTWORK: usize = 256;
+    pub(crate) const MAX_CACHED_ARTWORK_BYTES: usize = 48 * 1024 * 1024;
+
+    /// Insert decoded plugin artwork while keeping LRU order and count/byte caps in sync.
+    /// Entries larger than `MAX_CACHED_ARTWORK_BYTES` are skipped so they never wipe the cache.
+    pub(crate) fn insert_artwork(
+        &mut self,
+        key: String,
+        pixels: Pixels,
+        entry_bytes: usize,
+    ) -> bool {
+        if entry_bytes > Self::MAX_CACHED_ARTWORK_BYTES {
+            return false;
+        }
+        if let Some(prev_bytes) = self.artwork_sizes.remove(&key) {
+            self.artwork_bytes = self.artwork_bytes.saturating_sub(prev_bytes);
+            self.artwork_order.retain(|existing| existing != &key);
+        }
+        self.artwork.remove(&key);
+        while self.artwork.len() >= Self::MAX_CACHED_ARTWORK
+            || (!self.artwork.is_empty()
+                && self.artwork_bytes.saturating_add(entry_bytes) > Self::MAX_CACHED_ARTWORK_BYTES)
+        {
+            let Some(oldest) = self.artwork_order.pop_front() else {
+                break;
+            };
+            self.artwork.remove(&oldest);
+            if let Some(old_bytes) = self.artwork_sizes.remove(&oldest) {
+                self.artwork_bytes = self.artwork_bytes.saturating_sub(old_bytes);
+            }
+        }
+        self.artwork_order.push_back(key.clone());
+        self.artwork_sizes.insert(key.clone(), entry_bytes);
+        self.artwork_bytes = self.artwork_bytes.saturating_add(entry_bytes);
+        self.artwork.insert(key, pixels);
+        true
+    }
+
+    /// Clear decoded artwork together with its byte, LRU order, pending, and failed trackers.
+    pub(crate) fn clear_artwork_cache(&mut self) {
+        self.artwork.clear();
+        self.artwork_sizes.clear();
+        self.artwork_bytes = 0;
+        self.artwork_order.clear();
+        self.artwork_pending.clear();
+        self.artwork_failed.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn artwork_order_len(&self) -> usize {
+        self.artwork_order.len()
+    }
 }
 
 /// Settings -> Plugins tab state and preference drafts.

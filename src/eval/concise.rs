@@ -73,13 +73,28 @@ fn words_with_offsets(input: &str) -> Vec<(&str, usize, usize)> {
 }
 
 fn matches_keyword(tokens: &[(&str, usize, usize)], keyword: &str) -> bool {
-    let keywords: Vec<&str> = keyword.split_whitespace().collect();
-    !keywords.is_empty()
-        && tokens.len() >= keywords.len()
-        && keywords
-            .iter()
-            .zip(tokens)
-            .all(|(word, (token, _, _))| token.eq_ignore_ascii_case(word))
+    let mut words = keyword.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let mut idx = 0usize;
+    let Some((tok, _, _)) = tokens.get(idx) else {
+        return false;
+    };
+    if !tok.eq_ignore_ascii_case(first) {
+        return false;
+    }
+    idx += 1;
+    for word in words {
+        let Some((tok, _, _)) = tokens.get(idx) else {
+            return false;
+        };
+        if !tok.eq_ignore_ascii_case(word) {
+            return false;
+        }
+        idx += 1;
+    }
+    true
 }
 
 fn keyword_rank(keyword: &str) -> (usize, usize) {

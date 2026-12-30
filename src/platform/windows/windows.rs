@@ -97,10 +97,37 @@ pub fn switchable(
     true
 }
 
-fn query_raw(hwnd: HWND) -> Option<RawWindow> {
+fn query_raw(hwnd: HWND, own_pid: u32) -> Option<RawWindow> {
     // SAFETY: all calls are read-only queries on a valid HWND supplied by EnumWindows.
     unsafe {
         if IsWindowVisible(hwnd) == 0 {
+            return None;
+        }
+        // Reject own process, zero PID, and non-app tool/owned windows before querying text or DWM.
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == own_pid {
+            return None;
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let app = ex_style & WS_EX_APPWINDOW != 0;
+        if (ex_style & WS_EX_TOOLWINDOW != 0) && !app {
+            return None;
+        }
+        let owner = GetWindow(hwnd, GW_OWNER);
+        let has_owner = !owner.is_null();
+        if has_owner && !app {
+            return None;
+        }
+        let mut cloaked: u32 = 0;
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED as u32,
+            (&raw mut cloaked).cast::<c_void>(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let cloaked = hr >= 0 && cloaked != 0;
+        if cloaked {
             return None;
         }
         let mut title_buf = [0u16; TITLE_LIMIT];
@@ -116,19 +143,6 @@ fn query_raw(hwnd: HWND) -> Option<RawWindow> {
         } else {
             String::new()
         };
-        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let owner = GetWindow(hwnd, GW_OWNER);
-        let has_owner = !owner.is_null();
-        let mut cloaked: u32 = 0;
-        let hr = DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_CLOAKED as u32,
-            (&raw mut cloaked).cast::<c_void>(),
-            std::mem::size_of::<u32>() as u32,
-        );
-        let cloaked = hr >= 0 && cloaked != 0;
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
         let minimized = IsIconic(hwnd) != 0;
         Some(RawWindow {
             hwnd: hwnd as isize,
@@ -146,7 +160,7 @@ fn query_raw(hwnd: HWND) -> Option<RawWindow> {
 unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
     // SAFETY: EnumWindows passes back the pointer we supplied on the stack in `lparam`.
     let data = unsafe { &mut *(lparam as *mut EnumData) };
-    if let Some(raw) = query_raw(hwnd)
+    if let Some(raw) = query_raw(hwnd, data.own_pid)
         && switchable(
             true,
             &raw.title,

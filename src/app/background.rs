@@ -8,7 +8,7 @@ impl AppState {
             let now = now_unix();
             if now != self.now {
                 self.now = now;
-                self.invalidate_snapshot();
+                self.invalidate_snapshot_clock();
             }
         }
     }
@@ -19,13 +19,14 @@ impl AppState {
             return;
         }
         let now = now_unix();
-        if now != self.now {
+        let prev = self.now;
+        if now != prev {
             self.now = now;
-            self.invalidate_snapshot();
+            self.invalidate_snapshot_clock();
         }
         let elapsed = now.saturating_sub(self.timers.last_tick);
         self.timers.last_tick = now;
-        self.advance_timers(elapsed, tx);
+        self.advance_timers_inner(elapsed, prev, tx);
     }
 
     /// Called once per second by the real host (or manually in tests). Advances running

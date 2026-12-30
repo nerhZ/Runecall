@@ -598,23 +598,52 @@ pub(super) struct ArtworkQueue {
     high: VecDeque<PluginArtworkRequest>,
     normal: VecDeque<PluginArtworkRequest>,
     closed: bool,
+    live_dispatchers: usize,
+    workers_started: bool,
 }
 
-#[derive(Clone)]
 pub(super) struct PluginArtworkDispatcher {
     shared: Arc<(Mutex<ArtworkQueue>, Condvar)>,
     latest_generation: Arc<AtomicU64>,
+    handle: AppHandle<AppState>,
+}
+
+impl Clone for PluginArtworkDispatcher {
+    fn clone(&self) -> Self {
+        let (lock, _) = &*self.shared;
+        let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+        queue.live_dispatchers = queue.live_dispatchers.saturating_add(1);
+        drop(queue);
+        Self {
+            shared: Arc::clone(&self.shared),
+            latest_generation: Arc::clone(&self.latest_generation),
+            handle: self.handle.clone(),
+        }
+    }
 }
 
 impl PluginArtworkDispatcher {
     pub(super) fn spawn(handle: AppHandle<AppState>) -> Self {
+        Self {
+            shared: Arc::new((
+                Mutex::new(ArtworkQueue {
+                    live_dispatchers: 1,
+                    ..ArtworkQueue::default()
+                }),
+                Condvar::new(),
+            )),
+            latest_generation: Arc::new(AtomicU64::new(0)),
+            handle,
+        }
+    }
+
+    fn spawn_workers(&self) {
         const ARTWORK_WORKERS: usize = 4;
-        let shared = Arc::new((Mutex::new(ArtworkQueue::default()), Condvar::new()));
-        let latest_generation = Arc::new(AtomicU64::new(0));
+        let mut started = 0usize;
         for index in 0..ARTWORK_WORKERS {
-            let worker_shared = Arc::clone(&shared);
-            let worker_gen = Arc::clone(&latest_generation);
-            let worker_handle = handle.clone();
+            let worker_shared = Arc::clone(&self.shared);
+            let worker_gen = Arc::clone(&self.latest_generation);
+            let worker_handle = self.handle.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("runecall-plugin-art-{index}"))
                 .spawn(move || {
@@ -666,13 +695,19 @@ impl PluginArtworkDispatcher {
                             .update(move |state, tx| state.finish_plugin_artwork(result, tx));
                     }
                 });
-            if let Err(err) = spawned {
-                eprintln!("runecall: could not start plugin artwork worker {index}: {err}");
+            match spawned {
+                Ok(_) => started += 1,
+                Err(err) => {
+                    eprintln!("runecall: could not start plugin artwork worker {index}: {err}");
+                }
             }
         }
-        Self {
-            shared,
-            latest_generation,
+        if started == 0 {
+            // Reset so a later enqueue() retries instead of wedging the queue permanently.
+            let (lock, _) = &*self.shared;
+            if let Ok(mut queue) = lock.lock() {
+                queue.workers_started = false;
+            }
         }
     }
 
@@ -697,8 +732,11 @@ impl PluginArtworkDispatcher {
         ) {
             return;
         }
-        let (lock, condvar) = &*self.shared;
-        if let Ok(mut queue) = lock.lock() {
+        let should_spawn = {
+            let (lock, condvar) = &*self.shared;
+            let Ok(mut queue) = lock.lock() else {
+                return;
+            };
             if queue.closed {
                 return;
             }
@@ -707,19 +745,27 @@ impl PluginArtworkDispatcher {
             } else {
                 queue.normal.push_back(request);
             }
+            let spawn = !queue.workers_started;
+            if spawn {
+                queue.workers_started = true;
+            }
             condvar.notify_one();
+            spawn
+        };
+        if should_spawn {
+            self.spawn_workers();
         }
     }
 }
 
 impl Drop for PluginArtworkDispatcher {
     fn drop(&mut self) {
-        if Arc::strong_count(&self.shared) == 1 {
-            let (lock, condvar) = &*self.shared;
-            if let Ok(mut queue) = lock.lock() {
-                queue.closed = true;
-                condvar.notify_all();
-            }
+        let (lock, condvar) = &*self.shared;
+        let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+        queue.live_dispatchers = queue.live_dispatchers.saturating_sub(1);
+        if queue.live_dispatchers == 0 {
+            queue.closed = true;
+            condvar.notify_all();
         }
     }
 }

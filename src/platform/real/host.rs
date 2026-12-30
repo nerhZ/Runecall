@@ -29,6 +29,8 @@ impl RealHost {
             &dev_paths,
             &plugin_platform,
         );
+        let initial_plugin_discovery =
+            Mutex::new(Some((initial_plugins.clone(), initial_issues.clone())));
         let (plugin_sender, plugin_rx) = mpsc::channel::<PluginWorkerMessage>();
         let worker_services = RealPluginServices {
             handle: handle.clone(),
@@ -351,6 +353,7 @@ impl RealHost {
             plugin_paths,
             plugin_dev_paths: shared_dev_paths,
             plugin_platform,
+            initial_plugin_discovery,
             plugin_sender,
             artwork_dispatcher,
             _plugin_worker: plugin_worker,

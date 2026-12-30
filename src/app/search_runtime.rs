@@ -283,6 +283,8 @@ impl AppState {
         if self.search.selected >= self.search.results.len() {
             self.search.selected = self.search.results.len().saturating_sub(1);
         }
+        self.sync_visible_icons();
+        self.sync_clip_thumbs();
         self.refresh_panel_actions();
         self.auto_close_panel_if_empty();
     }

@@ -20,7 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{AppHandle, Tx};
-use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows_sys::Win32::System::DataExchange::{
     EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber,
@@ -30,15 +30,13 @@ use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
-use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 use crate::app::{AppState, now_unix};
 use crate::clipboard::{
-    ClipboardStore, MAX_CLIP_CHARS, MAX_FILES_CAPTURED, UpsertOutcome, cleanup_orphan_images,
-    images_dir_for, new_clip_id, save_file,
+    ClipboardStore, MAX_CLIP_CHARS, MAX_FILES_CAPTURED, UpsertOutcome,
+    cleanup_orphan_images_with_status, images_dir_for, new_clip_id, save_file,
 };
 use crate::platform::ClipboardCommand;
 use crate::platform::windows::icons;
@@ -99,6 +97,31 @@ fn registered_format(name: &str) -> u32 {
     unsafe { RegisterClipboardFormatW(wide.as_ptr()) }
 }
 
+fn format_exclude_monitor() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| registered_format("ExcludeClipboardContentFromMonitorProcessing"))
+}
+
+fn format_viewer_ignore() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| registered_format("Clipboard Viewer Ignore"))
+}
+
+fn format_include_history() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| registered_format("CanIncludeInClipboardHistory"))
+}
+
+fn format_upload_cloud() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| registered_format("CanUploadToCloudClipboard"))
+}
+
+fn format_png() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| registered_format("PNG"))
+}
+
 fn format_available(format: u32) -> bool {
     format != 0 &&
         // SAFETY: query only; reads no pointers.
@@ -141,39 +164,9 @@ fn owned_by_this_process() -> bool {
 }
 
 /// Process name (file stem, lowercase) of the clipboard owner, when one is set and queryable.
-fn owner_process_name() -> Option<String> {
-    // SAFETY: all handles are checked before use and closed; buffers are valid for the calls.
-    unsafe {
-        let owner: HWND = GetClipboardOwner();
-        if owner.is_null() {
-            return None;
-        }
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(owner, &mut pid);
-        if pid == 0 {
-            return None;
-        }
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return None;
-        }
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
-        let _ = CloseHandle(handle);
-        if ok == 0 || len == 0 {
-            return None;
-        }
-        let end = buf[..(len as usize).min(buf.len())]
-            .iter()
-            .position(|&u| u == 0)
-            .unwrap_or(len as usize);
-        let path = String::from_utf16_lossy(&buf[..end]);
-        Path::new(&path)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-    }
+fn owner_image_path() -> Option<PathBuf> {
+    let pid = owner_process_id()?;
+    super::windows::process_image_path(pid)
 }
 
 /// Pure privacy-marker decision, kept separate from Win32 reads for unit tests.
@@ -194,14 +187,12 @@ fn excluded_by_markers(markers: &PrivacyMarkers) -> bool {
 
 /// Whether Windows clipboard exclusion markers ask monitors not to record this content.
 fn clipboard_excluded() -> bool {
-    let include_format = registered_format("CanIncludeInClipboardHistory");
-    let cloud_format = registered_format("CanUploadToCloudClipboard");
+    let include_format = format_include_history();
+    let cloud_format = format_upload_cloud();
     let markers = PrivacyMarkers {
         // Password managers and privacy tools set one of these documented formats.
-        exclude_monitor: format_available(registered_format(
-            "ExcludeClipboardContentFromMonitorProcessing",
-        )),
-        viewer_ignore: format_available(registered_format("Clipboard Viewer Ignore")),
+        exclude_monitor: format_available(format_exclude_monitor()),
+        viewer_ignore: format_available(format_viewer_ignore()),
         include_history: format_available(include_format)
             .then(|| format_dword(include_format))
             .flatten(),
@@ -267,8 +258,7 @@ fn owner_process_id() -> Option<u32> {
 
 /// Human-friendly label for the app that owned the clipboard, resolved outside the clipboard lock
 /// because version lookups can touch disk.
-fn owner_app_display_for_pid(pid: u32) -> Option<String> {
-    let path = super::windows::process_image_path(pid)?;
+fn owner_app_display_for_path(path: &Path) -> Option<String> {
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -276,7 +266,7 @@ fn owner_app_display_for_pid(pid: u32) -> Option<String> {
     if stem.eq_ignore_ascii_case("ApplicationFrameHost") {
         return None;
     }
-    let label = super::version::file_description(&path)
+    let label = super::version::file_description(path)
         .unwrap_or_else(|| super::windows::friendly_process_name(stem));
     (!label.trim().is_empty()).then_some(label)
 }
@@ -671,31 +661,36 @@ enum RawCapture {
 /// Read an eligible capture. The clipboard is held open only while copying raw handles/data;
 /// DIB conversion and owner-app version lookups happen after the lock is released.
 pub fn read_clipboard_capture(denylist: &[String]) -> Result<Capture, String> {
-    let (raw, owner_pid) = {
+    let (raw, owner_path) = {
         let _guard = open_clipboard()?;
-        if owned_by_this_process()
-            || clipboard_excluded()
-            || denylisted(owner_process_name().as_deref(), denylist)
-        {
+        if owned_by_this_process() || clipboard_excluded() {
             (RawCapture::Ignore, None)
         } else {
-            let owner_pid = owner_process_id();
-            let raw = if let Some(files) = read_hdrop_open() {
-                RawCapture::Files(files)
-            } else if let Some(text) = read_unicode_text_open()? {
-                RawCapture::Text(text)
+            let owner_path = owner_image_path();
+            let owner_stem = owner_path
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .and_then(|s| s.to_str());
+            if denylisted(owner_stem, denylist) {
+                (RawCapture::Ignore, None)
             } else {
-                let candidates = read_image_candidates_open();
-                if candidates.is_empty() {
-                    RawCapture::Ignore
+                let raw = if let Some(files) = read_hdrop_open() {
+                    RawCapture::Files(files)
+                } else if let Some(text) = read_unicode_text_open()? {
+                    RawCapture::Text(text)
                 } else {
-                    RawCapture::ImageCandidates(candidates)
-                }
-            };
-            (raw, owner_pid)
+                    let candidates = read_image_candidates_open();
+                    if candidates.is_empty() {
+                        RawCapture::Ignore
+                    } else {
+                        RawCapture::ImageCandidates(candidates)
+                    }
+                };
+                (raw, owner_path)
+            }
         }
     };
-    let source_app = owner_pid.and_then(owner_app_display_for_pid);
+    let source_app = owner_path.as_deref().and_then(owner_app_display_for_path);
     match raw {
         RawCapture::Files(files) => Ok(Capture::Files { files, source_app }),
         RawCapture::Text(text) => Ok(Capture::Text { text, source_app }),
@@ -778,15 +773,15 @@ pub fn copy_text_concealed(text: &str) -> Result<(), String> {
         text_bytes.extend_from_slice(&unit.to_le_bytes());
     }
     let mut formats = vec![(CF_UNICODETEXT_U32, text_bytes)];
-    let exclude_monitor = registered_format("ExcludeClipboardContentFromMonitorProcessing");
+    let exclude_monitor = format_exclude_monitor();
     if exclude_monitor != 0 {
         formats.push((exclude_monitor, 0u32.to_le_bytes().to_vec()));
     }
-    let include_history = registered_format("CanIncludeInClipboardHistory");
+    let include_history = format_include_history();
     if include_history != 0 {
         formats.push((include_history, 0u32.to_le_bytes().to_vec()));
     }
-    let upload_cloud = registered_format("CanUploadToCloudClipboard");
+    let upload_cloud = format_upload_cloud();
     if upload_cloud != 0 {
         formats.push((upload_cloud, 0u32.to_le_bytes().to_vec()));
     }
@@ -885,7 +880,7 @@ pub fn copy_image_file(path: &Path) -> Result<(), String> {
     }
     let dib = build_dibv5(width, height, &rgba);
     let mut formats: Vec<(u32, Vec<u8>)> = vec![(CF_DIBV5, dib)];
-    let png_format = registered_format("PNG");
+    let png_format = format_png();
     if png_format != 0 {
         formats.push((png_format, bytes));
     }
@@ -1039,7 +1034,12 @@ pub fn spawn_worker(
     }
 }
 
-fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
+fn persist(
+    store: &ClipboardStore,
+    path: Option<&PathBuf>,
+    known_images: &mut std::collections::HashSet<String>,
+    cleanup_pending: &mut bool,
+) {
     let Some(path) = path else {
         return;
     };
@@ -1047,13 +1047,30 @@ fn persist(store: &ClipboardStore, path: Option<&PathBuf>) {
         return;
     }
     let entries = store.read().entries.clone();
+    let current_images: std::collections::HashSet<String> = entries
+        .iter()
+        .filter_map(|e| e.image_file.clone())
+        .collect();
     if let Err(err) = save_file(path, &entries) {
         eprintln!("runecall: clipboard: {err}");
+        // Keep tracking newly added image files even when save failed, so a later delete still
+        // triggers orphan cleanup on the next successful persist.
+        known_images.extend(current_images);
         return;
     }
-    let images_dir = images_dir_for(path);
-    if let Err(err) = cleanup_orphan_images(&images_dir, &entries) {
-        eprintln!("runecall: clipboard images: {err}");
+    let image_removed = known_images
+        .iter()
+        .any(|name| !current_images.contains(name));
+    *known_images = current_images;
+    if image_removed || *cleanup_pending {
+        let images_dir = images_dir_for(path);
+        match cleanup_orphan_images_with_status(&images_dir, &entries) {
+            Ok((_, had_error)) => *cleanup_pending = had_error,
+            Err(err) => {
+                *cleanup_pending = true;
+                eprintln!("runecall: clipboard images: {err}");
+            }
+        }
     }
 }
 
@@ -1158,6 +1175,22 @@ fn worker_loop(
     denylist: Vec<String>,
 ) {
     migrate_plaintext_storage(&store, path.as_ref());
+    let mut known_images: std::collections::HashSet<String> = store
+        .read()
+        .entries
+        .iter()
+        .filter_map(|e| e.image_file.clone())
+        .collect();
+    let mut cleanup_pending = false;
+    if let Some(p) = path.as_ref()
+        && store.is_persist_enabled()
+    {
+        let entries = store.read().entries.clone();
+        match cleanup_orphan_images_with_status(&images_dir_for(p), &entries) {
+            Ok((_, had_error)) => cleanup_pending = had_error,
+            Err(_) => cleanup_pending = true,
+        }
+    }
     let mut last_seq = sequence_number();
     let mut last_poll = Instant::now();
     let images_dir = path.as_ref().map(|p| images_dir_for(p));
@@ -1169,19 +1202,44 @@ fn worker_loop(
             HIDDEN_POLL_INTERVAL
         };
         let wait = poll_interval.saturating_sub(last_poll.elapsed());
+        let mut need_persist = false;
         match receiver.recv_timeout(wait) {
-            Ok(command) => handle_command(command, &store, &mut last_seq, &path),
+            Ok(ClipboardCommand::Persist) => need_persist = true,
+            Ok(command) => handle_command(
+                command,
+                &store,
+                &mut last_seq,
+                &path,
+                &mut known_images,
+                &mut need_persist,
+            ),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
         // Always drain queued commands (especially Resume) before polling so paused copies are
-        // never backfilled.
+        // never backfilled, and coalesce burst Persist requests into one write.
         loop {
             match receiver.try_recv() {
-                Ok(command) => handle_command(command, &store, &mut last_seq, &path),
+                Ok(ClipboardCommand::Persist) => need_persist = true,
+                Ok(command) => handle_command(
+                    command,
+                    &store,
+                    &mut last_seq,
+                    &path,
+                    &mut known_images,
+                    &mut need_persist,
+                ),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => return,
             }
+        }
+        if need_persist {
+            persist(
+                &store,
+                path.as_ref(),
+                &mut known_images,
+                &mut cleanup_pending,
+            );
         }
         let poll_interval = if overlay_visible.load(Ordering::Acquire) {
             POLL_INTERVAL
@@ -1199,6 +1257,8 @@ fn worker_loop(
                 images_dir.as_deref(),
                 &denylist,
                 &mut last_seq,
+                &mut known_images,
+                &mut cleanup_pending,
             );
         }
     }
@@ -1209,15 +1269,19 @@ fn handle_command(
     store: &ClipboardStore,
     last_seq: &mut u32,
     path: &Option<PathBuf>,
+    _known_images: &mut std::collections::HashSet<String>,
+    need_persist: &mut bool,
 ) {
     match command {
-        ClipboardCommand::Persist => persist(store, path.as_ref()),
+        ClipboardCommand::Persist => *need_persist = true,
         ClipboardCommand::Resume => {
             // Never backfill copies made while paused: resync to the current sequence first.
             *last_seq = sequence_number();
-            persist(store, path.as_ref());
+            *need_persist = true;
         }
-        ClipboardCommand::Wake => {}
+        ClipboardCommand::Wake => {
+            let _ = (store, path);
+        }
     }
 }
 
@@ -1231,6 +1295,8 @@ fn poll_clipboard(
     images_dir: Option<&Path>,
     denylist: &[String],
     last_seq: &mut u32,
+    known_images: &mut std::collections::HashSet<String>,
+    cleanup_pending: &mut bool,
 ) {
     let seq = sequence_number();
     if paused.load(Ordering::Acquire) {
@@ -1259,7 +1325,7 @@ fn poll_clipboard(
                 .unwrap_or(0);
             let outcome = store.upsert_with_source(new_clip_id(millis), text, now, source_app);
             if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
-                persist(store, path.as_ref());
+                persist(store, path.as_ref(), known_images, cleanup_pending);
                 notify_changed(handle);
             }
         }
@@ -1281,7 +1347,7 @@ fn poll_clipboard(
             };
             match store_image_capture(store, dir, width, height, &rgba, source_app) {
                 Ok(UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) => {
-                    persist(store, path.as_ref());
+                    persist(store, path.as_ref(), known_images, cleanup_pending);
                     notify_changed(handle);
                 }
                 Ok(_) => {}
@@ -1308,7 +1374,7 @@ fn poll_clipboard(
             let outcome =
                 store.upsert_files_with_source(new_clip_id(millis), files, now, source_app);
             if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
-                persist(store, path.as_ref());
+                persist(store, path.as_ref(), known_images, cleanup_pending);
                 notify_changed(handle);
             }
         }
