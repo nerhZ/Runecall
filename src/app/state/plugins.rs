@@ -15,6 +15,8 @@ pub struct PluginsState {
     /// id. Used to reserve Right arrow for navigation plugin-wide when a
     /// plugin declares `grid`.
     pub capabilities: HashMap<String, Vec<String>>,
+    /// Animation phase for plugin status-bar spinners and equalizer icons.
+    pub viz_phase: u8,
     pub(in crate::app) toast_seq: u64,
     pub artwork: HashMap<String, Pixels>,
     pub(in crate::app) artwork_order: VecDeque<String>,

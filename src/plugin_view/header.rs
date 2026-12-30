@@ -139,7 +139,7 @@ pub(super) fn plugin_header(
 }
 
 fn plugin_viz_phase(s: &AppState) -> u8 {
-    s.plugins.view.as_ref().map_or(0, |view| view.viz_phase)
+    s.plugins.viz_phase
 }
 
 pub(super) fn equalizer_bars(s: &AppState, active: bool) -> El {
@@ -438,7 +438,7 @@ pub(super) fn plugin_status_bar_widget(
                     });
                 if is_pending {
                     button = button.child(crate::ui_icons::spinner(
-                        plugin.viz_phase,
+                        s.plugins.viz_phase,
                         s.settings.reduced_motion,
                         gpu_spinner,
                         16.0,
@@ -526,7 +526,7 @@ pub(super) fn plugin_status_bar_widget(
                     });
                 if is_pending {
                     button = button.child(crate::ui_icons::spinner(
-                        plugin.viz_phase,
+                        s.plugins.viz_phase,
                         s.settings.reduced_motion,
                         gpu_spinner,
                         16.0,

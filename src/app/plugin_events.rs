@@ -1176,7 +1176,7 @@ impl AppState {
             return;
         }
         if !reduced_motion {
-            view.viz_phase = view.viz_phase.wrapping_add(1);
+            self.plugins.viz_phase = self.plugins.viz_phase.wrapping_add(1);
         }
         let mut end_event = None;
         if let Some(bar) = &view.status_bar

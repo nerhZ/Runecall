@@ -58,6 +58,17 @@ fn plugin_view_is_loading_preserved_on_noop_and_respected_on_replace() {
 }
 
 #[test]
+fn plugin_viz_phase_survives_view_replacement_and_reopen() {
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+    rt.update(|s, _tx| s.plugins.viz_phase = 7);
+    rt.update(|s, tx| s.exit_plugin_view(tx));
+    assert!(rt.state.plugins.view.is_none());
+    open_demo_plugin(&mut rt);
+    assert_eq!(rt.state.plugins.viz_phase, 7);
+}
+
+#[test]
 fn plugin_artwork_negative_cache_and_lru_eviction() {
     use crate::plugins::artwork::PluginArtworkResult;
 
@@ -526,7 +537,7 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
     assert!(rt.find("plugin-status-action-2").is_some());
 
     // Ticker advances equalizer phase and smooth progress offset.
-    let phase_before = rt.state.plugins.view.as_ref().unwrap().viz_phase;
+    let phase_before = rt.state.plugins.viz_phase;
     let offset_before = rt
         .state
         .plugins
@@ -535,10 +546,7 @@ fn plugin_status_bar_renders_and_handles_alt_shortcuts() {
         .unwrap()
         .status_bar_progress_offset;
     rt.update(|s, tx| s.tick_plugin_status_viz(tx));
-    assert_eq!(
-        rt.state.plugins.view.as_ref().unwrap().viz_phase,
-        phase_before.wrapping_add(1)
-    );
+    assert_eq!(rt.state.plugins.viz_phase, phase_before.wrapping_add(1));
     assert!(
         rt.state
             .plugins

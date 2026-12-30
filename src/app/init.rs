@@ -289,6 +289,7 @@ impl AppState {
                 indices: HashMap::new(),
                 view: None,
                 capabilities: HashMap::new(),
+                viz_phase: 0,
                 toast_seq: 0,
                 artwork: HashMap::new(),
                 artwork_order: VecDeque::new(),

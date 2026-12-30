@@ -103,7 +103,7 @@ fn plugin_body(
             .gap(10.0);
         if plugin.loading {
             empty = empty.child(crate::ui_icons::spinner(
-                plugin.viz_phase,
+                s.plugins.viz_phase,
                 s.settings.reduced_motion,
                 gpu_spinner,
                 24.0,
