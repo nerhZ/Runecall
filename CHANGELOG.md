@@ -1,5 +1,12 @@
 # Runecall Changelog
 
+## 0.18.0
+
+- Floating right-click context menus: right-clicking built-in results, clipboard entries, emoji tiles, and plugin list or grid items opens a floating context menu matching the Action Drawer options, with `Esc` layering, scrolling, edge placement, `Menu`/`Shift+F10` keyboard access, target binding across background refreshes, focus restoration on auto-close, same-view plugin redraw preservation, `Ctrl+K` promotion to the emoji Action Drawer, and context-appropriate emoji menu footer hints.
+- Hover flash removal: removed `hover_fill` from hover-selected controls (context menus, search results, clipboard rows, calculator and weather cards, Action Drawer, and emoji grid/dropdowns) so mouse movement transitions cleanly without white flashes; removed unused `Palette::surface_hover`.
+- Performance and memory optimizations: made Emoji view enter/exit instant with O(1) virtualized grid row lookup; replaced linear hidden/pinned scans with `HashSet`/`HashMap` lookups; virtualized plugin `GridView` (with font-scaled row heights and unmounted row selection reveal) and Evaluation History; cached heavy `SearchSnapshot` fields behind `Arc`, added versioned `ClipboardStore` snapshot caching, and kept volatile/clock invalidations lightweight; gated text-transform inspection behind open menus; switched timers to an event-driven `AtomicU64` schedule with accurate countdown and relative-age bucket refreshes; added zero-alloc streaming validators, cached holiday/color lookups, bounded live-eval and byte-bounded markdown caches; deduplicated startup plugin discovery with icon-aware reload signatures; switched plugin RPC framing to single-pass deserialization and reusable buffers; optimized Windows window enumeration, clipboard format caching, and parallel catalog scanning; released idle file-index key memory after flush; added a 48 MiB artwork byte cap, lazy artwork worker spawning with failure recovery and clean shutdown, per-directory byte-bounded disk cache pruning, O(K log K) plugin cache pruning, and streaming ZIP extraction with single-pass SHA-256 verification.
+- README polish: separated the Runecall logo and heading from the stats banner.
+
 ## 0.17.0
 
 - Weather pins: pin up to 5 locations inside the Weather view with `Ctrl+P` (or the pin button beside the location name), switch directly with `Alt+1..5` from the footer bar, and persist pins across restarts in `weather_cache.json`; normalized pin shortcuts across views.
