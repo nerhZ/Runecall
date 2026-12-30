@@ -45,7 +45,7 @@ impl AppState {
             }
             entry.filter_id = Some(filter_id.clone());
             entry.selected_index = 0;
-            entry.scroll.restart();
+            entry.scroll.reset();
             let view_id = entry.view_id().to_owned();
             view.generation = view.generation.wrapping_add(1);
             view.loading = true;
@@ -235,10 +235,9 @@ impl AppState {
             let Some(entry) = view.top_mut() else {
                 return;
             };
-            let max = entry.split_detail_scroll.max();
-            let next = (entry.split_detail_scroll.offset() + delta).clamp(0.0, max);
+            let next = entry.split_detail_scroll.offset() + delta;
             entry.split_detail_scroll.set_offset(next);
-            next
+            entry.split_detail_scroll.offset()
         };
         if self.settings.reduced_motion {
             tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, next);
@@ -291,7 +290,7 @@ impl AppState {
                 0.0
             };
             entry.split_detail_scroll.set_offset(next);
-            next
+            entry.split_detail_scroll.offset()
         };
         if self.settings.reduced_motion {
             tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, next);
@@ -346,15 +345,16 @@ impl AppState {
                 return;
             };
             if entry.detail_meta_focused {
-                let max = entry.detail_meta_scroll.max();
-                let next = (entry.detail_meta_scroll.offset() + delta).clamp(0.0, max);
+                let next = entry.detail_meta_scroll.offset() + delta;
                 entry.detail_meta_scroll.set_offset(next);
-                ("plugin-detail-meta-scroll", next)
+                (
+                    "plugin-detail-meta-scroll",
+                    entry.detail_meta_scroll.offset(),
+                )
             } else {
-                let max = entry.scroll.max();
-                let next = (entry.scroll.offset() + delta).clamp(0.0, max);
+                let next = entry.scroll.offset() + delta;
                 entry.scroll.set_offset(next);
-                ("plugin-scroll", next)
+                ("plugin-scroll", entry.scroll.offset())
             }
         };
         if self.settings.reduced_motion {
@@ -380,11 +380,14 @@ impl AppState {
                     0.0
                 };
                 entry.detail_meta_scroll.set_offset(next);
-                ("plugin-detail-meta-scroll", next)
+                (
+                    "plugin-detail-meta-scroll",
+                    entry.detail_meta_scroll.offset(),
+                )
             } else {
                 let next = if to_end { entry.scroll.max() } else { 0.0 };
                 entry.scroll.set_offset(next);
-                ("plugin-scroll", next)
+                ("plugin-scroll", entry.scroll.offset())
             }
         };
         if self.settings.reduced_motion {

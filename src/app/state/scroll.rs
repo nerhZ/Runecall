@@ -47,18 +47,17 @@ impl ScrollMetrics {
         old_measured != self.measured || old_fades != self.fades
     }
 
+    /// Set a plugin viewport's offset within its known range and refresh immediate edge fades.
     pub(crate) fn set_offset(&mut self, offset: f32) {
-        self.offset = offset;
+        let max = self.max.max(0.0);
+        self.offset = offset.clamp(0.0, max);
+        self.fades = ScrollFades {
+            top: self.offset > 4.0,
+            bottom: max - self.offset > 4.0,
+        };
     }
 
-    /// Reset a viewport to the top and mark it unmeasured, clearing edge fades.
-    pub fn restart(&mut self) {
-        self.offset = 0.0;
-        self.measured = false;
-        self.fades = ScrollFades::default();
-    }
-
-    /// Record a viewport with immediate edge fades and fixed end padding.
+    /// Record a viewport with immediate edge fades using the same 4 px threshold.
     /// Used by plugin panes, which do not reserve the app list's `SCROLL_END_PAD`.
     pub fn update_viewport(&mut self, offset: f32, max: f32) -> bool {
         let max = max.max(0.0);
@@ -156,6 +155,9 @@ impl ListScrollState {
             geometry_changed = true;
         }
         self.offset = offset;
+        // The results and emoji lists use `scroll_margin(SCROLL_END_PAD)` for reveal inset
+        // but reserve no empty end padding, so the bottom fade stays active until the true
+        // scroll end rather than the padded `ScrollFades::from_metrics` cutoff.
         self.fades.top = offset > 4.0;
         self.fades.bottom = max - offset > 4.0;
         let (_, thumb_top) = list_scrollbar_thumb(offset, max, viewport);
@@ -299,7 +301,7 @@ impl WindowScrollState {
     }
 
     pub fn set_offset(&mut self, offset: f32) {
-        self.offset = offset;
+        self.offset = offset.clamp(0.0, self.max.max(0.0));
     }
 
     /// Reset position and range for a newly opened preview window.

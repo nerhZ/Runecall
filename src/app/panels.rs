@@ -334,9 +334,9 @@ impl AppState {
         let Some(delta) = delta else {
             return false;
         };
-        let target = (self.files.preview_window.scroll.offset() + delta)
-            .clamp(0.0, self.files.preview_window.scroll.max().max(0.0));
+        let target = self.files.preview_window.scroll.offset() + delta;
         self.files.preview_window.scroll.set_offset(target);
+        let target = self.files.preview_window.scroll.offset();
         tx.scroll_to("preview-window-scroll", 0.0, target);
         true
     }
