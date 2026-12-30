@@ -45,7 +45,7 @@ impl AppState {
             }
             entry.filter_id = Some(filter_id.clone());
             entry.selected_index = 0;
-            entry.scroll.reset();
+            entry.scroll.restart();
             let view_id = entry.view_id().to_owned();
             view.generation = view.generation.wrapping_add(1);
             view.loading = true;
@@ -228,7 +228,7 @@ impl AppState {
     }
 
     pub(super) fn scroll_plugin_split_detail(&mut self, delta: f32, tx: &mut Tx) {
-        let next = {
+        let (next, fades_changed) = {
             let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
@@ -236,15 +236,17 @@ impl AppState {
                 return;
             };
             let next = entry.split_detail_scroll.offset() + delta;
-            entry.split_detail_scroll.set_offset(next);
-            entry.split_detail_scroll.offset()
+            let fades_changed = entry.split_detail_scroll.set_offset(next);
+            (entry.split_detail_scroll.offset(), fades_changed)
         };
         if self.settings.reduced_motion {
             tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, next);
         } else {
             tx.scroll_to("plugin-split-detail-scroll", 0.0, next);
         }
-        tx.live_only();
+        if !fades_changed {
+            tx.live_only();
+        }
     }
 
     /// Move keyboard focus between the plugin list and its split detail pane.
@@ -277,7 +279,7 @@ impl AppState {
     }
 
     pub(super) fn scroll_plugin_split_detail_edge(&mut self, to_end: bool, tx: &mut Tx) {
-        let next = {
+        let (next, fades_changed) = {
             let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
@@ -289,15 +291,17 @@ impl AppState {
             } else {
                 0.0
             };
-            entry.split_detail_scroll.set_offset(next);
-            entry.split_detail_scroll.offset()
+            let fades_changed = entry.split_detail_scroll.set_offset(next);
+            (entry.split_detail_scroll.offset(), fades_changed)
         };
         if self.settings.reduced_motion {
             tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, next);
         } else {
             tx.scroll_to("plugin-split-detail-scroll", 0.0, next);
         }
-        tx.live_only();
+        if !fades_changed {
+            tx.live_only();
+        }
     }
 
     /// Record the plugin detail metadata viewport's scroll range on the active nav entry.
@@ -337,7 +341,7 @@ impl AppState {
     }
 
     pub(super) fn scroll_plugin_detail(&mut self, delta: f32, tx: &mut Tx) {
-        let target = {
+        let (target, fades_changed) = {
             let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
@@ -346,15 +350,18 @@ impl AppState {
             };
             if entry.detail_meta_focused {
                 let next = entry.detail_meta_scroll.offset() + delta;
-                entry.detail_meta_scroll.set_offset(next);
+                let fades_changed = entry.detail_meta_scroll.set_offset(next);
                 (
-                    "plugin-detail-meta-scroll",
-                    entry.detail_meta_scroll.offset(),
+                    (
+                        "plugin-detail-meta-scroll",
+                        entry.detail_meta_scroll.offset(),
+                    ),
+                    fades_changed,
                 )
             } else {
                 let next = entry.scroll.offset() + delta;
-                entry.scroll.set_offset(next);
-                ("plugin-scroll", entry.scroll.offset())
+                let fades_changed = entry.scroll.set_offset(next);
+                (("plugin-scroll", entry.scroll.offset()), fades_changed)
             }
         };
         if self.settings.reduced_motion {
@@ -362,11 +369,13 @@ impl AppState {
         } else {
             tx.scroll_to(target.0, 0.0, target.1);
         }
-        tx.live_only();
+        if !fades_changed {
+            tx.live_only();
+        }
     }
 
     pub(super) fn scroll_plugin_detail_edge(&mut self, to_end: bool, tx: &mut Tx) {
-        let target = {
+        let (target, fades_changed) = {
             let Some(view) = self.plugins.view.as_mut() else {
                 return;
             };
@@ -379,15 +388,18 @@ impl AppState {
                 } else {
                     0.0
                 };
-                entry.detail_meta_scroll.set_offset(next);
+                let fades_changed = entry.detail_meta_scroll.set_offset(next);
                 (
-                    "plugin-detail-meta-scroll",
-                    entry.detail_meta_scroll.offset(),
+                    (
+                        "plugin-detail-meta-scroll",
+                        entry.detail_meta_scroll.offset(),
+                    ),
+                    fades_changed,
                 )
             } else {
                 let next = if to_end { entry.scroll.max() } else { 0.0 };
-                entry.scroll.set_offset(next);
-                ("plugin-scroll", entry.scroll.offset())
+                let fades_changed = entry.scroll.set_offset(next);
+                (("plugin-scroll", entry.scroll.offset()), fades_changed)
             }
         };
         if self.settings.reduced_motion {
@@ -395,7 +407,9 @@ impl AppState {
         } else {
             tx.scroll_to(target.0, 0.0, target.1);
         }
-        tx.live_only();
+        if !fades_changed {
+            tx.live_only();
+        }
     }
 
     pub(crate) fn handle_plugin_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {

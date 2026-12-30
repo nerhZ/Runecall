@@ -677,12 +677,22 @@ fn plugin_split_detail_pane_right_arrow_focus_scroll_and_left_return() {
     assert_eq!(rt.state.esc_layer(), EscLayer::PluginSplitDetail);
 
     // Home/End scroll the pane while it holds focus.
+    let commits_before = rt.stats.commits;
     send(&mut rt, key(Key::End));
+    assert!(
+        rt.stats.commits > commits_before,
+        "fade change must rebuild the view"
+    );
     assert!(
         scroll_offset(&rt) > 0.0,
         "End should scroll the pane to its bottom"
     );
+    let commits_before_home = rt.stats.commits;
     send(&mut rt, key(Key::Home));
+    assert!(
+        rt.stats.commits > commits_before_home,
+        "Home fade change must rebuild the view"
+    );
     assert_eq!(scroll_offset(&rt), 0.0);
 
     // Left arrow returns focus to the list.
@@ -696,6 +706,94 @@ fn plugin_split_detail_pane_right_arrow_focus_scroll_and_left_return() {
     assert!(
         !focused(&rt),
         "Escape should return focus to the list before clearing the query"
+    );
+}
+
+#[test]
+fn plugin_split_detail_scroll_remeasures_after_selection_change() {
+    use runecall_plugin_proto::ui::{
+        DetailContent, ListItem, ListSection, ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    rt.update(|s, _| s.settings.reduced_motion = true);
+    open_demo_plugin(&mut rt);
+    let long_markdown = (0..80)
+        .map(|i| format!("Line {i} of the note body."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let item = |id: &str, title: &str| ListItem {
+        id: id.into(),
+        title: title.into(),
+        detail: Some(DetailContent {
+            markdown: Some(long_markdown.clone()),
+            ..DetailContent::default()
+        }),
+        ..ListItem::default()
+    };
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "equal-pane-list".into(),
+                title: "Pane".into(),
+                showing_detail: true,
+                sections: vec![ListSection {
+                    items: vec![item("d1", "One"), item("d2", "Two")],
+                    ..ListSection::default()
+                }],
+                ..ListView::default()
+            })),
+            toast: None,
+            search_text: None,
+            status_bar: None,
+        },
+    );
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let selected_index = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .and_then(|view| view.top())
+            .map(|entry| entry.selected_index)
+            .unwrap_or(0)
+    };
+    let scroll_offset = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .and_then(|view| view.top())
+            .map(|entry| entry.split_detail_scroll.offset())
+            .unwrap_or(0.0)
+    };
+    let scroll_max = |rt: &Runtime<AppState>| {
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .and_then(|view| view.top())
+            .map(|entry| entry.split_detail_scroll.max())
+            .unwrap_or(0.0)
+    };
+    assert!(scroll_max(&rt) > 0.0);
+
+    // Selecting an equal-height neighbor calls restart(), which keeps the last scroll range
+    // because Rune does not re-report unchanged viewport geometry.
+    send(&mut rt, key(Key::Down));
+    assert_eq!(selected_index(&rt), 1);
+    rt.frame(1.0 / 60.0);
+    assert!(scroll_max(&rt) > 0.0);
+
+    send(&mut rt, key(Key::Right));
+    send(&mut rt, key(Key::End));
+    assert!(
+        scroll_offset(&rt) > 0.0,
+        "End should scroll the newly selected item's detail pane"
     );
 }
 

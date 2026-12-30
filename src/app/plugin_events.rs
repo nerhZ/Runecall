@@ -274,7 +274,7 @@ impl AppState {
             };
             entry.query = query.clone();
             entry.selected_index = 0;
-            entry.scroll.reset();
+            entry.scroll.restart();
             entry.refresh_list_cache();
             if entry.client_filtering() {
                 client_filtered = true;

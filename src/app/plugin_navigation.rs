@@ -18,7 +18,7 @@ impl AppState {
             };
             entry.query.clear();
             entry.selected_index = 0;
-            entry.scroll.reset();
+            entry.scroll.restart();
             if entry.client_filtering() {
                 None
             } else {
@@ -236,7 +236,7 @@ impl AppState {
         let after = view.top().map(|entry| entry.selected_index);
         if before != after {
             if let Some(entry) = view.top_mut() {
-                entry.split_detail_scroll.reset();
+                entry.split_detail_scroll.restart();
             }
             tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, 0.0);
             if let Some(key) = self.plugin_selected_anchor_key() {
@@ -257,7 +257,7 @@ impl AppState {
         let after = view.top().map(|entry| entry.selected_index);
         if before != after {
             if let Some(entry) = view.top_mut() {
-                entry.split_detail_scroll.reset();
+                entry.split_detail_scroll.restart();
             }
             tx.scroll_to_instant("plugin-split-detail-scroll", 0.0, 0.0);
             if let Some(key) = self.plugin_selected_anchor_key() {

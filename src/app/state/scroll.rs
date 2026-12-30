@@ -48,17 +48,30 @@ impl ScrollMetrics {
     }
 
     /// Set a plugin viewport's offset within its known range and refresh immediate edge fades.
-    pub(crate) fn set_offset(&mut self, offset: f32) {
+    /// Returns whether visibility changed so callers can rebuild the view when fades change.
+    pub(crate) fn set_offset(&mut self, offset: f32) -> bool {
         let max = self.max.max(0.0);
+        let old_fades = self.fades;
         self.offset = offset.clamp(0.0, max);
         self.fades = ScrollFades {
             top: self.offset > 4.0,
             bottom: max - self.offset > 4.0,
         };
+        old_fades != self.fades
     }
 
-    /// Record a viewport with immediate edge fades using the same 4 px threshold.
-    /// Used by plugin panes, which do not reserve the app list's `SCROLL_END_PAD`.
+    /// Reset a viewport to the top and mark it unmeasured, clearing edge fades while keeping
+    /// the last known range. Stable viewport keys do not re-report unchanged geometry, so
+    /// keeping `max` lets keyboard scroll targets stay valid until the next report.
+    pub fn restart(&mut self) {
+        self.offset = 0.0;
+        self.measured = false;
+        self.fades = ScrollFades::default();
+    }
+
+    /// Record a plugin viewport and its immediate edge fades using a fixed 4 px threshold.
+    /// Plugin panes pad their own content (`SCROLL_END_PAD` in `plugin_view`) but keep this
+    /// direct threshold instead of the app list's padded `ScrollFades::from_metrics` cutoff.
     pub fn update_viewport(&mut self, offset: f32, max: f32) -> bool {
         let max = max.max(0.0);
         let offset = offset.clamp(0.0, max);
