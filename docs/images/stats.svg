@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="184" viewBox="0 0 920 184" role="img" aria-labelledby="stats-title stats-desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="209" viewBox="0 0 920 209" role="img" aria-labelledby="stats-title stats-desc">
   <title id="stats-title">Runecall at a glance</title>
-  <desc id="stats-desc">About 5 MB of RAM while hidden, an approximately 20 MB download, x64 and ARM64 builds for Windows and Linux, and automatic updates for Runecall and verified plugins.</desc>
+  <desc id="stats-desc">About 5 MB of resident private memory while hidden, an approximately 20 MB download (14-16 MB on Windows, 21-22 MB on Linux), x64 and ARM64 builds for Windows and Linux, and automatic updates for Runecall and verified plugins. New plugin permissions still require review.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#1A1816"/>
@@ -17,7 +17,7 @@
       <stop offset="1" stop-color="#EB7B3E" stop-opacity="0"/>
     </radialGradient>
     <clipPath id="card-clip">
-      <rect x="1.5" y="7.5" width="917" height="165" rx="18"/>
+      <rect x="1.5" y="7.5" width="917" height="190" rx="18"/>
     </clipPath>
     <style>
       .eyebrow {
@@ -50,15 +50,22 @@
         font-size: 11.5px;
         font-weight: 500;
       }
+      .fineprint {
+        fill: #A6A29A;
+        font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+        font-size: 10.5px;
+        font-weight: 500;
+      }
     </style>
   </defs>
 
-  <rect x="1.5" y="7.5" width="917" height="165" rx="18" fill="url(#bg)"/>
-  <rect x="1.5" y="7.5" width="917" height="165" rx="18" fill="url(#glow)" clip-path="url(#card-clip)"/>
-  <rect x="1.5" y="7.5" width="917" height="165" rx="18" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+  <rect x="1.5" y="7.5" width="917" height="190" rx="18" fill="url(#bg)"/>
+  <rect x="1.5" y="7.5" width="917" height="190" rx="18" fill="url(#glow)" clip-path="url(#card-clip)"/>
+  <rect x="1.5" y="7.5" width="917" height="190" rx="18" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
   <path d="M24 8.5H74" fill="none" stroke="#EB7B3E" stroke-width="3" stroke-linecap="round"/>
 
   <path d="M230 31V150M460 31V150M690 31V150" fill="none" stroke="#2C2A27" stroke-width="1.25"/>
+  <path d="M24 161H897" fill="none" stroke="#2C2A27" stroke-width="1.25"/>
 
   <g>
     <circle cx="27" cy="34" r="3" fill="#EB7B3E"/>
@@ -91,4 +98,6 @@
     <text x="716" y="122" class="primary" font-size="15">Runecall + verified plugins</text>
     <text x="716" y="146" class="detail">automatic on installed builds</text>
   </g>
+
+  <text x="460" y="181" text-anchor="middle" class="fineprint">5 MB is resident private memory while hidden · Release downloads: 14-16 MB Windows, 21-22 MB Linux · New plugin permissions still require review</text>
 </svg>
