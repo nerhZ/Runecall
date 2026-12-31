@@ -831,8 +831,10 @@ const MATH_BASE_CONVERSION: ConversionSpec = ConversionSpec {
 };
 
 /// Hint while a natural-language maths conversion is waiting for its target argument.
-pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
-    let trimmed = input.trim();
+pub(crate) fn incomplete_with_split(
+    trimmed: &str,
+    split: Option<&crate::eval::IncompleteConversion<'_>>,
+) -> Option<EvalHint> {
     let lower = trimmed.to_ascii_lowercase();
 
     // Percentage operations with a missing base (`52% of`, `20% off 80` mid typing).
@@ -936,7 +938,14 @@ pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
     }
 
     // Base conversions: `255 to`, `255 to he`, `255 to base`.
-    MATH_BASE_CONVERSION.hint(trimmed)
+    MATH_BASE_CONVERSION.hint_from_split(split?)
+}
+
+#[cfg(test)]
+pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
+    let trimmed = input.trim();
+    let split = crate::eval::split_incomplete_conversion(trimmed);
+    incomplete_with_split(trimmed, split.as_ref())
 }
 
 /// Evaluate explicit `=` calculator mode, returning descriptive errors.

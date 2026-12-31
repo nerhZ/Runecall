@@ -21,22 +21,31 @@ impl AppState {
             return;
         };
         let plugin_id = view.plugin_id.clone();
-        let mut requests: Vec<(IconSource, u32, u32, bool)> = Vec::new();
-        let push_icon = |requests: &mut Vec<(IconSource, u32, u32, bool)>,
-                         icon: &Option<runecall_plugin_proto::ui::IconRef>,
-                         width: u32,
-                         height: u32,
-                         priority: bool| {
-            if let Some(icon) = icon
-                && matches!(icon.source, IconSource::File(_) | IconSource::Url(_))
-            {
-                requests.push((icon.source.clone(), width, height, priority));
+        let mut requests: Vec<(&IconSource, u32, u32, bool)> = Vec::new();
+        fn push_source<'a>(
+            requests: &mut Vec<(&'a IconSource, u32, u32, bool)>,
+            source: &'a IconSource,
+            width: u32,
+            height: u32,
+            priority: bool,
+        ) {
+            if matches!(source, IconSource::File(_) | IconSource::Url(_)) {
+                requests.push((source, width, height, priority));
             }
-        };
-        if let Some(view) = self.plugins.view.as_ref()
-            && let Some(bar) = &view.status_bar
-        {
-            push_icon(&mut requests, &bar.icon, 64, 64, true);
+        }
+        fn push_icon<'a>(
+            requests: &mut Vec<(&'a IconSource, u32, u32, bool)>,
+            icon: Option<&'a runecall_plugin_proto::ui::IconRef>,
+            width: u32,
+            height: u32,
+            priority: bool,
+        ) {
+            if let Some(icon) = icon {
+                push_source(requests, &icon.source, width, height, priority);
+            }
+        }
+        if let Some(bar) = &view.status_bar {
+            push_icon(&mut requests, bar.icon.as_ref(), 64, 64, true);
         }
         if let Some(entry) = view.top() {
             match &entry.view {
@@ -45,7 +54,7 @@ impl AppState {
                         && let Some(detail) = item.detail.as_ref()
                     {
                         if let Some(image) = &detail.image {
-                            push_icon(&mut requests, &Some(image.clone()), 480, 360, true);
+                            push_source(&mut requests, &image.source, 480, 360, true);
                         }
                         for meta in &detail.metadata {
                             if let runecall_plugin_proto::ui::MetadataItem::TagList {
@@ -53,7 +62,7 @@ impl AppState {
                             } = meta
                             {
                                 for tag in tags {
-                                    push_icon(&mut requests, &tag.icon, 64, 64, false);
+                                    push_icon(&mut requests, tag.icon.as_ref(), 64, 64, false);
                                 }
                             }
                         }
@@ -72,7 +81,7 @@ impl AppState {
                                 .get(section_index)
                                 .and_then(|section| section.items.get(item_index))
                             {
-                                push_icon(&mut requests, &item.icon, 64, 64, false);
+                                push_icon(&mut requests, item.icon.as_ref(), 64, 64, false);
                             }
                         }
                     }
@@ -82,7 +91,7 @@ impl AppState {
                         && let Some(detail) = item.detail.as_ref()
                         && let Some(image) = &detail.image
                     {
-                        push_icon(&mut requests, &Some(image.clone()), 480, 360, true);
+                        push_source(&mut requests, &image.source, 480, 360, true);
                     }
                     let (width, height) = match grid.aspect {
                         runecall_plugin_proto::ui::GridAspect::Square => (240, 240),
@@ -104,27 +113,27 @@ impl AppState {
                                 .get(section_index)
                                 .and_then(|section| section.items.get(item_index))
                             {
-                                push_icon(
+                                push_source(
                                     &mut requests,
-                                    &Some(item.image.clone()),
+                                    &item.image.source,
                                     width,
                                     height,
                                     false,
                                 );
                                 if let Some(badge) = &item.badge {
-                                    push_icon(&mut requests, &badge.icon, 64, 64, false);
+                                    push_icon(&mut requests, badge.icon.as_ref(), 64, 64, false);
                                 }
                             }
                         }
                     }
                 }
                 runecall_plugin_proto::ui::View::Detail(detail) => {
-                    push_icon(&mut requests, &detail.content.image, 480, 360, true);
+                    push_icon(&mut requests, detail.content.image.as_ref(), 480, 360, true);
                     for meta in &detail.content.metadata {
                         if let runecall_plugin_proto::ui::MetadataItem::TagList { tags, .. } = meta
                         {
                             for tag in tags {
-                                push_icon(&mut requests, &tag.icon, 64, 64, false);
+                                push_icon(&mut requests, tag.icon.as_ref(), 64, 64, false);
                             }
                         }
                     }
@@ -135,11 +144,11 @@ impl AppState {
         if requests.is_empty() {
             return;
         }
-        // Filter against caches and deduplicate before looking up plugin metadata.
+        // Filter against caches and deduplicate before cloning sources or looking up plugin metadata.
         let mut seen = HashSet::with_capacity(requests.len());
         let mut uncached = Vec::new();
         for (source, max_width, max_height, priority) in requests {
-            let key = artwork_cache_key(&plugin_id, &source, max_width, max_height);
+            let key = artwork_cache_key(&plugin_id, source, max_width, max_height);
             if self.plugins.artwork.contains_key(&key)
                 || self.plugins.artwork_pending.contains(&key)
                 || self.plugins.artwork_failed.contains(&key)
@@ -147,7 +156,7 @@ impl AppState {
             {
                 continue;
             }
-            uncached.push((key, source, max_width, max_height, priority));
+            uncached.push((key, source.clone(), max_width, max_height, priority));
         }
         if uncached.is_empty() {
             return;

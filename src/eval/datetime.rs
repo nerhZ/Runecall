@@ -1487,8 +1487,10 @@ const EPOCH_CONVERSION: ConversionSpec = ConversionSpec {
 };
 
 /// Hint while a date/time or timezone conversion is waiting for its target argument.
-pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
-    let trimmed = input.trim();
+pub(crate) fn incomplete_with_split(
+    trimmed: &str,
+    split: Option<&crate::eval::IncompleteConversion<'_>>,
+) -> Option<EvalHint> {
     let compact = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
     let compact_lower = compact.to_ascii_lowercase();
     for prefix in TIME_LOCATION_PREFIXES {
@@ -1510,10 +1512,10 @@ pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
             fill: format!("{prefix_typed} "),
         });
     }
-    if let Some(hint) = EPOCH_CONVERSION.hint(trimmed) {
+    let split = split?;
+    if let Some(hint) = EPOCH_CONVERSION.hint_from_split(split) {
         return Some(hint);
     }
-    let split = crate::eval::split_incomplete_conversion(trimmed)?;
     if !split.left.is_empty()
         && split.right.chars().count() <= 48
         && (split.right.is_empty() || zone_prefix_plausible(split.right))
@@ -1537,11 +1539,18 @@ pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
                 key: "datetime-timezone",
                 title: format!("{} <timezone>", split.prefix),
                 subtitle: "Add a target time zone, e.g. UTC or Minnesota".to_owned(),
-                fill: split.fill,
+                fill: split.fill(),
             });
         }
     }
     None
+}
+
+#[cfg(test)]
+pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
+    let trimmed = input.trim();
+    let split = crate::eval::split_incomplete_conversion(trimmed);
+    incomplete_with_split(trimmed, split.as_ref())
 }
 
 #[cfg(test)]

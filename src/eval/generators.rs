@@ -282,9 +282,7 @@ fn uuid_v7(_now_unix: u64) -> Result<String, String> {
     Ok(format_uuid(bytes))
 }
 
-fn parse_uuid(query: &str) -> Option<Result<&'static str, String>> {
-    let trimmed = query.trim();
-    let lower = trimmed.to_ascii_lowercase();
+fn parse_uuid_lower(lower: &str) -> Option<Result<&'static str, String>> {
     if lower == "uuid" {
         return Some(Ok("v4"));
     }
@@ -322,9 +320,13 @@ impl Default for PasswordOptions {
     }
 }
 
+#[cfg(test)]
 pub fn parse_password(query: &str) -> Option<Result<PasswordOptions, String>> {
-    let trimmed = query.trim();
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = query.trim().to_ascii_lowercase();
+    parse_password_lower(&lower)
+}
+
+fn parse_password_lower(lower: &str) -> Option<Result<PasswordOptions, String>> {
     if lower != "password" && !lower.starts_with("password ") {
         return None;
     }
@@ -443,8 +445,7 @@ pub fn generate_password(options: &PasswordOptions) -> Result<String, String> {
 
 // ---- Passphrases, dice, coins, random ranges, and picks ------------------------------------
 
-fn parse_passphrase(query: &str) -> Option<Result<usize, String>> {
-    let lower = query.trim().to_ascii_lowercase();
+fn parse_passphrase_lower(lower: &str) -> Option<Result<usize, String>> {
     if lower == "passphrase" {
         return Some(Ok(4));
     }
@@ -489,8 +490,7 @@ pub struct DiceRoll {
     pub sides: usize,
 }
 
-fn parse_dice(query: &str) -> Option<Result<DiceRoll, String>> {
-    let lower = query.trim().to_ascii_lowercase();
+fn parse_dice_lower(lower: &str) -> Option<Result<DiceRoll, String>> {
     if lower == "dice" || lower == "roll dice" {
         return Some(Ok(DiceRoll { count: 1, sides: 6 }));
     }
@@ -530,11 +530,8 @@ fn roll_dice(roll: DiceRoll) -> Result<(Vec<usize>, usize), String> {
     Ok((values, total))
 }
 
-fn parse_coin(query: &str) -> bool {
-    matches!(
-        query.trim().to_ascii_lowercase().as_str(),
-        "coin flip" | "flip a coin" | "flip coin" | "coin"
-    )
+fn parse_coin_lower(lower: &str) -> bool {
+    matches!(lower, "coin flip" | "flip a coin" | "flip coin" | "coin")
 }
 
 fn flip_coin() -> Result<&'static str, String> {
@@ -545,8 +542,7 @@ fn flip_coin() -> Result<&'static str, String> {
     })
 }
 
-fn parse_random(query: &str) -> Option<Result<(i64, i64), String>> {
-    let lower = query.trim().to_ascii_lowercase();
+fn parse_random_lower(lower: &str) -> Option<Result<(i64, i64), String>> {
     if lower == "random" {
         return Some(Err("Use random 1-100.".to_owned()));
     }
@@ -666,8 +662,7 @@ fn pick_one(items: &[String]) -> Result<&str, String> {
     Ok(items[index].as_str())
 }
 
-fn parse_lorem(query: &str) -> Option<Result<usize, String>> {
-    let lower = query.trim().to_ascii_lowercase();
+fn parse_lorem_lower(lower: &str) -> Option<Result<usize, String>> {
     if lower == "lorem" || lower == "lorem ipsum" {
         return Some(Ok(1));
     }
@@ -782,9 +777,10 @@ pub fn generate_lorem(paragraphs: usize) -> Result<String, String> {
     Ok(out.join("\n\n"))
 }
 
-fn parse_hash(query: &str) -> Option<Result<(&'static str, &str), String>> {
-    let trimmed = query.trim();
-    let lower = trimmed.to_ascii_lowercase();
+fn parse_hash_lower<'a>(
+    trimmed: &'a str,
+    lower: &str,
+) -> Option<Result<(&'static str, &'a str), String>> {
     let rest = if let Some(rest) = lower.strip_prefix("hash ") {
         let offset = trimmed.len() - rest.len();
         trimmed[offset..].trim()
@@ -1040,10 +1036,8 @@ fn looks_like_windows_cidr(text: &str) -> bool {
         && prefix_part.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn parse_cidr(query: &str) -> Option<Result<(Ipv4Addr, u8), String>> {
-    let trimmed = query.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if matches!(lower.as_str(), "cidr" | "subnet" | "ipv4") {
+fn parse_cidr_lower(trimmed: &str, lower: &str) -> Option<Result<(Ipv4Addr, u8), String>> {
+    if matches!(lower, "cidr" | "subnet" | "ipv4") {
         return Some(Err("Write a CIDR like 192.168.1.10/24.".to_owned()));
     }
     let candidate =
@@ -1113,7 +1107,12 @@ fn cidr_result(raw: &str, ip: Ipv4Addr, prefix: u8) -> EvaluationResult {
 }
 
 pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult> {
-    if let Some(parsed) = parse_uuid(input) {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(parsed) = parse_uuid_lower(&lower) {
         return Some(match parsed {
             Ok("v7") => match uuid_v7(ctx.now_unix) {
                 Ok(id) => generator_result(input, "UUID v7 (time ordered)", id.clone(), id, true),
@@ -1126,7 +1125,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             Err(err) => error_result(input, err),
         });
     }
-    if let Some(parsed) = parse_password(input) {
+    if let Some(parsed) = parse_password_lower(&lower) {
         return Some(match parsed {
             Ok(options) => match generate_password(&options) {
                 Ok(password) => generator_result(
@@ -1142,7 +1141,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             Err(err) => error_result(input, err),
         });
     }
-    if let Some(parsed) = parse_passphrase(input) {
+    if let Some(parsed) = parse_passphrase_lower(&lower) {
         return Some(match parsed {
             Ok(words) => match generate_passphrase(words) {
                 Ok(phrase) => generator_result(
@@ -1161,7 +1160,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             Err(err) => error_result(input, err),
         });
     }
-    if let Some(parsed) = parse_dice(input) {
+    if let Some(parsed) = parse_dice_lower(&lower) {
         return Some(match parsed {
             Ok(roll) => match roll_dice(roll) {
                 Ok((values, total)) => {
@@ -1186,13 +1185,13 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             Err(err) => error_result(input, err),
         });
     }
-    if parse_coin(input) {
+    if parse_coin_lower(&lower) {
         return Some(match flip_coin() {
             Ok(result) => generator_result(input, "Coin flip", result, result, true),
             Err(err) => error_result(input, err),
         });
     }
-    if let Some(parsed) = parse_random(input) {
+    if let Some(parsed) = parse_random_lower(&lower) {
         return Some(match parsed {
             Ok((min, max)) => match generate_random_range(min, max) {
                 Ok(value) => {
@@ -1210,7 +1209,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             Err(err) => error_result(input, err),
         });
     }
-    if let Some(parsed) = parse_pick(input) {
+    if let Some(parsed) = parse_pick(trimmed) {
         return Some(match parsed {
             Ok(items) => match pick_one(&items) {
                 Ok(chosen) => generator_result(
@@ -1225,7 +1224,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             Err(err) => error_result(input, err),
         });
     }
-    if let Some(parsed) = parse_lorem(input) {
+    if let Some(parsed) = parse_lorem_lower(&lower) {
         return Some(match parsed {
             Ok(paragraphs) => match generate_lorem(paragraphs) {
                 Ok(text) => generator_result(
@@ -1247,15 +1246,13 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             Err(err) => error_result(input, err),
         });
     }
-    if let Some(parsed) = parse_hash(input) {
+    if let Some(parsed) = parse_hash_lower(trimmed, &lower) {
         return Some(match parsed {
             Ok((algo, payload)) => hash_result(input, algo, payload),
             Err(err) => error_result(input, err),
         });
     }
-    if input.trim().to_ascii_lowercase().starts_with("cron") {
-        let trimmed = input.trim();
-        let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("cron") {
         if lower == "cron" {
             return Some(error_result(
                 input,
@@ -1291,7 +1288,7 @@ pub fn evaluate(input: &str, ctx: &EngineContext<'_>) -> Option<EvaluationResult
             });
         }
     }
-    if let Some(parsed) = parse_cidr(input) {
+    if let Some(parsed) = parse_cidr_lower(trimmed, &lower) {
         return Some(match parsed {
             Ok((ip, prefix)) => cidr_result(input, ip, prefix),
             Err(err) => error_result(input, err),

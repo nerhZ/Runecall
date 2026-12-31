@@ -121,11 +121,20 @@ const ROMAN_TO_NUMBER_HINT: ConversionSpec = ConversionSpec {
     target_prefix: roman_value_target_prefix,
 };
 
-/// Hint while a suffix-based Roman numeral conversion is still waiting for its target.
-pub fn incomplete(input: &str) -> Option<EvalHint> {
+pub(crate) fn incomplete_with_split(
+    split: Option<&crate::eval::IncompleteConversion<'_>>,
+) -> Option<EvalHint> {
+    let split = split?;
     ROMAN_FROM_NUMBER_HINT
-        .hint(input)
-        .or_else(|| ROMAN_TO_NUMBER_HINT.hint(input))
+        .hint_from_split(split)
+        .or_else(|| ROMAN_TO_NUMBER_HINT.hint_from_split(split))
+}
+
+/// Hint while a suffix-based Roman numeral conversion is still waiting for its target.
+#[cfg(test)]
+pub fn incomplete(input: &str) -> Option<EvalHint> {
+    let split = crate::eval::split_incomplete_conversion(input);
+    incomplete_with_split(split.as_ref())
 }
 
 fn base64(input: &str) -> Option<EvaluationResult> {

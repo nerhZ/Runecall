@@ -3,7 +3,7 @@
 //! Modules describe what a valid left side and target prefix look like; this module handles
 //! connector splitting, validation order, and shared `EvalHint` construction.
 
-use super::{EvalHint, EvalModule, split_incomplete_conversion};
+use super::{EvalHint, EvalModule, IncompleteConversion};
 
 /// True when `typed` prefixes at least one candidate.
 pub(crate) fn prefix_matches<'a>(
@@ -43,8 +43,7 @@ pub(crate) struct ConversionSpec {
 }
 
 impl ConversionSpec {
-    pub(crate) fn hint(&self, input: &str) -> Option<EvalHint> {
-        let split = split_incomplete_conversion(input)?;
+    pub(crate) fn hint_from_split(&self, split: &IncompleteConversion<'_>) -> Option<EvalHint> {
         if (self.to_only && (split.connector != "to" || split.right.is_empty()))
             || !(self.left_valid)(split.left)
         {
@@ -58,7 +57,13 @@ impl ConversionSpec {
             key: self.key,
             title: format!("{} {}", split.prefix, self.placeholder),
             subtitle: self.subtitle.to_owned(),
-            fill: split.fill,
+            fill: split.fill(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hint(&self, input: &str) -> Option<EvalHint> {
+        let split = super::split_incomplete_conversion(input)?;
+        self.hint_from_split(&split)
     }
 }

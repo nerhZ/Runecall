@@ -485,8 +485,10 @@ fn unit_target_prefix(raw: &str) -> bool {
 }
 
 /// Hint while a unit conversion is waiting for its target unit or resolution.
-pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
-    let split = crate::eval::split_incomplete_conversion(input)?;
+pub(crate) fn incomplete_with_split(
+    split: Option<&crate::eval::IncompleteConversion<'_>>,
+) -> Option<EvalHint> {
+    let split = split?;
     let (value, from_unit) = split_num_unit(split.left)?;
     if !value.is_finite()
         || (unit_kind(&from_unit).is_none()
@@ -559,8 +561,14 @@ pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
         key: "unit-target",
         title: format!("{} <unit>", split.prefix),
         subtitle: "Add a target unit, e.g. mi or m".to_owned(),
-        fill: split.fill,
+        fill: split.fill(),
     })
+}
+
+#[cfg(test)]
+pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
+    let split = crate::eval::split_incomplete_conversion(input);
+    incomplete_with_split(split.as_ref())
 }
 
 #[cfg(test)]

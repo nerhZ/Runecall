@@ -468,14 +468,14 @@ pub fn encode_cache(
 }
 
 pub(crate) fn ensure_cache_replaceable(path: &Path) -> Result<(), String> {
-    let existing = crate::secure_store::read_bytes_with_validator(path, valid_cache_format_bytes)
+    let valid = crate::secure_store::validate_stored_bytes(path, valid_cache_format_bytes)
         .map_err(|err| {
-        format!(
-            "refusing to replace damaged file index cache {}: {err}",
-            path.display()
-        )
-    })?;
-    if existing.is_some_and(|bytes| !valid_cache_format_bytes(&bytes)) {
+            format!(
+                "refusing to replace damaged file index cache {}: {err}",
+                path.display()
+            )
+        })?;
+    if !valid {
         return Err(format!(
             "refusing to replace invalid file index cache {}",
             path.display()

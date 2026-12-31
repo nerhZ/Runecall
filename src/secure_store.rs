@@ -294,6 +294,24 @@ pub fn read_bytes_with_format(
     }
 }
 
+/// Validate an existing stored file (encrypted or legacy plaintext) once without returning its
+/// bytes. Missing files return `Ok(true)`; damaged files return `Err(...)`.
+pub fn validate_stored_bytes<F>(path: &Path, validator: F) -> Result<bool, String>
+where
+    F: Fn(&[u8]) -> bool,
+{
+    let Some(data) = read_file(path)? else {
+        return Ok(true);
+    };
+    match classify(&data, &validator) {
+        Classification::Encrypted(plaintext) => Ok(validator(&plaintext)),
+        Classification::Legacy => Ok(true),
+        Classification::Damaged(message) => {
+            Err(format!("Could not decrypt {}: {message}", path.display()))
+        }
+    }
+}
+
 pub fn read_bytes_with_validator<F>(path: &Path, validator: F) -> Result<Option<Vec<u8>>, String>
 where
     F: Fn(&[u8]) -> bool,

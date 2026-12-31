@@ -409,9 +409,14 @@ pub(crate) struct IncompleteConversion<'a> {
     pub right: &'a str,
     pub connector: &'static str,
     /// Original text through the connector without the trailing space, e.g. `45 yen in`.
-    pub prefix: String,
+    pub prefix: &'a str,
+}
+
+impl IncompleteConversion<'_> {
     /// Prefix to insert when accepting, e.g. `45 yen in `.
-    pub fill: String,
+    pub(crate) fn fill(&self) -> String {
+        format!("{} ", self.prefix)
+    }
 }
 
 /// Split a mid-typing conversion at ` in ` / ` to `, including a trailing connector without a
@@ -429,14 +434,12 @@ pub(crate) fn split_incomplete_conversion(input: &str) -> Option<IncompleteConve
                 continue;
             }
             let right = trimmed[pos + needle.len()..].trim();
-            let prefix = trimmed[..pos + needle.len()].trim_end().to_owned();
-            let fill = format!("{prefix} ");
+            let prefix = trimmed[..pos + needle.len()].trim_end();
             return Some(IncompleteConversion {
                 left,
                 right,
                 connector: needle.trim(),
                 prefix,
-                fill,
             });
         }
     }
@@ -447,14 +450,11 @@ pub(crate) fn split_incomplete_conversion(input: &str) -> Option<IncompleteConve
             if left.is_empty() {
                 continue;
             }
-            let prefix = trimmed.to_owned();
-            let fill = format!("{trimmed} ");
             return Some(IncompleteConversion {
                 left,
                 right: "",
                 connector: suffix.trim(),
-                prefix,
-                fill,
+                prefix: trimmed,
             });
         }
     }
@@ -526,24 +526,26 @@ pub fn incomplete_hint(query: &str, ctx: &EngineContext<'_>) -> Option<EvalHint>
     if trimmed.is_empty() || trimmed.starts_with('=') {
         return None;
     }
+    let split = split_incomplete_conversion(trimmed);
+    let split_ref = split.as_ref();
     if ctx.config.enable_color_conversion
-        && let Some(hint) = color::incomplete(trimmed, ctx)
+        && let Some(hint) = color::incomplete_with_split(split_ref)
     {
         return Some(hint);
     }
-    if let Some(hint) = datetime::incomplete(trimmed, ctx) {
+    if let Some(hint) = datetime::incomplete_with_split(trimmed, split_ref) {
         return Some(hint);
     }
-    if let Some(hint) = currency::incomplete(trimmed, ctx) {
+    if let Some(hint) = currency::incomplete_with_split(split_ref) {
         return Some(hint);
     }
-    if let Some(hint) = units::incomplete(trimmed, ctx) {
+    if let Some(hint) = units::incomplete_with_split(split_ref) {
         return Some(hint);
     }
-    if let Some(hint) = math::incomplete(trimmed, ctx) {
+    if let Some(hint) = math::incomplete_with_split(trimmed, split_ref) {
         return Some(hint);
     }
-    dev::incomplete(trimmed)
+    dev::incomplete_with_split(split_ref)
 }
 
 /// Explicit calculator mode for queries starting with `=`.

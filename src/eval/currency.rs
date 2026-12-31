@@ -536,7 +536,14 @@ const CURRENCY_CONVERSION: ConversionSpec = ConversionSpec {
     target_prefix: currency_target_prefix,
 };
 
+pub(crate) fn incomplete_with_split(
+    split: Option<&crate::eval::IncompleteConversion<'_>>,
+) -> Option<EvalHint> {
+    CURRENCY_CONVERSION.hint_from_split(split?)
+}
+
 /// Hint while a currency conversion is waiting for its target currency (for example `45 yen in`).
+#[cfg(test)]
 pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
     CURRENCY_CONVERSION.hint(input)
 }

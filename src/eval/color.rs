@@ -850,7 +850,14 @@ const COLOR_CONVERSION: ConversionSpec = ConversionSpec {
     target_prefix: color_target_prefix,
 };
 
+pub(crate) fn incomplete_with_split(
+    split: Option<&crate::eval::IncompleteConversion<'_>>,
+) -> Option<EvalHint> {
+    COLOR_CONVERSION.hint_from_split(split?)
+}
+
 /// Hint while a colour conversion is waiting for its target format (for example `#ff6363 to`).
+#[cfg(test)]
 pub fn incomplete(input: &str, _ctx: &EngineContext<'_>) -> Option<EvalHint> {
     COLOR_CONVERSION.hint(input)
 }
