@@ -11,8 +11,19 @@ impl AppState {
         let Some(path) = self.paths.timers.clone() else {
             return;
         };
+        if let Some(service) = &self.timers.service
+            && service.schedule_persist(path.clone(), self.timers.data.clone(), self.now)
+        {
+            return;
+        }
         if let Err(err) = self.timers.data.save_file(&path, self.now) {
             eprintln!("runecall: timers: {err}");
+        }
+    }
+
+    pub(super) fn flush_timer_persist(&self) {
+        if let Some(service) = &self.timers.service {
+            service.flush_blocking(std::time::Duration::from_millis(750));
         }
     }
 

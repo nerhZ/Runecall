@@ -4,11 +4,11 @@
 //! second while the overlay is visible or a timer/stopwatch is running, and sleeps without
 //! waking while hidden and idle. State is persisted to DPAPI-encrypted `timers.json`.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use chrono::{
     Datelike, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone,
@@ -627,15 +627,18 @@ impl TimerState {
         Ok(state)
     }
 
-    pub fn save_file(&self, path: &Path, now_unix: u64) -> Result<(), String> {
-        let mut clean = self.clone();
-        clean.version = 1;
-        clean.saved_at = now_unix;
-        clean.timers.truncate(MAX_TIMERS);
-        clean.reminders.truncate(MAX_REMINDERS);
-        let json = serde_json::to_vec(&clean)
+    pub(crate) fn save_owned_file(mut self, path: &Path, now_unix: u64) -> Result<(), String> {
+        self.version = 1;
+        self.saved_at = now_unix;
+        self.timers.truncate(MAX_TIMERS);
+        self.reminders.truncate(MAX_REMINDERS);
+        let json = serde_json::to_vec(&self)
             .map_err(|err| format!("Could not encode timer data: {err}"))?;
         crate::secure_store::write_encrypted(path, &json)
+    }
+
+    pub fn save_file(&self, path: &Path, now_unix: u64) -> Result<(), String> {
+        self.clone().save_owned_file(path, now_unix)
     }
 
     pub fn has_running(&self) -> bool {
@@ -1180,16 +1183,56 @@ enum TimerSignal {
     Stop,
 }
 
-/// Background pulse for live countdown rows and completion notifications. The worker parks
-/// indefinitely while hidden with no timers or reminders, ticks every 1 s when visible or a
-/// timer/stopwatch is running, and sleeps until the next reminder due time (capped at 60 s so
-/// wall-clock/DST adjustments stay accurate) when hidden with only reminders.
+struct TimerPersistJob {
+    path: PathBuf,
+    data: TimerState,
+    now_unix: u64,
+}
+
+#[derive(Default)]
+struct PersistSlot {
+    pending: Option<TimerPersistJob>,
+    seq_queued: u64,
+    seq_written: u64,
+    stopped: bool,
+}
+
+fn flush_pending_persist(shared: &Arc<(Mutex<PersistSlot>, Condvar)>) -> bool {
+    let mut wrote = false;
+    let (lock, condvar) = &**shared;
+    loop {
+        let next = {
+            let mut slot = lock.lock().unwrap_or_else(|err| err.into_inner());
+            let Some(job) = slot.pending.take() else {
+                break;
+            };
+            (job, slot.seq_queued)
+        };
+        let (job, job_seq) = next;
+        if let Err(err) = job.data.save_owned_file(&job.path, job.now_unix) {
+            eprintln!("runecall: timers: {err}");
+        }
+        wrote = true;
+        let mut slot = lock.lock().unwrap_or_else(|err| err.into_inner());
+        slot.seq_written = slot.seq_written.max(job_seq);
+        condvar.notify_all();
+    }
+    wrote
+}
+
+/// Background pulse for live countdown rows, completion notifications, and serialized async
+/// persistence of `timers.json`. The worker parks indefinitely while hidden with no timers or
+/// reminders, ticks every 1 s when visible or a timer/stopwatch is running, and sleeps until the
+/// next reminder due time (capped at 60 s so wall-clock/DST adjustments stay accurate) when hidden
+/// with only reminders.
 /// `AppState` updates the schedule through [`TimerService::set_next_due`]. Tests drive
 /// `AppState::on_background_tick` or `advance_timers` directly.
 pub struct TimerService {
     signal: Sender<TimerSignal>,
     /// 0 = parked, 1 = 1 s interval, >= 2 = Unix timestamp deadline for next reminder.
     schedule: Arc<std::sync::atomic::AtomicU64>,
+    persist: Arc<(Mutex<PersistSlot>, Condvar)>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 const TIMER_PARKED: u64 = 0;
@@ -1201,28 +1244,45 @@ impl TimerService {
         let (tx, rx) = mpsc::channel::<TimerSignal>();
         let schedule = Arc::new(std::sync::atomic::AtomicU64::new(TIMER_PARKED));
         let worker_schedule = Arc::clone(&schedule);
-        std::thread::Builder::new()
+        let persist = Arc::new((Mutex::new(PersistSlot::default()), Condvar::new()));
+        let worker_persist = Arc::clone(&persist);
+        let worker = std::thread::Builder::new()
             .name("runecall-timers".to_owned())
             .spawn(move || {
+                let mut last_mode = TIMER_PARKED;
+                let mut next_tick_at = Instant::now() + Duration::from_secs(1);
                 loop {
+                    flush_pending_persist(&worker_persist);
                     let mode = worker_schedule.load(Ordering::Acquire);
+                    if mode != last_mode {
+                        last_mode = mode;
+                        if mode == TIMER_TICK_1S {
+                            next_tick_at = Instant::now() + Duration::from_secs(1);
+                        }
+                    }
                     let signal = if mode == TIMER_PARKED {
                         match rx.recv() {
                             Ok(signal) => Some(signal),
                             Err(_) => break,
                         }
-                    } else {
-                        let wait = if mode == TIMER_TICK_1S {
-                            Duration::from_secs(1)
+                    } else if mode == TIMER_TICK_1S {
+                        let wait = next_tick_at.saturating_duration_since(Instant::now());
+                        if wait.is_zero() {
+                            None
                         } else {
-                            let now = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_secs())
-                                .unwrap_or(0);
-                            let secs = mode.saturating_sub(now).clamp(1, MAX_REMINDER_SLEEP_SECS);
-                            Duration::from_secs(secs)
-                        };
-                        match rx.recv_timeout(wait) {
+                            match rx.recv_timeout(wait) {
+                                Ok(signal) => Some(signal),
+                                Err(RecvTimeoutError::Timeout) => None,
+                                Err(RecvTimeoutError::Disconnected) => break,
+                            }
+                        }
+                    } else {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        let secs = mode.saturating_sub(now).clamp(1, MAX_REMINDER_SLEEP_SECS);
+                        match rx.recv_timeout(Duration::from_secs(secs)) {
                             Ok(signal) => Some(signal),
                             Err(RecvTimeoutError::Timeout) => None,
                             Err(RecvTimeoutError::Disconnected) => break,
@@ -1232,17 +1292,27 @@ impl TimerService {
                         Some(TimerSignal::Stop) => break,
                         Some(TimerSignal::Wake) => {}
                         None => {
+                            if mode == TIMER_TICK_1S {
+                                next_tick_at = Instant::now() + Duration::from_secs(1);
+                            }
                             handle.update(|state: &mut crate::app::AppState, tx: &mut rune::Tx| {
                                 state.on_background_tick(tx);
                             });
                         }
                     }
                 }
+                flush_pending_persist(&worker_persist);
+                let (lock, condvar) = &*worker_persist;
+                let mut slot = lock.lock().unwrap_or_else(|err| err.into_inner());
+                slot.stopped = true;
+                condvar.notify_all();
             })
             .map_err(|err| format!("could not start timer worker: {err}"))?;
         Ok(Self {
             signal: tx,
             schedule,
+            persist,
+            worker: Some(worker),
         })
     }
 
@@ -1260,11 +1330,51 @@ impl TimerService {
             let _ = self.signal.send(TimerSignal::Wake);
         }
     }
+
+    /// Queue the latest timer snapshot for serialized background persistence. Returns `false`
+    /// if the worker is stopped so the caller can fall back to a synchronous write.
+    pub fn schedule_persist(&self, path: PathBuf, data: TimerState, now_unix: u64) -> bool {
+        let (lock, condvar) = &*self.persist;
+        let seq = {
+            let mut slot = lock.lock().unwrap_or_else(|err| err.into_inner());
+            if slot.stopped {
+                return false;
+            }
+            slot.seq_queued = slot.seq_queued.wrapping_add(1);
+            slot.pending = Some(TimerPersistJob {
+                path,
+                data,
+                now_unix,
+            });
+            slot.seq_queued
+        };
+        if self.signal.send(TimerSignal::Wake).is_err() {
+            let mut slot = lock.lock().unwrap_or_else(|err| err.into_inner());
+            slot.stopped = true;
+            if slot.seq_queued == seq {
+                slot.pending = None;
+            }
+            condvar.notify_all();
+            return false;
+        }
+        true
+    }
+
+    /// Block up to `timeout` waiting for queued timer writes to finish.
+    pub fn flush_blocking(&self, timeout: Duration) {
+        let (lock, condvar) = &*self.persist;
+        let slot = lock.lock().unwrap_or_else(|err| err.into_inner());
+        let target = slot.seq_queued;
+        let _ = condvar.wait_timeout_while(slot, timeout, |s| !s.stopped && s.seq_written < target);
+    }
 }
 
 impl Drop for TimerService {
     fn drop(&mut self) {
         let _ = self.signal.send(TimerSignal::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -1816,5 +1926,47 @@ mod tests {
             reminder_due_bucket(due, due - 1),
             reminder_due_bucket(due, due)
         );
+    }
+
+    #[test]
+    fn pending_timer_persist_coalesces_to_latest_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("timers.json");
+        let shared = Arc::new((Mutex::new(PersistSlot::default()), Condvar::new()));
+
+        let mut first = TimerState::default();
+        first.start_countdown("first".to_owned(), 60, 100);
+        let mut second = TimerState::default();
+        second.start_countdown("second".to_owned(), 120, 105);
+
+        {
+            let (lock, _) = &*shared;
+            let mut slot = lock.lock().unwrap();
+            slot.seq_queued = 1;
+            slot.pending = Some(TimerPersistJob {
+                path: path.clone(),
+                data: first,
+                now_unix: 100,
+            });
+            slot.seq_queued = 2;
+            slot.pending = Some(TimerPersistJob {
+                path: path.clone(),
+                data: second,
+                now_unix: 105,
+            });
+        }
+
+        assert!(flush_pending_persist(&shared));
+        assert!(!flush_pending_persist(&shared));
+        let (lock, _) = &*shared;
+        let slot = lock.lock().unwrap();
+        assert_eq!(slot.seq_written, 2);
+        assert!(slot.pending.is_none());
+        drop(slot);
+
+        let loaded = TimerState::load_file(&path, 105).unwrap();
+        assert_eq!(loaded.timers.len(), 1);
+        assert_eq!(loaded.timers[0].label, "second");
+        assert_eq!(loaded.timers[0].remaining_secs, 120);
     }
 }

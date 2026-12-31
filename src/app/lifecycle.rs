@@ -204,6 +204,7 @@ impl AppState {
         self.sync_timer_worker();
     }
     pub fn quit_application(&mut self) {
+        self.flush_timer_persist();
         self.flush_settings_window_placement();
         self.settings_ui.suppress_launcher_return = true;
         self.host.quit();
