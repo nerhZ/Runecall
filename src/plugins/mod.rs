@@ -17,7 +17,7 @@ use runecall_plugin_proto::manifest::{
 use runecall_plugin_proto::rpc::{
     ActionInvokedParams, CommandIndexSyncParams, CommandNoViewParams, CommandOpenParams,
     CommandOutcome, FormSubmittedParams, IndexEntry, LoadMoreParams, NavPoppedParams,
-    SearchChangedParams, SelectionChangedParams,
+    ReopenedParams, SearchChangedParams, SelectionChangedParams,
 };
 use runecall_plugin_proto::ui::RenderFrame;
 use serde_json::Value;
@@ -762,6 +762,12 @@ pub enum PluginHostRequest {
         session_id: u64,
         generation: u64,
         params: NavPoppedParams,
+    },
+    EventReopened {
+        plugin_id: String,
+        session_id: u64,
+        generation: u64,
+        params: ReopenedParams,
     },
     ReapIdle,
     ShutdownAll,

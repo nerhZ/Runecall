@@ -160,6 +160,9 @@ impl AppState {
         self.plugins.installed = plugins;
         self.plugins.issues = issues;
         if self.plugins.initialized && old_sigs != new_sigs {
+            // PluginHostRequest::Reload restarts every active worker slot, so clear all
+            // retained views to keep host stacks aligned with fresh plugin processes.
+            self.plugins.retained_views.clear();
             self.host.plugin_request(PluginHostRequest::Reload);
         }
         self.plugins.initialized = true;
@@ -537,6 +540,7 @@ impl AppState {
             return;
         }
         if was_enabled {
+            self.plugins.clear_retained_views_for_plugin(plugin_id);
             self.host.plugin_request(PluginHostRequest::StopPlugin {
                 plugin_id: plugin_id.to_owned(),
             });
@@ -573,6 +577,9 @@ impl AppState {
             self.settings_ui.notice = Some(Notice::error(err));
             return;
         }
+        if !next {
+            self.plugins.clear_retained_views_for_plugin(plugin_id);
+        }
         self.host
             .plugin_request(PluginHostRequest::SetPluginKeepLoaded {
                 plugin_id: plugin_id.to_owned(),
@@ -586,6 +593,7 @@ impl AppState {
     }
 
     pub fn restart_plugin(&mut self, plugin_id: &str) {
+        self.plugins.clear_retained_views_for_plugin(plugin_id);
         self.host.plugin_request(PluginHostRequest::RestartPlugin {
             plugin_id: plugin_id.to_owned(),
         });
@@ -609,6 +617,7 @@ impl AppState {
             Ok(()) => {
                 self.local.disabled_plugins.retain(|id| id != plugin_id);
                 self.local.plugin_keep_loaded.remove(plugin_id);
+                self.plugins.clear_retained_views_for_plugin(plugin_id);
                 let prefix = format!("{plugin_id}:");
                 self.local
                     .plugin_keywords
@@ -762,6 +771,7 @@ impl AppState {
                 }
             }
         }
+        self.plugins.clear_retained_views_for_plugin(plugin_id);
         self.plugins.artwork.clear();
         self.plugins.artwork_sizes.clear();
         self.plugins.artwork_bytes = 0;

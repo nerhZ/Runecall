@@ -268,7 +268,8 @@ pub(super) fn request_plugin_id(request: &PluginHostRequest) -> Option<&str> {
         | PluginHostRequest::EventSelectionChanged { plugin_id, .. }
         | PluginHostRequest::EventActionInvoked { plugin_id, .. }
         | PluginHostRequest::EventFormSubmitted { plugin_id, .. }
-        | PluginHostRequest::EventNavPopped { plugin_id, .. } => Some(plugin_id.as_str()),
+        | PluginHostRequest::EventNavPopped { plugin_id, .. }
+        | PluginHostRequest::EventReopened { plugin_id, .. } => Some(plugin_id.as_str()),
         PluginHostRequest::Reload
         | PluginHostRequest::SetPluginKeepLoaded { .. }
         | PluginHostRequest::ReapIdle
@@ -317,6 +318,12 @@ pub(super) fn request_error_meta(
             ..
         }
         | PluginHostRequest::EventNavPopped {
+            plugin_id,
+            session_id,
+            generation,
+            ..
+        }
+        | PluginHostRequest::EventReopened {
             plugin_id,
             session_id,
             generation,
@@ -1075,6 +1082,46 @@ pub(super) fn dispatch_plugin_request(
                 generation,
                 |session, services| session.nav_popped(params, services),
                 |frame| frame,
+            );
+        }
+        PluginHostRequest::EventReopened {
+            plugin_id,
+            session_id,
+            generation,
+            params,
+        } => {
+            let command_id = params.command_id.clone();
+            let fallback_command_id = command_id.clone();
+            let has_live = manager.has_live_session(&plugin_id);
+            run_plugin_frame_request(
+                manager,
+                services,
+                plugin_id,
+                command_id,
+                session_id,
+                generation,
+                |session, services| {
+                    if has_live {
+                        session.reopened(params, services)
+                    } else {
+                        session
+                            .open_command(
+                                runecall_plugin_proto::rpc::CommandOpenParams {
+                                    command_id: fallback_command_id,
+                                    query: String::new(),
+                                    arguments: serde_json::Value::Null,
+                                },
+                                services,
+                            )
+                            .map(Some)
+                    }
+                },
+                |frame| {
+                    Some(frame.unwrap_or_else(|| RenderFrame {
+                        nav: runecall_plugin_proto::ui::NavDirective::Noop,
+                        ..RenderFrame::default()
+                    }))
+                },
             );
         }
         PluginHostRequest::Reload

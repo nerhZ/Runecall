@@ -31,6 +31,7 @@ pub mod methods {
     pub const EVENT_ACTION_INVOKED: &str = "event.action_invoked";
     pub const EVENT_FORM_SUBMITTED: &str = "event.form_submitted";
     pub const EVENT_NAV_POPPED: &str = "event.nav_popped";
+    pub const EVENT_REOPENED: &str = "event.reopened";
     pub const SHUTDOWN: &str = "shutdown";
 
     pub const UI_RENDER: &str = "ui.render";
@@ -653,6 +654,13 @@ pub struct NavPoppedParams {
     pub active_view_id: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReopenedParams {
+    pub command_id: String,
+    pub active_view_id: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FramingError {
     Serialize(String),
@@ -1175,5 +1183,20 @@ mod tests {
             decode_line(r#"{"jsonrpc":"2.0","id":1,"result":{},"method":null}"#).unwrap(),
             RpcMessage::Response(r) if r.id == RpcId::Int(1)
         ));
+    }
+
+    #[test]
+    fn reopened_params_round_trip_and_default() {
+        assert_eq!(methods::EVENT_REOPENED, "event.reopened");
+        let params = ReopenedParams {
+            command_id: "library".into(),
+            active_view_id: "playlist-42".into(),
+        };
+        let encoded = serde_json::to_string(&params).unwrap();
+        let decoded: ReopenedParams = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, params);
+
+        let defaulted: ReopenedParams = serde_json::from_str(r#"{"extra":true}"#).unwrap();
+        assert_eq!(defaulted, ReopenedParams::default());
     }
 }

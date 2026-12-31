@@ -334,9 +334,7 @@ impl AppState {
         }
         self.reset_panel_state();
         self.abort_script_view();
-        if self.plugins.view.is_some() {
-            self.plugins.view = None;
-        }
+        self.retain_active_plugin_view();
         self.overlays.subview = None;
         self.search.tab_switch_anim = true;
         self.search.selected = 0;

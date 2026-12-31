@@ -10,7 +10,9 @@ use runecall_plugin_proto::manifest::CommandMode;
 use runecall_plugin_proto::rpc::CommandIndexSyncParams;
 use runecall_plugin_proto::rpc::CommandNoViewParams;
 use runecall_plugin_proto::rpc::CommandOpenParams;
+use runecall_plugin_proto::rpc::ReopenedParams;
 use runecall_plugin_proto::ui::ActionKind as PluginActionKind;
+use runecall_plugin_proto::ui::View as PluginView;
 
 impl AppState {
     pub fn open_plugin_command(
@@ -31,6 +33,9 @@ impl AppState {
         query: String,
         tx: &mut Tx,
     ) {
+        if self.try_reattach_retained_plugin_view(&plugin_id, &command_id, &query, Some(tx)) {
+            return;
+        }
         self.prepare_plugin_command_state(plugin_id.clone(), command_id.clone(), query.clone());
         tx.focus("query", false);
         self.send_plugin_command_open(plugin_id, command_id, query);
@@ -42,6 +47,9 @@ impl AppState {
         command_id: String,
         query: String,
     ) {
+        if self.try_reattach_retained_plugin_view(&plugin_id, &command_id, &query, None) {
+            return;
+        }
         self.prepare_plugin_command_state(plugin_id.clone(), command_id.clone(), query.clone());
         self.send_plugin_command_open(plugin_id, command_id, query);
     }
@@ -52,12 +60,206 @@ impl AppState {
         session_id
     }
 
+    fn clear_transient_plugin_overlays(view: &mut PluginViewState) {
+        view.action_panel_open = false;
+        view.action_panel_index = 0;
+        view.action_panel_return_focus = None;
+        view.context_menu = None;
+        view.context_menu_scroll_fades = crate::app::ScrollFades::default();
+        view.context_menu_return_focus = None;
+        view.pending_confirm = None;
+        view.toast = None;
+        view.pending_status_action_id = None;
+        view.pending_reopen_generation = None;
+        view.retained_at = None;
+        view.action_took_focus = false;
+    }
+
+    /// Take `self.plugins.view` and stash it in `retained_views` when the plugin is enabled,
+    /// marked `keep_loaded`, has a mounted stack, and is not showing an error state.
+    pub(super) fn retain_active_plugin_view(&mut self) {
+        let Some(mut view) = self.plugins.view.take() else {
+            return;
+        };
+        let should_retain = self.plugin_is_enabled(&view.plugin_id)
+            && self.plugin_keep_loaded(&view.plugin_id)
+            && !view.stack.is_empty()
+            && view.error.is_none()
+            && !view.loading
+            && !view.retained_loading
+            && !view
+                .top()
+                .is_some_and(|entry| crate::plugins::ui_state::view_is_loading(&entry.view));
+        if !should_retain {
+            return;
+        }
+        Self::clear_transient_plugin_overlays(&mut view);
+        view.loading = false;
+        view.retained_loading = false;
+        view.retained_at = Some(std::time::Instant::now());
+        if let Some(entry) = view.top_mut() {
+            entry.auto_loading = false;
+            entry.auto_loading_query = None;
+        }
+        let key = (view.plugin_id.clone(), view.command_id.clone());
+        self.plugins.retained_views.insert(key, view);
+    }
+
+    fn transition_to_plugin_subview(&mut self) {
+        let previous = self.overlays.subview;
+        if previous == Some(SubView::ScriptOutput) {
+            self.abort_script_view();
+        }
+        self.reset_panel_state();
+        self.overlays.subview = Some(SubView::Plugin);
+        self.overlays.notice = None;
+        self.scroll.settings.reset();
+        self.scroll.eval_history.reset();
+        self.scroll.palette.reset();
+        self.overlays.palette_selected = 0;
+        if previous == Some(SubView::ScreenOcr) {
+            self.scroll.screen_ocr.reset();
+        }
+        self.rebuild_entries();
+        self.refresh_panel_actions();
+    }
+
+    fn try_reattach_retained_plugin_view(
+        &mut self,
+        plugin_id: &str,
+        command_id: &str,
+        query: &str,
+        tx: Option<&mut Tx>,
+    ) -> bool {
+        let key = (plugin_id.to_owned(), command_id.to_owned());
+        if !query.is_empty()
+            || !self.plugin_is_enabled(plugin_id)
+            || !self.plugin_keep_loaded(plugin_id)
+        {
+            self.plugins.retained_views.remove(&key);
+            return false;
+        }
+        let Some(mut view) = self.plugins.retained_views.remove(&key) else {
+            return false;
+        };
+        if view.stack.is_empty() || view.error.is_some() {
+            return false;
+        }
+        self.retain_active_plugin_view();
+        self.record_usage(&format!("plugin:{plugin_id}:{command_id}"));
+        let retained_at = view.retained_at.take();
+        Self::clear_transient_plugin_overlays(&mut view);
+        if let Some(hidden_since) = retained_at
+            && let Some(bar) = &view.status_bar
+            && let Some(rate) = bar.progress_per_sec
+            && rate > 0.0
+        {
+            let hidden_secs = hidden_since.elapsed().as_secs_f32();
+            if let Some(base) = bar.progress {
+                let max_offset = (1.0 - base).max(0.0);
+                view.status_bar_progress_offset =
+                    (view.status_bar_progress_offset + rate * hidden_secs).min(max_offset);
+            }
+            if bar.elapsed_secs.is_some() {
+                view.status_bar_elapsed_offset_secs += hidden_secs;
+            }
+        }
+        view.loading = false;
+        view.retained_loading = false;
+        view.generation = view.generation.wrapping_add(1);
+        view.pending_reopen_generation = Some(view.generation);
+        if let Some(entry) = view.top_mut() {
+            entry.auto_loading = false;
+            entry.auto_loading_query = None;
+        }
+        let session_id = view.session_id;
+        let generation = view.generation;
+        let active_view_id = view.active_view_id().unwrap_or_default().to_owned();
+        let (
+            top_query,
+            is_form,
+            form_focus_index,
+            scroll_offset,
+            showing_detail,
+            split_detail_scroll_offset,
+            is_detail,
+            detail_meta_scroll_offset,
+        ) = view
+            .top()
+            .map(|entry| {
+                (
+                    entry.query.clone(),
+                    matches!(entry.view, PluginView::Form(_)),
+                    entry.form_focus_index,
+                    entry.scroll.offset(),
+                    entry.showing_detail,
+                    entry.split_detail_scroll.offset(),
+                    matches!(entry.view, PluginView::Detail(_)),
+                    entry.detail_meta_scroll.offset(),
+                )
+            })
+            .unwrap_or_default();
+        self.plugins.view = Some(view);
+        let len = top_query.len();
+        self.search.query = TextEdit::new(&top_query);
+        self.search.query.anchor = len;
+        self.search.query.focus = len;
+        self.search.query.focused = !is_form;
+        self.transition_to_plugin_subview();
+        self.sync_plugin_form_edits();
+        self.sync_plugin_status_ticker();
+        self.queue_plugin_view_artwork();
+        if let Some(tx) = tx {
+            if is_form {
+                self.focus_plugin_form_field_when_shown(form_focus_index, tx);
+            } else {
+                tx.focus("query", false);
+            }
+            if scroll_offset > 0.0 {
+                tx.scroll_to_instant("plugin-scroll", 0.0, scroll_offset);
+            }
+            if showing_detail && split_detail_scroll_offset > 0.0 {
+                tx.scroll_to_instant(
+                    "plugin-split-detail-scroll",
+                    0.0,
+                    split_detail_scroll_offset,
+                );
+            }
+            if is_detail && detail_meta_scroll_offset > 0.0 {
+                tx.scroll_to_instant("plugin-detail-meta-scroll", 0.0, detail_meta_scroll_offset);
+            }
+        }
+        self.host.plugin_request(PluginHostRequest::EventReopened {
+            plugin_id: plugin_id.to_owned(),
+            session_id,
+            generation,
+            params: ReopenedParams {
+                command_id: command_id.to_owned(),
+                active_view_id,
+            },
+        });
+        true
+    }
+
     pub(super) fn prepare_plugin_command_state(
         &mut self,
         plugin_id: String,
         command_id: String,
         query: String,
     ) {
+        let same_command = self
+            .plugins
+            .view
+            .as_ref()
+            .is_some_and(|view| view.plugin_id == plugin_id && view.command_id == command_id);
+        if same_command {
+            self.plugins.view = None;
+        } else {
+            self.retain_active_plugin_view();
+        }
+        self.plugins
+            .retained_views
+            .remove(&(plugin_id.clone(), command_id.clone()));
         self.record_usage(&format!("plugin:{plugin_id}:{command_id}"));
         let plugin_name = self
             .plugins
@@ -75,22 +277,7 @@ impl AppState {
         self.sync_plugin_status_ticker();
         self.search.query = TextEdit::new(&query);
         self.search.query.focused = true;
-        let previous = self.overlays.subview;
-        if previous == Some(SubView::ScriptOutput) {
-            self.abort_script_view();
-        }
-        self.reset_panel_state();
-        self.overlays.subview = Some(SubView::Plugin);
-        self.overlays.notice = None;
-        self.scroll.settings.reset();
-        self.scroll.eval_history.reset();
-        self.scroll.palette.reset();
-        self.overlays.palette_selected = 0;
-        if previous == Some(SubView::ScreenOcr) {
-            self.scroll.screen_ocr.reset();
-        }
-        self.rebuild_entries();
-        self.refresh_panel_actions();
+        self.transition_to_plugin_subview();
     }
 
     pub(super) fn send_plugin_command_open(
@@ -271,6 +458,17 @@ impl AppState {
                         view.initial_query = (!query.is_empty()).then_some(query.clone());
                         let session_id = view.session_id;
                         let generation = view.generation;
+                        let same_command = self.plugins.view.as_ref().is_some_and(|active| {
+                            active.plugin_id == plugin_id && active.command_id == command_id
+                        });
+                        if same_command {
+                            self.plugins.view = None;
+                        } else {
+                            self.retain_active_plugin_view();
+                        }
+                        self.plugins
+                            .retained_views
+                            .remove(&(plugin_id.clone(), command_id.clone()));
                         self.plugins.view = Some(view);
                         self.search.query = TextEdit::new(query.clone());
                         self.search.query.focused = true;

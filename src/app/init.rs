@@ -330,6 +330,7 @@ impl AppState {
                 issues: Vec::new(),
                 indices: HashMap::new(),
                 view: None,
+                retained_views: HashMap::new(),
                 capabilities: HashMap::new(),
                 viz_phase: 0,
                 toast_seq: 0,

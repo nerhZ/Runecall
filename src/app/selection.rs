@@ -446,9 +446,7 @@ impl AppState {
     pub fn set_scope(&mut self, scope: Scope, tx: &mut Tx) {
         self.reset_panel_state();
         self.abort_script_view();
-        if self.plugins.view.is_some() {
-            self.plugins.view = None;
-        }
+        self.retain_active_plugin_view();
         self.overlays.subview = None;
         if self.search.scope == scope {
             self.rebuild_entries();

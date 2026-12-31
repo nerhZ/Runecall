@@ -16,8 +16,8 @@ use crate::proto::rpc::{
     IndexEntry, IndexReplaceParams, IndexReplaceResult, IndexSyncResult, InitializeParams,
     InitializeResult, LoadMoreParams, NavPoppedParams, OAuthAuthorizeParams, OAuthDeleteParams,
     OAuthTokenParams, OAuthTokenResult, OkResult, OpenUriParams, OptionalValueResult,
-    ReadFrameError, RegistryReadParams, RpcError, RpcId, RpcMessage, RpcRequest, RpcResponse,
-    SearchChangedParams, SecretsDeleteParams, SecretsGetParams, SecretsSetParams,
+    ReadFrameError, RegistryReadParams, ReopenedParams, RpcError, RpcId, RpcMessage, RpcRequest,
+    RpcResponse, SearchChangedParams, SecretsDeleteParams, SecretsGetParams, SecretsSetParams,
     SelectionChangedParams, encode_line_into, encode_notification_into, methods,
     read_framed_line_into,
 };
@@ -464,6 +464,14 @@ pub trait Plugin {
         Ok(None)
     }
 
+    fn reopened(
+        &mut self,
+        _params: ReopenedParams,
+        _host: &mut HostClient<'_>,
+    ) -> Result<Option<RenderFrame>, SdkError> {
+        Ok(None)
+    }
+
     fn load_more(
         &mut self,
         _params: LoadMoreParams,
@@ -586,6 +594,11 @@ fn dispatch_request<P: Plugin>(
             let result = plugin
                 .nav_popped(params, host)
                 .map_err(SdkError::into_rpc)?;
+            to_value(result)
+        }
+        methods::EVENT_REOPENED => {
+            let params = parse_params(params)?;
+            let result = plugin.reopened(params, host).map_err(SdkError::into_rpc)?;
             to_value(result)
         }
         methods::SHUTDOWN => {
@@ -1289,5 +1302,43 @@ mod tests {
         let mut reader = channel.reader();
         let mut buf = [0_u8; 4];
         assert_eq!(reader.read(&mut buf).unwrap(), 0);
+    }
+
+    #[test]
+    fn event_reopened_defaults_to_null() {
+        let host_to_plugin = Channel::new();
+        let plugin_to_host = Channel::new();
+        let mut writer = host_to_plugin.writer();
+        let mut reader = std::io::BufReader::new(plugin_to_host.reader());
+        let mut plugin = MockPlugin::default();
+
+        let handle = std::thread::spawn(move || {
+            let result = run_io(
+                &mut plugin,
+                std::io::BufReader::new(host_to_plugin.reader()),
+                plugin_to_host.writer(),
+            );
+            (plugin, result)
+        });
+
+        send_request(
+            &mut writer,
+            1_i64,
+            methods::EVENT_REOPENED,
+            json!({
+                "command_id": "library",
+                "active_view_id": "playlist-1"
+            }),
+        );
+        let response = read_response(&mut reader, RpcId::Int(1));
+        assert!(response.error.is_none());
+        assert_eq!(response.result, Some(Value::Null));
+
+        send_request(&mut writer, 2_i64, methods::SHUTDOWN, Value::Null);
+        let response = read_response(&mut reader, RpcId::Int(2));
+        assert!(response.error.is_none());
+
+        let (_, result) = handle.join().unwrap();
+        assert!(result.is_ok(), "run_io failed: {result:?}");
     }
 }

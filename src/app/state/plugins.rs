@@ -17,6 +17,9 @@ pub struct PluginsState {
     pub issues: Vec<PluginIssue>,
     pub indices: HashMap<String, Vec<runecall_plugin_proto::rpc::IndexEntry>>,
     pub view: Option<PluginViewState>,
+    /// Retained view stacks for `keep_loaded` plugins across overlay hides, keyed by
+    /// `(plugin_id, command_id)`. Decoded artwork is still cleared on hide.
+    pub(crate) retained_views: HashMap<(String, String), PluginViewState>,
     /// Capabilities each plugin declared during its handshake, keyed by plugin
     /// id. Used to reserve Right arrow for navigation plugin-wide when a
     /// plugin declares `grid`.
@@ -89,6 +92,10 @@ impl PluginsState {
         self.artwork_order.clear();
         self.artwork_pending.clear();
         self.artwork_failed.clear();
+    }
+
+    pub(crate) fn clear_retained_views_for_plugin(&mut self, plugin_id: &str) {
+        self.retained_views.retain(|(pid, _), _| pid != plugin_id);
     }
 
     #[cfg(test)]

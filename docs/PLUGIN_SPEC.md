@@ -387,10 +387,11 @@ Runecall plugin error codes (application range):
    - `event.action_invoked`: `{ command_id, view_id, item_id, action_id, payload }` -> `RenderFrame`
    - `event.form_submitted`: `{ command_id, view_id, values }` -> `RenderFrame`
    - `event.nav_popped`: `{ command_id, popped_view_id, active_view_id }` -> `Option<RenderFrame>`
+   - `event.reopened`: `{ command_id, active_view_id }` -> `Option<RenderFrame>` (sent when the host reattaches a retained view stack for a `keep_loaded` plugin on empty-query reopen; plugins that do not implement it return `METHOD_NOT_FOUND` and the host treats that as `null`/no-op. Returning `Replace` with a view resets the entire retained stack to that view, clearing prior navigation depth, query, selection, and scroll; `PopToRoot` truncates to the root or replaces it when a view is provided; `Retain`, `Noop`, or `null` keeps the retained stack as-is. If the plugin process exited while hidden, the host falls back to `command.open` and resets the stack when its root frame arrives.)
 5. **Streaming / async UI updates (Plugin -> Host notification)**:
    - `ui.render`: `RenderFrame` (allows a plugin to emit an immediate `is_loading: true` frame, run `host.http_fetch`, and then return or emit the populated frame).
 6. **Shutdown**:
-   - After overlay hide + idle grace period (default 45s) or plugin disable/uninstall, Host sends `shutdown` request, waits briefly (default 500 ms), and terminates the process tree if still alive. Plugins declaring `keep_loaded = true` (or enabled via **Keep loaded in memory** in **Settings -> Plugins**) are exempt from the idle reaper only; they still spawn lazily on first use and terminate on app shutdown, restart, uninstall, disable, or crash. User overrides always win over the manifest default.
+   - After overlay hide + idle grace period (default 45s) or plugin disable/uninstall, Host sends `shutdown` request, waits briefly (default 500 ms), and terminates the process tree if still alive. Plugins declaring `keep_loaded = true` (or enabled via **Keep loaded in memory** in **Settings -> Plugins**) are exempt from the idle reaper only; they still spawn lazily on first use and terminate on app shutdown, restart, uninstall, disable, or crash. While kept loaded, their active view stack (navigation depth, selection, scroll offsets, and filter query) is retained across overlay hides (decoded artwork buffers are still released) and restored immediately on empty-query reopen, followed by `event.reopened`. User overrides always win over the manifest default.
 
 ---
 

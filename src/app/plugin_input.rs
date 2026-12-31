@@ -17,7 +17,11 @@ impl AppState {
         if self.plugins.view.is_none() && self.overlays.subview != Some(SubView::Plugin) {
             return;
         }
-        self.plugins.view = None;
+        if let Some(view) = self.plugins.view.take() {
+            self.plugins
+                .retained_views
+                .remove(&(view.plugin_id, view.command_id));
+        }
         self.sync_plugin_status_ticker();
         self.search.query = TextEdit::new("");
         self.search.query.focused = true;

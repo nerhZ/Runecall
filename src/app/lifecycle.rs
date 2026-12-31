@@ -70,7 +70,7 @@ impl AppState {
                 view.pending_confirm = None;
             }
         } else {
-            self.plugins.view = None;
+            self.retain_active_plugin_view();
             self.overlays.subview = None;
             self.plugins.artwork.clear();
             self.plugins.artwork_sizes.clear();
@@ -177,7 +177,7 @@ impl AppState {
         self.scroll.panel.reset();
         self.scroll.context_menu.reset();
         self.abort_script_view();
-        self.plugins.view = None;
+        self.retain_active_plugin_view();
         self.overlays.subview = None;
         self.plugins.artwork.clear();
         self.plugins.artwork_sizes.clear();

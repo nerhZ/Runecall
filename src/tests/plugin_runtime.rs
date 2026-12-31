@@ -988,3 +988,737 @@ fn plugin_loading_spinner_replaces_no_results_and_status_bar_action() {
             .is_none()
     );
 }
+
+#[test]
+fn keep_loaded_plugin_retains_view_stack_across_hide_and_reopens_with_event() {
+    use crate::plugins::PluginHostRequest;
+    use runecall_plugin_proto::manifest::PermissionsSpec;
+    use runecall_plugin_proto::ui::{
+        ListItem, ListSection, ListView, NavDirective, RenderFrame, View,
+    };
+
+    let (mut rt, host) = runtime();
+    let mut plugin =
+        test_installed_plugin("demo", "Demo", "1.0.0", false, PermissionsSpec::default());
+    plugin.manifest.keep_loaded = true;
+    rt.update(|s, _tx| {
+        s.plugins.installed = vec![plugin];
+    });
+    open_demo_plugin(&mut rt);
+
+    // Push a second view onto the stack (Home -> Playlist).
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Home".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "playlist-42".into(),
+                title: "Late Night".into(),
+                sections: vec![ListSection {
+                    title: None,
+                    subtitle: None,
+                    items: vec![
+                        ListItem {
+                            id: "track-1".into(),
+                            title: "Track One".into(),
+                            ..ListItem::default()
+                        },
+                        ListItem {
+                            id: "track-2".into(),
+                            title: "Track Two".into(),
+                            ..ListItem::default()
+                        },
+                    ],
+                }],
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    let session_id = rt.state.plugins.view.as_ref().unwrap().session_id;
+    let gen_before = rt.state.plugins.view.as_ref().unwrap().generation;
+    rt.update(|s, _tx| {
+        let view = s.plugins.view.as_mut().unwrap();
+        let entry = view.top_mut().unwrap();
+        entry.selected_index = 1;
+        entry.query = "two".into();
+        entry.scroll.update(120.0, 400.0);
+        s.plugins.insert_artwork(
+            "demo-art".into(),
+            rune::Pixels::from_rgba(1, 1, vec![255, 0, 0, 255]),
+            4,
+        );
+    });
+
+    // Hiding retains the view stack while clearing decoded artwork.
+    rt.update(|s, tx| s.hide(tx));
+    assert!(rt.state.plugins.view.is_none());
+    assert!(rt.state.plugins.artwork.is_empty());
+    assert!(
+        rt.state
+            .plugins
+            .retained_views
+            .contains_key(&("demo".into(), "open".into()))
+    );
+
+    // Reopen with an empty query and check only newly emitted requests.
+    let requests_before = host.plugin_requests().len();
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.open_plugin_command("demo".into(), "open".into(), "Open Demo".into(), tx);
+    });
+    rt.frame(1.0 / 60.0);
+
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert_eq!(view.session_id, session_id);
+    assert!(view.generation > gen_before);
+    assert!(!view.loading);
+    assert_eq!(view.stack.len(), 2);
+    assert_eq!(view.active_view_id(), Some("playlist-42"));
+    assert_eq!(view.top().unwrap().selected_index, 1);
+    assert_eq!(view.top().unwrap().scroll.offset(), 120.0);
+    assert_eq!(rt.state.search.query.text, "two");
+
+    let all_requests = host.plugin_requests();
+    let requests = &all_requests[requests_before..];
+    assert!(!requests.iter().any(|req| matches!(
+        req,
+        PluginHostRequest::CommandOpen { plugin_id, .. } if plugin_id == "demo"
+    )));
+    assert!(requests.iter().any(|req| matches!(
+        req,
+        PluginHostRequest::EventReopened {
+            plugin_id,
+            session_id: sid,
+            params,
+            ..
+        } if plugin_id == "demo"
+            && *sid == session_id
+            && params.command_id == "open"
+            && params.active_view_id == "playlist-42"
+    )));
+}
+
+#[test]
+fn retained_plugin_view_respects_keep_loaded_query_and_invalidation() {
+    use crate::plugins::PluginHostRequest;
+    use runecall_plugin_proto::manifest::PermissionsSpec;
+    use runecall_plugin_proto::ui::{ListView, NavDirective, RenderFrame, View};
+
+    let (mut rt, host) = runtime();
+    let mut plugin =
+        test_installed_plugin("demo", "Demo", "1.0.0", false, PermissionsSpec::default());
+    plugin.manifest.keep_loaded = false;
+    rt.update(|s, _tx| {
+        s.plugins.installed = vec![plugin.clone()];
+    });
+
+    // Non-keep_loaded plugins never retain views across hide.
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Home".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, tx| s.hide(tx));
+    assert!(rt.state.plugins.retained_views.is_empty());
+
+    // Enable keep_loaded via manifest and verify CloseOverlay retains the view.
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.json");
+    plugin.manifest.keep_loaded = true;
+    rt.update(|s, _tx| {
+        s.paths.state = Some(state_path);
+        s.local_writable = true;
+        s.plugins.installed = vec![plugin];
+    });
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "playlist".into(),
+                title: "Playlist".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::CloseOverlay,
+            ..RenderFrame::default()
+        },
+    );
+    assert!(
+        rt.state
+            .plugins
+            .retained_views
+            .contains_key(&("demo".into(), "open".into()))
+    );
+
+    // Non-empty query launch discards the retained view and sends CommandOpen.
+    let requests_before = host.plugin_requests().len();
+    rt.update(|s, tx| {
+        s.open_plugin_command_with_query(
+            "demo".into(),
+            "open".into(),
+            "Open Demo".into(),
+            "daft punk".into(),
+            tx,
+        );
+    });
+    assert!(rt.state.plugins.retained_views.is_empty());
+    let all_requests = host.plugin_requests();
+    assert!(all_requests[requests_before..].iter().any(|req| matches!(
+        req,
+        PluginHostRequest::CommandOpen {
+            plugin_id,
+            params,
+            ..
+        } if plugin_id == "demo" && params.query == "daft punk"
+    )));
+
+    // Explicit invalidation paths clear retained views.
+    let retain_one = |rt: &mut Runtime<AppState>| {
+        open_demo_plugin(rt);
+        send_demo_frame(
+            rt,
+            0,
+            RenderFrame {
+                nav: NavDirective::Replace,
+                view: Some(View::List(ListView {
+                    id: "playlist".into(),
+                    title: "Playlist".into(),
+                    ..ListView::default()
+                })),
+                ..RenderFrame::default()
+            },
+        );
+        rt.update(|s, tx| s.hide(tx));
+        assert!(
+            rt.state
+                .plugins
+                .retained_views
+                .contains_key(&("demo".into(), "open".into()))
+        );
+    };
+
+    retain_one(&mut rt);
+    rt.update(|s, _tx| s.restart_plugin("demo"));
+    assert!(rt.state.plugins.retained_views.is_empty());
+
+    retain_one(&mut rt);
+    rt.update(|s, _tx| s.save_plugin_preferences("demo"));
+    assert!(rt.state.plugins.retained_views.is_empty());
+
+    retain_one(&mut rt);
+    rt.update(|s, tx| s.toggle_plugin_keep_loaded("demo", tx));
+    assert!(rt.state.plugins.retained_views.is_empty());
+    rt.update(|s, tx| s.toggle_plugin_keep_loaded("demo", tx));
+
+    retain_one(&mut rt);
+    rt.update(|s, tx| s.toggle_plugin_enabled("demo", tx));
+    assert!(rt.state.plugins.retained_views.is_empty());
+    rt.update(|s, tx| s.toggle_plugin_enabled("demo", tx));
+
+    // Esc/exit_plugin_view clears the view without retaining it.
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Home".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, tx| s.exit_plugin_view(tx));
+    assert!(rt.state.plugins.retained_views.is_empty());
+}
+
+#[test]
+fn reopened_replace_and_pop_to_root_reset_retained_stack() {
+    use runecall_plugin_proto::manifest::PermissionsSpec;
+    use runecall_plugin_proto::ui::{
+        FormField, FormFieldKind, FormView, ListItem, ListSection, ListView, NavDirective,
+        RenderFrame, StatusBar, StatusBarUpdate, View,
+    };
+
+    let (mut rt, host) = runtime();
+    let mut plugin =
+        test_installed_plugin("demo", "Demo", "1.0.0", false, PermissionsSpec::default());
+    plugin.manifest.keep_loaded = true;
+    rt.update(|s, _tx| {
+        s.plugins.installed = vec![plugin.clone()];
+    });
+
+    // 1. Replace from event.reopened (even with matching view_id) resets the whole stack.
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Home".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "playlist-1".into(),
+                title: "Playlist".into(),
+                sections: vec![ListSection {
+                    title: None,
+                    subtitle: None,
+                    items: vec![
+                        ListItem {
+                            id: "t1".into(),
+                            title: "One".into(),
+                            ..ListItem::default()
+                        },
+                        ListItem {
+                            id: "t2".into(),
+                            title: "Two".into(),
+                            ..ListItem::default()
+                        },
+                    ],
+                }],
+                ..ListView::default()
+            })),
+            status_bar: Some(StatusBarUpdate::Set(StatusBar {
+                title: "Track".into(),
+                progress: Some(0.2),
+                elapsed_secs: Some(20),
+                total_secs: Some(200),
+                progress_per_sec: Some(0.5),
+                ..StatusBar::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, _tx| {
+        let entry = s.plugins.view.as_mut().unwrap().top_mut().unwrap();
+        entry.selected_index = 1;
+        entry.query = "stale".into();
+        entry.scroll.update(90.0, 300.0);
+    });
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, _tx| {
+        let retained = s
+            .plugins
+            .retained_views
+            .get_mut(&("demo".into(), "open".into()))
+            .unwrap();
+        retained.retained_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(10));
+    });
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.open_plugin_command("demo".into(), "open".into(), "Open Demo".into(), tx);
+    });
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert!(view.pending_reopen_generation == Some(view.generation));
+    assert!(view.status_bar_progress_offset >= 0.8);
+    assert!(view.status_bar_elapsed_offset_secs >= 9.0);
+    // Simulate a Replace reply sharing the old top's view_id (e.g. dead-process fallback).
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "playlist-1".into(),
+                title: "Fresh Root".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert!(view.pending_reopen_generation.is_none());
+    assert_eq!(view.stack.len(), 1);
+    assert_eq!(view.top().unwrap().query, "");
+    assert_eq!(view.top().unwrap().selected_index, 0);
+    assert_eq!(view.top().unwrap().scroll.offset(), 0.0);
+    assert_eq!(rt.state.search.query.text, "");
+
+    // 2. PopToRoot with a view also resets the retained stack to that view.
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "child".into(),
+                title: "Child".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.open_plugin_command("demo".into(), "open".into(), "Open Demo".into(), tx);
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::PopToRoot,
+            view: Some(View::List(ListView {
+                id: "new-home".into(),
+                title: "New Home".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert!(view.pending_reopen_generation.is_none());
+    assert_eq!(view.stack.len(), 1);
+    assert_eq!(view.active_view_id(), Some("new-home"));
+
+    // 3. Loading views are never retained.
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "loading".into(),
+                title: "Loading".into(),
+                is_loading: true,
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, tx| s.hide(tx));
+    assert!(rt.state.plugins.retained_views.is_empty());
+
+    // 4. Manifest reload of an unrelated plugin clears all retained views.
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Home".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, tx| s.hide(tx));
+    assert!(
+        rt.state
+            .plugins
+            .retained_views
+            .contains_key(&("demo".into(), "open".into()))
+    );
+    let mut other =
+        test_installed_plugin("other", "Other", "1.0.0", false, PermissionsSpec::default());
+    host.set_discovered_plugins(vec![plugin.clone(), other.clone()], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    assert!(rt.state.plugins.retained_views.is_empty());
+    // Ensure reload after another plugin's version bump also clears demo's retained view.
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Home".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, tx| s.hide(tx));
+    other.manifest.version = "1.1.0".into();
+    host.set_discovered_plugins(vec![plugin, other], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    assert!(rt.state.plugins.retained_views.is_empty());
+
+    // 5. Reattached form view restores focus to the remembered field after remount.
+    open_demo_plugin(&mut rt);
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "setup".into(),
+                title: "Setup".into(),
+                fields: vec![
+                    FormField {
+                        id: "first".into(),
+                        label: "First".into(),
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                    FormField {
+                        id: "second".into(),
+                        label: "Second".into(),
+                        kind: FormFieldKind::Text {
+                            value: String::new(),
+                            placeholder: None,
+                        },
+                        ..FormField::default()
+                    },
+                ],
+                ..FormView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, _tx| {
+        s.plugins
+            .view
+            .as_mut()
+            .unwrap()
+            .top_mut()
+            .unwrap()
+            .form_focus_index = 1;
+    });
+    rt.update(|s, tx| {
+        s.plugins.retained_views.insert(
+            ("demo".into(), "open".into()),
+            s.plugins.view.take().unwrap(),
+        );
+        s.overlays.subview = None;
+        s.open_plugin_command("demo".into(), "open".into(), "Open Demo".into(), tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .form_edits
+            .get("second")
+            .unwrap()
+            .focused
+    );
+
+    // 6. Same-ID Form replacement on reopen reset focuses field 0 even when field text changed.
+    rt.update(|s, _tx| {
+        s.plugins.retained_views.insert(
+            ("demo".into(), "open".into()),
+            s.plugins.view.take().unwrap(),
+        );
+        s.overlays.subview = None;
+        s.open_plugin_command("demo".into(), "open".into(), "Open Demo".into(), _tx);
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::Form(FormView {
+                id: "setup".into(),
+                title: "Setup".into(),
+                fields: vec![FormField {
+                    id: "first".into(),
+                    label: "First".into(),
+                    kind: FormFieldKind::Text {
+                        value: "fresh".into(),
+                        placeholder: None,
+                    },
+                    ..FormField::default()
+                }],
+                ..FormView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    assert!(
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .form_edits
+            .get("first")
+            .unwrap()
+            .focused
+    );
+
+    // 7. Noop reply (mapped from null on EventReopened) clears pending_reopen_generation and keeps stack.
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Home".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "child".into(),
+                title: "Child".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.open_plugin_command("demo".into(), "open".into(), "Open Demo".into(), tx);
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Noop,
+            ..RenderFrame::default()
+        },
+    );
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert!(view.pending_reopen_generation.is_none());
+    assert_eq!(view.stack.len(), 2);
+
+    // 8. PopToRoot with None truncates to root without clearing stack[0]; Error clears pending flag.
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.open_plugin_command("demo".into(), "open".into(), "Open Demo".into(), tx);
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::PopToRoot,
+            view: None,
+            ..RenderFrame::default()
+        },
+    );
+    let view = rt.state.plugins.view.as_ref().unwrap();
+    assert!(view.pending_reopen_generation.is_none());
+    assert_eq!(view.stack.len(), 1);
+    assert_eq!(view.active_view_id(), Some("home"));
+
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.open_plugin_command("demo".into(), "open".into(), "Open Demo".into(), tx);
+    });
+    let (sid, generation) = {
+        let v = rt.state.plugins.view.as_ref().unwrap();
+        (v.session_id, v.generation)
+    };
+    rt.update(|s, tx| {
+        s.finish_plugin_event(
+            crate::plugins::PluginHostEvent::Error {
+                plugin_id: "demo".into(),
+                session_id: Some(sid),
+                generation,
+                message: "boom".into(),
+            },
+            tx,
+        );
+    });
+    assert!(
+        rt.state
+            .plugins
+            .view
+            .as_ref()
+            .unwrap()
+            .pending_reopen_generation
+            .is_none()
+    );
+
+    // 9. Reopen stack reset ignores stale drawer_return_focus and restores focus to query.
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Home".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    rt.update(|s, tx| s.hide(tx));
+    rt.update(|s, tx| {
+        s.show(tx);
+        s.open_plugin_command("demo".into(), "open".into(), "Open Demo".into(), tx);
+        let view = s.plugins.view.as_mut().unwrap();
+        view.action_panel_open = true;
+        view.action_panel_return_focus = Some("stale-old-item".into());
+    });
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "fresh".into(),
+                title: "Fresh".into(),
+                ..ListView::default()
+            })),
+            ..RenderFrame::default()
+        },
+    );
+    assert!(rt.state.search.query.focused);
+}

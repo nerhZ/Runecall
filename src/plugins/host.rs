@@ -13,9 +13,9 @@ use runecall_plugin_proto::rpc::{
     IndexEntry, IndexReplaceParams, IndexReplaceResult, IndexSyncResult, InitializeParams,
     InitializeResult, LoadMoreParams, NavPoppedParams, OAuthAuthorizeParams, OAuthDeleteParams,
     OAuthTokenParams, OAuthTokenResult, OkResult, OpenUriParams, OptionalValueResult,
-    RegistryReadParams, RpcError, RpcId, RpcMessage, RpcRequest, RpcResponse, SearchChangedParams,
-    SecretsDeleteParams, SecretsGetParams, SecretsSetParams, SelectionChangedParams,
-    encode_line_into, methods, read_framed_line_into,
+    RegistryReadParams, ReopenedParams, RpcError, RpcId, RpcMessage, RpcRequest, RpcResponse,
+    SearchChangedParams, SecretsDeleteParams, SecretsGetParams, SecretsSetParams,
+    SelectionChangedParams, encode_line_into, methods, read_framed_line_into,
 };
 use runecall_plugin_proto::ui::RenderFrame;
 use serde::Serialize;
@@ -656,6 +656,18 @@ impl PluginSession {
         self.call_typed(methods::EVENT_NAV_POPPED, &params, services)
     }
 
+    pub fn reopened(
+        &mut self,
+        params: ReopenedParams,
+        services: &dyn PluginHostServices,
+    ) -> Result<Option<RenderFrame>, RpcError> {
+        match self.call_typed(methods::EVENT_REOPENED, &params, services) {
+            Ok(frame) => Ok(frame),
+            Err(error) if error.code == ERR_METHOD_NOT_FOUND => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn load_more(
         &mut self,
         params: LoadMoreParams,
@@ -735,6 +747,19 @@ impl PluginManager {
     #[allow(dead_code)]
     pub fn session_count(&self) -> usize {
         self.sessions.len()
+    }
+
+    /// True when a session exists and its child process is still alive.
+    /// Dead sessions are pruned so callers can fall back to a fresh `command.open`.
+    pub fn has_live_session(&mut self, plugin_id: &str) -> bool {
+        let alive = self
+            .sessions
+            .get_mut(plugin_id)
+            .is_some_and(|managed| managed.session.check_alive());
+        if !alive {
+            self.sessions.remove(plugin_id);
+        }
+        alive
     }
 
     #[allow(dead_code)]

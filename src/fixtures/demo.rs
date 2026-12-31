@@ -328,6 +328,7 @@ pub fn apply_demo(state: &mut AppState) {
     state.overlays.palette_selected = 0;
     state.overlays.subview = None;
     state.plugins.view = None;
+    state.plugins.retained_views.clear();
     state.plugins.clear_artwork_cache();
     state.plugins.icons.clear();
     state.plugins.artwork_generation = state.plugins.artwork_generation.wrapping_add(1);

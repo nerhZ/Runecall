@@ -1394,3 +1394,41 @@ fn fs_read_rpc_schema_changes_fail_closed_without_destroying_grants() {
         "the M2-bound grant must still authorize reads under M2"
     );
 }
+
+#[test]
+fn reopened_treats_method_not_found_as_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(dir.path());
+    let services = TestServices::new(100);
+    let host_to_plugin = Channel::new();
+    let plugin_to_host = Channel::new();
+    let mut session = empty_session(dir.path(), paths);
+    session.reader = Box::new(BufReader::new(Box::new(plugin_to_host.reader())));
+    session.writer = Box::new(host_to_plugin.writer());
+
+    let responder = thread::spawn(move || {
+        let mut reader = BufReader::new(host_to_plugin.reader());
+        let mut writer = plugin_to_host.writer();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let req: RpcRequest = serde_json::from_str(&line).unwrap();
+        assert_eq!(req.method, methods::EVENT_REOPENED);
+        let resp = RpcMessage::Response(RpcResponse::error(
+            req.id,
+            RpcError::new(ERR_METHOD_NOT_FOUND, "unknown method: event.reopened"),
+        ));
+        let mut buf = Vec::new();
+        encode_line_into(&resp, &mut buf).unwrap();
+        writer.write_all(&buf).unwrap();
+    });
+
+    let result = session.reopened(
+        ReopenedParams {
+            command_id: "library".into(),
+            active_view_id: "playlist-1".into(),
+        },
+        &services,
+    );
+    responder.join().unwrap();
+    assert_eq!(result, Ok(None));
+}

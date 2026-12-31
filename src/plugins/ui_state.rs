@@ -115,6 +115,13 @@ pub struct PluginViewState {
     pub loading: bool,
     /// True when loading comes from a retained frame rather than the mounted view.
     pub retained_loading: bool,
+    /// Generation of an in-flight `event.reopened` (or dead-session `command.open` fallback).
+    /// When a `Replace` or `PopToRoot` (with a view) frame arrives for this generation, the
+    /// retained stack is cleared before applying it so navigation never keeps stale entries.
+    pub pending_reopen_generation: Option<u64>,
+    /// Timestamp when this view was stashed in `retained_views`, used to advance an active
+    /// status bar's `progress_per_sec` offset across the hidden interval on reopen.
+    pub retained_at: Option<std::time::Instant>,
     pub pending_status_action_id: Option<String>,
     pub error: Option<String>,
     pub initial_query: Option<String>,
@@ -341,7 +348,7 @@ fn view_showing_detail(view: &View) -> bool {
     }
 }
 
-fn view_is_loading(view: &View) -> bool {
+pub(crate) fn view_is_loading(view: &View) -> bool {
     match view {
         View::List(view) => view.is_loading,
         View::Grid(view) => view.is_loading,
@@ -502,6 +509,8 @@ impl PluginViewState {
             pending_confirm: None,
             loading: true,
             retained_loading: false,
+            pending_reopen_generation: None,
+            retained_at: None,
             pending_status_action_id: None,
             error: None,
             initial_query: None,

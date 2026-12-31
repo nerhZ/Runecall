@@ -60,12 +60,33 @@ impl AppState {
                     }
                 });
                 let drawer_before_identity = self.plugin_top_view_identity();
-                let effect = self
-                    .plugins
-                    .view
-                    .as_mut()
-                    .expect("checked above")
-                    .apply_frame(*frame);
+                let mut frame = *frame;
+                let reset_stack_for_reopen = self.plugins.view.as_mut().is_some_and(|view| {
+                    let is_reopen = view.pending_reopen_generation == Some(generation);
+                    if is_reopen {
+                        view.pending_reopen_generation = None;
+                    }
+                    is_reopen
+                        && frame.view.is_some()
+                        && matches!(
+                            frame.nav,
+                            runecall_plugin_proto::ui::NavDirective::Replace
+                                | runecall_plugin_proto::ui::NavDirective::PopToRoot
+                        )
+                });
+                let effect = {
+                    let view = self.plugins.view.as_mut().expect("checked above");
+                    if reset_stack_for_reopen {
+                        view.stack.clear();
+                        if frame.nav == runecall_plugin_proto::ui::NavDirective::PopToRoot {
+                            frame.nav = runecall_plugin_proto::ui::NavDirective::Replace;
+                        }
+                    }
+                    view.apply_frame(frame)
+                };
+                if reset_stack_for_reopen {
+                    tx.scroll_to_instant("plugin-scroll", 0.0, 0.0);
+                }
                 self.schedule_active_plugin_toast_dismiss();
                 self.sync_plugin_status_ticker();
                 if effect.stationary {
@@ -78,7 +99,7 @@ impl AppState {
                     return;
                 }
                 if effect.close_overlay {
-                    self.plugins.view = None;
+                    self.retain_active_plugin_view();
                     self.overlays.subview = None;
                     self.hide(tx);
                     return;
@@ -106,7 +127,9 @@ impl AppState {
                         )
                     })
                     .unwrap_or((false, String::new()));
-                if new_top_is_form && (!prev_top_is_form || prev_top_id != new_top_id) {
+                if new_top_is_form
+                    && (reset_stack_for_reopen || !prev_top_is_form || prev_top_id != new_top_id)
+                {
                     self.focus_plugin_form_field(0, tx);
                 } else if prev_top_is_form && !new_top_is_form {
                     self.search.query.focused = true;
@@ -115,18 +138,25 @@ impl AppState {
                 // Restore the pre-drawer focus when the frame closed the drawer. Form-ness
                 // transitions run their own focus handling above; same-view frames and
                 // navigation between non-form views (where HEAD kept focus on the query
-                // throughout) restore the recorded key instead of orphaning focus.
+                // throughout) restore the recorded key instead of orphaning focus. A reopen
+                // stack reset replaces the entire history, so never restore an old view's key.
                 let view_changed = self.plugin_top_view_identity() != drawer_before_identity;
                 let nav_between_non_forms = view_changed && !prev_top_is_form && !new_top_is_form;
                 if let Some(key) = drawer_return_focus
-                    && (!view_changed || nav_between_non_forms)
                     && self
                         .plugins
                         .view
                         .as_ref()
                         .is_some_and(|view| !view.action_panel_open && view.context_menu.is_none())
                 {
-                    self.restore_plugin_focus_key(&key, tx);
+                    if reset_stack_for_reopen {
+                        if !new_top_is_form {
+                            self.search.query.focused = true;
+                            tx.focus("query", false);
+                        }
+                    } else if !view_changed || nav_between_non_forms {
+                        self.restore_plugin_focus_key(&key, tx);
+                    }
                 }
                 if let Some(sent_query) = prev_auto_loading_query {
                     let redispatch = self.plugins.view.as_mut().and_then(|view| {
@@ -245,6 +275,9 @@ impl AppState {
                     {
                         view.loading = false;
                         view.pending_status_action_id = None;
+                        if view.pending_reopen_generation == Some(generation) {
+                            view.pending_reopen_generation = None;
+                        }
                         view.error = Some(message);
                         if let Some(entry) = view.top_mut() {
                             entry.auto_loading = false;
