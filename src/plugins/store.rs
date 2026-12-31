@@ -1,11 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use runecall_plugin_proto::manifest::{PluginManifest, PreferenceSpec};
 use runecall_plugin_proto::rpc::IndexEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::PluginPaths;
 
@@ -103,6 +105,153 @@ fn cache_entry_bytes(key: &str, entry: &CacheEntry) -> usize {
 
 static ENCRYPTED_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static PREFS_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const MAX_KV_CACHE_FILES: usize = 16;
+const MAX_KV_CACHE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
+type KvDigest = [u8; 32];
+
+struct CachedKvFile {
+    digest: KvDigest,
+    cache: CacheFile,
+    approx_bytes: usize,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct KvMemoryCache {
+    entries: HashMap<PathBuf, CachedKvFile>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+impl KvMemoryCache {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn remove(&mut self, path: &Path) -> Option<CachedKvFile> {
+        let removed = self.entries.remove(path)?;
+        self.total_bytes = self.total_bytes.saturating_sub(removed.approx_bytes);
+        Some(removed)
+    }
+
+    fn insert(&mut self, path: PathBuf, digest: KvDigest, cache: CacheFile) {
+        self.remove(&path);
+        let approx_bytes = cache_total_bytes(&cache.entries);
+        if approx_bytes > MAX_KV_CACHE_TOTAL_BYTES {
+            return;
+        }
+        while self.entries.len() >= MAX_KV_CACHE_FILES
+            || self.total_bytes.saturating_add(approx_bytes) > MAX_KV_CACHE_TOTAL_BYTES
+        {
+            let Some(victim) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            self.remove(&victim);
+        }
+        let last_used = self.next_tick();
+        self.total_bytes = self.total_bytes.saturating_add(approx_bytes);
+        self.entries.insert(
+            path,
+            CachedKvFile {
+                digest,
+                cache,
+                approx_bytes,
+                last_used,
+            },
+        );
+    }
+}
+
+static KV_FILE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static KV_CACHE: LazyLock<Mutex<KvMemoryCache>> =
+    LazyLock::new(|| Mutex::new(KvMemoryCache::default()));
+
+fn kv_file_lock(path: &Path) -> Arc<Mutex<()>> {
+    let mut locks = KV_FILE_LOCKS.lock().unwrap_or_else(|err| err.into_inner());
+    if locks.len() > 64 {
+        locks.retain(|_, weak| weak.strong_count() > 0);
+    }
+    if let Some(existing) = locks.get(path).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(path.to_path_buf(), Arc::downgrade(&lock));
+    lock
+}
+
+fn hash_kv_bytes(bytes: &[u8]) -> KvDigest {
+    Sha256::digest(bytes).into()
+}
+
+fn kv_read_and_hash(path: &Path) -> Result<Option<(Vec<u8>, KvDigest)>, String> {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let digest = hash_kv_bytes(&bytes);
+            Ok(Some((bytes, digest)))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("could not read {}: {err}", path.display())),
+    }
+}
+
+fn kv_cache_remove(path: &Path) {
+    KV_CACHE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .remove(path);
+}
+
+fn kv_cache_store(path: &Path, digest: KvDigest, cache: CacheFile) {
+    KV_CACHE
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .insert(path.to_path_buf(), digest, cache);
+}
+
+fn kv_cache_take_matching(path: &Path, digest: KvDigest) -> Option<CacheFile> {
+    let mut guard = KV_CACHE.lock().unwrap_or_else(|err| err.into_inner());
+    if guard.entries.get(path).map(|entry| entry.digest) == Some(digest) {
+        return guard.remove(path).map(|entry| entry.cache);
+    }
+    guard.remove(path);
+    None
+}
+
+fn kv_cache_get_entry(
+    path: &Path,
+    digest: KvDigest,
+    key: &str,
+    now_unix: u64,
+) -> Option<Option<String>> {
+    let mut guard = KV_CACHE.lock().unwrap_or_else(|err| err.into_inner());
+    let tick = guard.next_tick();
+    let entry = guard.entries.get_mut(path)?;
+    if entry.digest != digest {
+        guard.remove(path);
+        return None;
+    }
+    entry.last_used = tick;
+    let value = entry.cache.entries.get(key).and_then(|item| {
+        if item
+            .expires_at_unix
+            .is_some_and(|expires| expires <= now_unix)
+        {
+            None
+        } else {
+            Some(item.value.clone())
+        }
+    });
+    Some(value)
+}
 
 fn cache_total_bytes(entries: &BTreeMap<String, CacheEntry>) -> usize {
     entries
@@ -273,30 +422,33 @@ impl PluginStore {
         Ok(())
     }
 
+    #[cfg(test)]
     fn load_cache(&self, plugin_id: &str) -> Result<CacheFile, String> {
         let path = self.cache_path(plugin_id)?;
-        let Some(raw) = fs::read_to_string(&path)
-            .map(Some)
-            .or_else(|err| {
-                if err.kind() == std::io::ErrorKind::NotFound {
-                    Ok(None)
-                } else {
-                    Err(err)
-                }
-            })
-            .map_err(|err| format!("could not read {}: {err}", path.display()))?
-        else {
+        let file_lock = kv_file_lock(&path);
+        let _guard = file_lock.lock().unwrap_or_else(|err| err.into_inner());
+        let Some((raw, digest)) = kv_read_and_hash(&path)? else {
+            kv_cache_remove(&path);
             return Ok(CacheFile::default());
         };
-        serde_json::from_str(&raw)
-            .map_err(|err| format!("could not parse {}: {err}", path.display()))
+        if let Some(cache) = kv_cache_take_matching(&path, digest) {
+            let cloned = cache.clone();
+            kv_cache_store(&path, digest, cache);
+            return Ok(cloned);
+        }
+        let cache: CacheFile = serde_json::from_slice(&raw)
+            .map_err(|err| format!("could not parse {}: {err}", path.display()))?;
+        kv_cache_store(&path, digest, cache.clone());
+        Ok(cache)
     }
 
-    fn save_cache(&self, plugin_id: &str, cache: &CacheFile) -> Result<(), String> {
-        let path = self.cache_path(plugin_id)?;
-        let raw = serde_json::to_vec(cache)
+    fn save_cache_and_refresh(path: &Path, cache: CacheFile) -> Result<(), String> {
+        let raw = serde_json::to_vec(&cache)
             .map_err(|err| format!("could not serialize {}: {err}", path.display()))?;
-        crate::config::write_atomic_bytes(&path, &raw)
+        crate::config::write_atomic_bytes(path, &raw)?;
+        let digest = hash_kv_bytes(&raw);
+        kv_cache_store(path, digest, cache);
+        Ok(())
     }
 
     pub fn cache_get(
@@ -305,17 +457,30 @@ impl PluginStore {
         key: &str,
         now_unix: u64,
     ) -> Result<Option<String>, String> {
-        let cache = self.load_cache(plugin_id)?;
-        let Some(entry) = cache.entries.get(key) else {
+        let path = self.cache_path(plugin_id)?;
+        let file_lock = kv_file_lock(&path);
+        let _guard = file_lock.lock().unwrap_or_else(|err| err.into_inner());
+        let Some((raw, digest)) = kv_read_and_hash(&path)? else {
+            kv_cache_remove(&path);
             return Ok(None);
         };
-        if entry
-            .expires_at_unix
-            .is_some_and(|expires| expires <= now_unix)
-        {
-            return Ok(None);
+        if let Some(hit) = kv_cache_get_entry(&path, digest, key, now_unix) {
+            return Ok(hit);
         }
-        Ok(Some(entry.value.clone()))
+        let cache: CacheFile = serde_json::from_slice(&raw)
+            .map_err(|err| format!("could not parse {}: {err}", path.display()))?;
+        let value = cache.entries.get(key).and_then(|entry| {
+            if entry
+                .expires_at_unix
+                .is_some_and(|expires| expires <= now_unix)
+            {
+                None
+            } else {
+                Some(entry.value.clone())
+            }
+        });
+        kv_cache_store(&path, digest, cache);
+        Ok(value)
     }
 
     pub fn cache_set(
@@ -329,7 +494,20 @@ impl PluginStore {
         if key.len().saturating_add(value.len()) > MAX_CACHE_BYTES {
             return Err("cache entry exceeds the 4 MiB limit".to_owned());
         }
-        let mut cache = self.load_cache(plugin_id)?;
+        let path = self.cache_path(plugin_id)?;
+        let file_lock = kv_file_lock(&path);
+        let _guard = file_lock.lock().unwrap_or_else(|err| err.into_inner());
+        let mut cache = match kv_read_and_hash(&path)? {
+            Some((raw, digest)) => match kv_cache_take_matching(&path, digest) {
+                Some(cache) => cache,
+                None => serde_json::from_slice(&raw)
+                    .map_err(|err| format!("could not parse {}: {err}", path.display()))?,
+            },
+            None => {
+                kv_cache_remove(&path);
+                CacheFile::default()
+            }
+        };
         cache.entries.retain(|_, entry| {
             !entry
                 .expires_at_unix
@@ -344,13 +522,26 @@ impl PluginStore {
             },
         );
         prune_cache(&mut cache.entries);
-        self.save_cache(plugin_id, &cache)
+        Self::save_cache_and_refresh(&path, cache)
     }
 
     pub fn cache_delete(&self, plugin_id: &str, key: &str) -> Result<(), String> {
-        let mut cache = self.load_cache(plugin_id)?;
+        let path = self.cache_path(plugin_id)?;
+        let file_lock = kv_file_lock(&path);
+        let _guard = file_lock.lock().unwrap_or_else(|err| err.into_inner());
+        let Some((raw, digest)) = kv_read_and_hash(&path)? else {
+            kv_cache_remove(&path);
+            return Ok(());
+        };
+        let mut cache = match kv_cache_take_matching(&path, digest) {
+            Some(cache) => cache,
+            None => serde_json::from_slice(&raw)
+                .map_err(|err| format!("could not parse {}: {err}", path.display()))?,
+        };
         if cache.entries.remove(key).is_some() {
-            self.save_cache(plugin_id, &cache)?;
+            Self::save_cache_and_refresh(&path, cache)?;
+        } else {
+            kv_cache_store(&path, digest, cache);
         }
         Ok(())
     }
@@ -420,6 +611,9 @@ impl PluginStore {
     /// Remove cache, index, preference, and secret data for a plugin.
     pub fn clear_plugin_data(&self, plugin_id: &str) -> Result<(), String> {
         validate_plugin_id(plugin_id)?;
+        let cache_path = self.cache_path(plugin_id)?;
+        let cache_lock = kv_file_lock(&cache_path);
+        let _guard = cache_lock.lock().unwrap_or_else(|err| err.into_inner());
         let cache_root = self.paths.cache_dir.join(plugin_id);
         let files = [
             self.index_path(plugin_id)?,
@@ -441,6 +635,7 @@ impl PluginStore {
                 return Err(format!("could not remove {}: {err}", cache_root.display()));
             }
         }
+        kv_cache_remove(&cache_path);
         Ok(())
     }
 
@@ -819,6 +1014,65 @@ mod tests {
             store
                 .cache_set(plugin, "too-big", &too_big, 60, 100)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn cache_concurrent_writes_clear_and_external_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = PluginStore::new(test_paths(&dir));
+        let plugin = "concurrent-plugin";
+        let handles: Vec<_> = (0..4)
+            .map(|worker| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    for i in 0..20 {
+                        let key = format!("w{worker}-k{i}");
+                        store.cache_set(plugin, &key, "ok", 60, 100).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        for worker in 0..4 {
+            for i in 0..20 {
+                let key = format!("w{worker}-k{i}");
+                assert_eq!(
+                    store.cache_get(plugin, &key, 100).unwrap().as_deref(),
+                    Some("ok")
+                );
+            }
+        }
+
+        // External disk edit with a different size invalidates the in-memory cache.
+        let path = store.cache_path(plugin).unwrap();
+        let external = r#"{"entries":{"ext":{"value":"from-disk-longer","expires_at_unix":null}}}"#;
+        std::fs::write(&path, external).unwrap();
+        assert_eq!(
+            store.cache_get(plugin, "ext", 100).unwrap().as_deref(),
+            Some("from-disk-longer")
+        );
+        assert_eq!(store.cache_get(plugin, "w0-k0", 100).unwrap(), None);
+
+        // Clearing plugin data drops both disk storage and cached entries.
+        store.clear_plugin_data(plugin).unwrap();
+        assert_eq!(store.cache_get(plugin, "ext", 100).unwrap(), None);
+
+        // Same-size, same-mtime external edits invalidate the in-memory cache via digest.
+        store.cache_set(plugin, "k", "old", 0, 100).unwrap();
+        let original_raw = std::fs::read_to_string(&path).unwrap();
+        let original_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let replaced_raw = original_raw.replace("\"old\"", "\"new\"");
+        assert_eq!(original_raw.len(), replaced_raw.len());
+        let mut file = std::fs::File::create(&path).unwrap();
+        std::io::Write::write_all(&mut file, replaced_raw.as_bytes()).unwrap();
+        file.set_modified(original_mtime).unwrap();
+        drop(file);
+        assert_eq!(
+            store.cache_get(plugin, "k", 100).unwrap().as_deref(),
+            Some("new")
         );
     }
 

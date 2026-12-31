@@ -4,9 +4,9 @@
 //! are skipped automatically. Writes via `wl-copy` always redirect stdout/stderr to `/dev/null`
 //! so `wl-copy`'s background fork does not keep our pipes open.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -30,7 +30,136 @@ const MAX_IMAGE_PNG_BYTES: usize = 8 * 1024 * 1024;
 const SELF_COPY_TTL: Duration = Duration::from_secs(3);
 const VISIBLE_POLL: Duration = Duration::from_millis(500);
 const HIDDEN_POLL: Duration = Duration::from_millis(900);
+const WATCH_FAST_EXIT: Duration = Duration::from_secs(2);
+const WATCH_RETRY_DELAY: Duration = Duration::from_secs(2);
+const WATCH_HEALTHY_RESET: Duration = Duration::from_secs(60);
+const MAX_WATCH_RETRIES: u32 = 3;
+const WATCH_READER_JOIN_TIMEOUT: Duration = Duration::from_millis(200);
 const PASSWORD_MANAGER_MIME: &str = "x-kde-passwordmanagerhint";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchEvent {
+    Data,
+    Sensitive,
+    Cleared,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchRetry {
+    Respawn(Duration),
+    FallbackToPoll,
+}
+
+enum WorkerMsg {
+    Command(ClipboardCommand),
+    Watch(WatchEvent),
+    WatchExited(Instant),
+    Shutdown,
+}
+
+struct ShutdownGuard(Sender<WorkerMsg>);
+
+impl Drop for ShutdownGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(WorkerMsg::Shutdown);
+    }
+}
+
+fn parse_watch_event(line: &str) -> WatchEvent {
+    match line.trim() {
+        "nil" => WatchEvent::Cleared,
+        "sensitive" => WatchEvent::Sensitive,
+        _ => WatchEvent::Data,
+    }
+}
+
+fn watch_retry_decision(ran_for: Duration, retries_used: u32) -> WatchRetry {
+    if ran_for < WATCH_FAST_EXIT || retries_used >= MAX_WATCH_RETRIES {
+        WatchRetry::FallbackToPoll
+    } else {
+        let shift = retries_used.min(4);
+        WatchRetry::Respawn(WATCH_RETRY_DELAY.saturating_mul(1u32 << shift))
+    }
+}
+
+struct WaylandWatcher {
+    child: Child,
+    started_at: Instant,
+    reader_done: Option<Receiver<()>>,
+    reader: Option<thread::JoinHandle<()>>,
+}
+
+impl WaylandWatcher {
+    fn spawn(sender: Sender<WorkerMsg>) -> Option<Self> {
+        let mut child = Command::new("wl-paste")
+            .args([
+                "--watch",
+                "sh",
+                "-c",
+                "printf '%s\\n' \"${CLIPBOARD_STATE:-data}\"",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        let (done_tx, done_rx) = mpsc::channel();
+        let reader = thread::Builder::new()
+            .name("runecall-wl-watch".to_owned())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let event = parse_watch_event(&line);
+                            if sender.send(WorkerMsg::Watch(event)).is_err() {
+                                let _ = done_tx.send(());
+                                return;
+                            }
+                        }
+                    }
+                }
+                let _ = sender.send(WorkerMsg::WatchExited(Instant::now()));
+                let _ = done_tx.send(());
+            })
+            .ok();
+        if reader.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        Some(Self {
+            child,
+            started_at: Instant::now(),
+            reader_done: Some(done_rx),
+            reader,
+        })
+    }
+
+    fn ran_for_until(&self, exited_at: Instant) -> Duration {
+        exited_at.saturating_duration_since(self.started_at)
+    }
+}
+
+impl Drop for WaylandWatcher {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // Pure safe Rust outside Windows: bound the join at 200 ms so a lingering descendant
+        // holding stdout cannot deadlock shutdown (if it times out, the reader thread detaches
+        // and exits once stdout closes; the fixed `printf` watch command exits immediately).
+        if let Some(done_rx) = self.reader_done.take()
+            && done_rx.recv_timeout(WATCH_READER_JOIN_TIMEOUT).is_ok()
+            && let Some(reader) = self.reader.take()
+        {
+            let _ = reader.join();
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelfCopy {
@@ -47,13 +176,14 @@ struct PendingSelfCopy {
 
 #[derive(Clone)]
 pub struct ClipboardWorker {
-    sender: Sender<ClipboardCommand>,
+    sender: Sender<WorkerMsg>,
+    _shutdown: Arc<ShutdownGuard>,
     self_copies: Arc<Mutex<Vec<PendingSelfCopy>>>,
 }
 
 impl ClipboardWorker {
     pub fn send(&self, command: ClipboardCommand) {
-        let _ = self.sender.send(command);
+        let _ = self.sender.send(WorkerMsg::Command(command));
     }
 
     pub fn expect_self_copy(&self, kind: SelfCopy) {
@@ -511,6 +641,8 @@ pub fn spawn_worker(
     denylist: Vec<String>,
 ) -> ClipboardWorker {
     let (sender, receiver) = mpsc::channel();
+    let watch_sender = sender.clone();
+    let shutdown = Arc::new(ShutdownGuard(sender.clone()));
     let self_copies: Arc<Mutex<Vec<PendingSelfCopy>>> = Arc::new(Mutex::new(Vec::new()));
     let worker_self_copies = Arc::clone(&self_copies);
     let spawned = thread::Builder::new()
@@ -518,6 +650,7 @@ pub fn spawn_worker(
         .spawn(move || {
             worker_loop(
                 receiver,
+                watch_sender,
                 handle,
                 worker_self_copies,
                 store,
@@ -532,13 +665,130 @@ pub fn spawn_worker(
     }
     ClipboardWorker {
         sender,
+        _shutdown: shutdown,
         self_copies,
     }
 }
 
 #[allow(clippy::too_many_arguments)]
+fn capture_current_clipboard(
+    handle: &AppHandle<AppState>,
+    self_copies: &Mutex<Vec<PendingSelfCopy>>,
+    store: &ClipboardStore,
+    paused: &AtomicBool,
+    overlay_visible: &AtomicBool,
+    path: Option<&PathBuf>,
+    images_dir: Option<&PathBuf>,
+    denylist: &[String],
+    known_images: &mut std::collections::HashSet<String>,
+    cleanup_pending: &mut bool,
+    last_hash: &mut Option<[u8; 32]>,
+) {
+    if paused.load(Ordering::Acquire) {
+        return;
+    }
+    prune_expired_self_copies(self_copies);
+
+    let types = read_clipboard_types();
+    if types.is_empty()
+        || types
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(PASSWORD_MANAGER_MIME))
+    {
+        return;
+    }
+    let Some((tag, mime, limit)) = selected_mime(&types, images_dir.is_some()) else {
+        return;
+    };
+    let Some(raw) = read_clipboard_mime_limited(mime, limit) else {
+        return;
+    };
+    if raw.is_empty() {
+        return;
+    }
+    let hash = hash_bytes(tag, &raw);
+    if *last_hash == Some(hash) {
+        return;
+    }
+    *last_hash = Some(hash);
+
+    // Only query the compositor once the clipboard content actually changed.
+    let source_app = if !overlay_visible.load(Ordering::Acquire) {
+        super::windows::active_window_class()
+    } else {
+        None
+    };
+    if let Some(app) = &source_app
+        && is_denylisted(app, denylist)
+    {
+        // Do not advance last_hash for denied content: copying the same text later from an
+        // allowed app must still be captured.
+        *last_hash = None;
+        return;
+    }
+
+    let now = now_unix();
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    match tag {
+        b'f' => {
+            let files = parse_uri_list(&String::from_utf8_lossy(&raw));
+            if files.is_empty() {
+                return;
+            }
+            let mut token = files.clone();
+            token.sort();
+            if consume_self_copy(self_copies, &SelfCopy::Files(token)) {
+                return;
+            }
+            let outcome =
+                store.upsert_files_with_source(new_clip_id(millis), files, now, source_app);
+            if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
+                persist(store, path, known_images, cleanup_pending);
+                notify_changed(handle);
+            }
+        }
+        b'i' => {
+            let Some(dir) = images_dir else {
+                return;
+            };
+            if consume_self_copy(self_copies, &SelfCopy::Image) {
+                return;
+            }
+            if let Ok((w, h, rgba)) = decode_png(&raw)
+                && matches!(
+                    store_image_capture(store, dir, w, h, &rgba, source_app),
+                    Ok(UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_))
+                )
+            {
+                persist(store, path, known_images, cleanup_pending);
+                notify_changed(handle);
+            }
+        }
+        b't' => {
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            if text.trim().is_empty() {
+                return;
+            }
+            if consume_self_copy(self_copies, &SelfCopy::Text(text.clone())) {
+                return;
+            }
+            let outcome = store.upsert_with_source(new_clip_id(millis), text, now, source_app);
+            if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
+                persist(store, path, known_images, cleanup_pending);
+                notify_changed(handle);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn worker_loop(
-    rx: Receiver<ClipboardCommand>,
+    rx: Receiver<WorkerMsg>,
+    watch_sender: Sender<WorkerMsg>,
     handle: AppHandle<AppState>,
     self_copies: Arc<Mutex<Vec<PendingSelfCopy>>>,
     store: Arc<ClipboardStore>,
@@ -567,41 +817,181 @@ fn worker_loop(
     let images_dir = path.as_ref().map(|p| images_dir_for(p));
     let mut last_hash: Option<[u8; 32]> = None;
 
+    let mut watcher = if super::is_wayland() && super::command_exists("wl-paste") {
+        WaylandWatcher::spawn(watch_sender.clone())
+    } else {
+        None
+    };
+    let mut allow_watch_retry = watcher.is_some();
+    let mut watch_retries_used: u32 = 0;
+    let mut retry_at: Option<Instant> = None;
+
     loop {
-        let interval = if overlay_visible.load(Ordering::Acquire) {
-            VISIBLE_POLL
-        } else {
-            HIDDEN_POLL
-        };
         let mut need_persist = false;
         let mut saw_command = false;
-        match rx.recv_timeout(interval) {
-            Ok(ClipboardCommand::Persist) => {
-                need_persist = true;
-                saw_command = true;
+        let mut saw_wake = false;
+        let mut should_capture = false;
+        let mut watch_exited_at: Option<Instant> = None;
+        let mut should_shutdown = false;
+
+        let handle_msg = |msg: WorkerMsg,
+                          need_persist: &mut bool,
+                          saw_command: &mut bool,
+                          saw_wake: &mut bool,
+                          should_capture: &mut bool,
+                          watch_exited_at: &mut Option<Instant>,
+                          should_shutdown: &mut bool,
+                          last_hash: &mut Option<[u8; 32]>| {
+            match msg {
+                WorkerMsg::Command(ClipboardCommand::Persist) => {
+                    *need_persist = true;
+                    *saw_command = true;
+                }
+                WorkerMsg::Command(ClipboardCommand::Resume) => {
+                    // Never backfill copies made while paused: resync to current clipboard first.
+                    *last_hash = current_clipboard_hash(images_dir.is_some());
+                    *need_persist = true;
+                    *saw_command = true;
+                }
+                WorkerMsg::Command(ClipboardCommand::Wake) => {
+                    *saw_wake = true;
+                }
+                WorkerMsg::Watch(WatchEvent::Data) => {
+                    *should_capture = true;
+                }
+                WorkerMsg::Watch(WatchEvent::Cleared) => {
+                    *last_hash = None;
+                    *should_capture = false;
+                }
+                WorkerMsg::Watch(WatchEvent::Sensitive) => {
+                    *should_capture = false;
+                }
+                WorkerMsg::WatchExited(at) => {
+                    *watch_exited_at = Some(at);
+                }
+                WorkerMsg::Shutdown => {
+                    *should_shutdown = true;
+                }
             }
-            Ok(ClipboardCommand::Resume) => {
-                // Never backfill copies made while paused: resync to current clipboard first.
-                last_hash = current_clipboard_hash(images_dir.is_some());
-                need_persist = true;
-                saw_command = true;
+        };
+
+        let timed_out = if watcher.is_some() {
+            match rx.recv() {
+                Ok(msg) => {
+                    handle_msg(
+                        msg,
+                        &mut need_persist,
+                        &mut saw_command,
+                        &mut saw_wake,
+                        &mut should_capture,
+                        &mut watch_exited_at,
+                        &mut should_shutdown,
+                        &mut last_hash,
+                    );
+                    false
+                }
+                Err(_) => break,
             }
-            Ok(ClipboardCommand::Wake) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+        } else if let Some(deadline) = retry_at {
+            if Instant::now() >= deadline {
+                retry_at = None;
+                watcher = WaylandWatcher::spawn(watch_sender.clone());
+                if watcher.is_none() {
+                    allow_watch_retry = false;
+                }
+                continue;
+            }
+            let wait = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(msg) => {
+                    handle_msg(
+                        msg,
+                        &mut need_persist,
+                        &mut saw_command,
+                        &mut saw_wake,
+                        &mut should_capture,
+                        &mut watch_exited_at,
+                        &mut should_shutdown,
+                        &mut last_hash,
+                    );
+                    if Instant::now() >= deadline && !should_shutdown && watch_exited_at.is_none() {
+                        retry_at = None;
+                        watcher = WaylandWatcher::spawn(watch_sender.clone());
+                        if watcher.is_none() {
+                            allow_watch_retry = false;
+                        }
+                    }
+                    false
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    retry_at = None;
+                    watcher = WaylandWatcher::spawn(watch_sender.clone());
+                    if watcher.is_none() {
+                        allow_watch_retry = false;
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            let interval = if overlay_visible.load(Ordering::Acquire) {
+                VISIBLE_POLL
+            } else {
+                HIDDEN_POLL
+            };
+            match rx.recv_timeout(interval) {
+                Ok(msg) => {
+                    handle_msg(
+                        msg,
+                        &mut need_persist,
+                        &mut saw_command,
+                        &mut saw_wake,
+                        &mut should_capture,
+                        &mut watch_exited_at,
+                        &mut should_shutdown,
+                        &mut last_hash,
+                    );
+                    false
+                }
+                Err(RecvTimeoutError::Timeout) => true,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        };
+
+        while let Ok(msg) = rx.try_recv() {
+            handle_msg(
+                msg,
+                &mut need_persist,
+                &mut saw_command,
+                &mut saw_wake,
+                &mut should_capture,
+                &mut watch_exited_at,
+                &mut should_shutdown,
+                &mut last_hash,
+            );
         }
-        while let Ok(cmd) = rx.try_recv() {
-            match cmd {
-                ClipboardCommand::Persist => {
-                    need_persist = true;
-                    saw_command = true;
+        if let Some(exited_at) = watch_exited_at
+            && let Some(exited) = watcher.take()
+        {
+            let ran_for = exited.ran_for_until(exited_at);
+            drop(exited);
+            if ran_for >= WATCH_HEALTHY_RESET {
+                watch_retries_used = 0;
+            }
+            if !should_shutdown && allow_watch_retry {
+                match watch_retry_decision(ran_for, watch_retries_used) {
+                    WatchRetry::Respawn(delay) => {
+                        watch_retries_used = watch_retries_used.saturating_add(1);
+                        retry_at = Some(Instant::now() + delay);
+                    }
+                    WatchRetry::FallbackToPoll => {
+                        allow_watch_retry = false;
+                        retry_at = None;
+                    }
                 }
-                ClipboardCommand::Resume => {
-                    last_hash = current_clipboard_hash(images_dir.is_some());
-                    need_persist = true;
-                    saw_command = true;
-                }
-                ClipboardCommand::Wake => {}
+            } else {
+                allow_watch_retry = false;
+                retry_at = None;
             }
         }
         if need_persist {
@@ -612,125 +1002,30 @@ fn worker_loop(
                 &mut cleanup_pending,
             );
         }
-        if saw_command {
+        if should_shutdown {
+            break;
+        }
+        let poll_on_wake = saw_wake && watcher.is_none();
+        if saw_command && !should_capture && !poll_on_wake {
             continue;
         }
-
-        if paused.load(Ordering::Acquire) {
-            continue;
-        }
-        prune_expired_self_copies(&self_copies);
-
-        let types = read_clipboard_types();
-        if types.is_empty()
-            || types
-                .iter()
-                .any(|t| t.eq_ignore_ascii_case(PASSWORD_MANAGER_MIME))
-        {
-            continue;
-        }
-        let Some((tag, mime, limit)) = selected_mime(&types, images_dir.is_some()) else {
-            continue;
-        };
-        let Some(raw) = read_clipboard_mime_limited(mime, limit) else {
-            continue;
-        };
-        if raw.is_empty() {
-            continue;
-        }
-        let hash = hash_bytes(tag, &raw);
-        if last_hash == Some(hash) {
-            continue;
-        }
-        last_hash = Some(hash);
-
-        // Only query the compositor once the clipboard content actually changed.
-        let source_app = if !overlay_visible.load(Ordering::Acquire) {
-            super::windows::active_window_class()
-        } else {
-            None
-        };
-        if let Some(app) = &source_app
-            && is_denylisted(app, &denylist)
-        {
-            // Do not advance last_hash for denied content: copying the same text later from an
-            // allowed app must still be captured.
-            last_hash = None;
-            continue;
-        }
-
-        let now = now_unix();
-        let millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        match tag {
-            b'f' => {
-                let files = parse_uri_list(&String::from_utf8_lossy(&raw));
-                if files.is_empty() {
-                    continue;
-                }
-                let mut token = files.clone();
-                token.sort();
-                if consume_self_copy(&self_copies, &SelfCopy::Files(token)) {
-                    continue;
-                }
-                let outcome =
-                    store.upsert_files_with_source(new_clip_id(millis), files, now, source_app);
-                if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
-                    persist(
-                        &store,
-                        path.as_ref(),
-                        &mut known_images,
-                        &mut cleanup_pending,
-                    );
-                    notify_changed(&handle);
-                }
-            }
-            b'i' => {
-                let Some(ref dir) = images_dir else {
-                    continue;
-                };
-                if consume_self_copy(&self_copies, &SelfCopy::Image) {
-                    continue;
-                }
-                if let Ok((w, h, rgba)) = decode_png(&raw)
-                    && matches!(
-                        store_image_capture(&store, dir, w, h, &rgba, source_app),
-                        Ok(UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_))
-                    )
-                {
-                    persist(
-                        &store,
-                        path.as_ref(),
-                        &mut known_images,
-                        &mut cleanup_pending,
-                    );
-                    notify_changed(&handle);
-                }
-            }
-            b't' => {
-                let text = String::from_utf8_lossy(&raw).into_owned();
-                if text.trim().is_empty() {
-                    continue;
-                }
-                if consume_self_copy(&self_copies, &SelfCopy::Text(text.clone())) {
-                    continue;
-                }
-                let outcome = store.upsert_with_source(new_clip_id(millis), text, now, source_app);
-                if matches!(outcome, UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) {
-                    persist(
-                        &store,
-                        path.as_ref(),
-                        &mut known_images,
-                        &mut cleanup_pending,
-                    );
-                    notify_changed(&handle);
-                }
-            }
-            _ => {}
+        if timed_out || should_capture || poll_on_wake {
+            capture_current_clipboard(
+                &handle,
+                &self_copies,
+                &store,
+                &paused,
+                &overlay_visible,
+                path.as_ref(),
+                images_dir.as_ref(),
+                &denylist,
+                &mut known_images,
+                &mut cleanup_pending,
+                &mut last_hash,
+            );
         }
     }
+    drop(watcher);
 }
 
 #[cfg(test)]
@@ -826,5 +1121,33 @@ mod tests {
             &std::fs::read(&target).unwrap()
         ));
         assert_eq!(store.len(), 1);
+    }
+
+    #[test]
+    fn wayland_watch_event_and_retry_helpers() {
+        assert_eq!(parse_watch_event("data\n"), WatchEvent::Data);
+        assert_eq!(parse_watch_event("sensitive\n"), WatchEvent::Sensitive);
+        assert_eq!(parse_watch_event("nil\n"), WatchEvent::Cleared);
+        assert_eq!(parse_watch_event(""), WatchEvent::Data);
+        assert_eq!(
+            watch_retry_decision(Duration::from_millis(200), 0),
+            WatchRetry::FallbackToPoll
+        );
+        assert_eq!(
+            watch_retry_decision(Duration::from_secs(10), 0),
+            WatchRetry::Respawn(Duration::from_secs(2))
+        );
+        assert_eq!(
+            watch_retry_decision(Duration::from_secs(10), 1),
+            WatchRetry::Respawn(Duration::from_secs(4))
+        );
+        assert_eq!(
+            watch_retry_decision(Duration::from_secs(10), 2),
+            WatchRetry::Respawn(Duration::from_secs(8))
+        );
+        assert_eq!(
+            watch_retry_decision(Duration::from_secs(10), MAX_WATCH_RETRIES),
+            WatchRetry::FallbackToPoll
+        );
     }
 }

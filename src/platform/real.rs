@@ -418,8 +418,13 @@ impl UiHost for RealHost {
             })
             .map_err(|_| "Plugin host is not available".to_owned())?;
         response
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|_| "Timed out while removing the plugin".to_owned())?
+            .recv_timeout(Duration::from_secs(12))
+            .map_err(|err| match err {
+                mpsc::RecvTimeoutError::Timeout => "Timed out while removing the plugin".to_owned(),
+                mpsc::RecvTimeoutError::Disconnected => {
+                    "Plugin host disconnected while removing the plugin".to_owned()
+                }
+            })?
     }
 
     fn stop_plugin_worker(&self, plugin_id: &str) {

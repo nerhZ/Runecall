@@ -5,7 +5,7 @@ pub(super) enum PluginWorkerMessage {
     Request(PluginHostRequest),
     StopPluginSync {
         plugin_id: String,
-        reply: mpsc::Sender<()>,
+        reply: mpsc::Sender<Result<(), String>>,
     },
     UninstallPlugin {
         plugin_id: String,
@@ -165,15 +165,476 @@ pub(super) fn stop_plugin_worker_sync(
         .map_err(|_| "Plugin host is not available".to_owned())?;
     response
         .recv_timeout(Duration::from_secs(10))
-        .map_err(|_| "Timed out while stopping the plugin".to_owned())
+        .map_err(|err| match err {
+            mpsc::RecvTimeoutError::Timeout => "Timed out while stopping the plugin".to_owned(),
+            mpsc::RecvTimeoutError::Disconnected => {
+                "Plugin host disconnected while stopping the plugin".to_owned()
+            }
+        })?
 }
 
+pub(super) enum PluginSlotMessage {
+    Request(Box<PluginHostRequest>),
+    Reload { plugin: Box<DiscoveredPlugin> },
+    ShutdownSession,
+    ReapIdle,
+    Shutdown,
+    StopAndReply { reply: mpsc::Sender<()> },
+}
+
+#[derive(Default)]
+struct SlotQueue {
+    items: VecDeque<PluginSlotMessage>,
+    stopping: bool,
+    exited: bool,
+}
+
+pub(super) struct PluginSlot {
+    shared: Arc<(Mutex<SlotQueue>, Condvar)>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PluginSlot {
+    pub(super) fn spawn(
+        plugin: DiscoveredPlugin,
+        paths: PluginPaths,
+        services: RealPluginServices,
+    ) -> Result<Self, String> {
+        let plugin_id = plugin.manifest.id.clone();
+        let shared = Arc::new((Mutex::new(SlotQueue::default()), Condvar::new()));
+        let worker_shared = Arc::clone(&shared);
+        let thread_name = format!("runecall-plugin-{plugin_id}");
+        let handle = std::thread::Builder::new()
+            .name(thread_name)
+            .spawn(move || run_plugin_slot(worker_shared, plugin, paths, services))
+            .map_err(|err| format!("could not start plugin worker for '{plugin_id}': {err}"))?;
+        Ok(Self {
+            shared,
+            handle: Some(handle),
+        })
+    }
+
+    pub(super) fn try_push(&self, msg: PluginSlotMessage) -> Result<(), PluginSlotMessage> {
+        let (lock, condvar) = &*self.shared;
+        let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+        if queue.exited || queue.stopping {
+            return Err(msg);
+        }
+        queue.items.push_back(msg);
+        condvar.notify_one();
+        Ok(())
+    }
+
+    pub(super) fn is_exited(&self) -> bool {
+        let (lock, _) = &*self.shared;
+        lock.lock().unwrap_or_else(|err| err.into_inner()).exited
+    }
+
+    pub(super) fn mark_stopping(&self, msg: PluginSlotMessage) -> Result<(), PluginSlotMessage> {
+        let (lock, condvar) = &*self.shared;
+        let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+        if queue.exited {
+            return Err(msg);
+        }
+        queue.stopping = true;
+        queue.items.push_front(msg);
+        condvar.notify_one();
+        Ok(())
+    }
+
+    pub(super) fn join(mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+pub(super) fn request_plugin_id(request: &PluginHostRequest) -> Option<&str> {
+    match request {
+        PluginHostRequest::RestartPlugin { plugin_id }
+        | PluginHostRequest::StopPlugin { plugin_id }
+        | PluginHostRequest::CommandOpen { plugin_id, .. }
+        | PluginHostRequest::CommandNoView { plugin_id, .. }
+        | PluginHostRequest::CommandIndexSync { plugin_id, .. }
+        | PluginHostRequest::EventSearchChanged { plugin_id, .. }
+        | PluginHostRequest::EventLoadMore { plugin_id, .. }
+        | PluginHostRequest::EventSelectionChanged { plugin_id, .. }
+        | PluginHostRequest::EventActionInvoked { plugin_id, .. }
+        | PluginHostRequest::EventFormSubmitted { plugin_id, .. }
+        | PluginHostRequest::EventNavPopped { plugin_id, .. } => Some(plugin_id.as_str()),
+        PluginHostRequest::Reload
+        | PluginHostRequest::ReapIdle
+        | PluginHostRequest::ShutdownAll => None,
+    }
+}
+
+pub(super) fn request_error_meta(
+    request: &PluginHostRequest,
+) -> Option<(String, Option<u64>, u64)> {
+    match request {
+        PluginHostRequest::CommandOpen {
+            plugin_id,
+            session_id,
+            generation,
+            ..
+        }
+        | PluginHostRequest::EventSearchChanged {
+            plugin_id,
+            session_id,
+            generation,
+            ..
+        }
+        | PluginHostRequest::EventLoadMore {
+            plugin_id,
+            session_id,
+            generation,
+            ..
+        }
+        | PluginHostRequest::EventSelectionChanged {
+            plugin_id,
+            session_id,
+            generation,
+            ..
+        }
+        | PluginHostRequest::EventActionInvoked {
+            plugin_id,
+            session_id,
+            generation,
+            ..
+        }
+        | PluginHostRequest::EventFormSubmitted {
+            plugin_id,
+            session_id,
+            generation,
+            ..
+        }
+        | PluginHostRequest::EventNavPopped {
+            plugin_id,
+            session_id,
+            generation,
+            ..
+        } => Some((plugin_id.clone(), Some(*session_id), *generation)),
+        PluginHostRequest::CommandNoView { plugin_id, .. }
+        | PluginHostRequest::CommandIndexSync { plugin_id, .. } => {
+            Some((plugin_id.clone(), None, 0))
+        }
+        PluginHostRequest::Reload
+        | PluginHostRequest::RestartPlugin { .. }
+        | PluginHostRequest::StopPlugin { .. }
+        | PluginHostRequest::ReapIdle
+        | PluginHostRequest::ShutdownAll => None,
+    }
+}
+
+pub(super) fn emit_plugin_request_error(
+    services: &RealPluginServices,
+    request: &PluginHostRequest,
+    message: String,
+) {
+    let Some((plugin_id, session_id, generation)) = request_error_meta(request) else {
+        return;
+    };
+    eprintln!("runecall: plugin '{plugin_id}' request failed: {message}");
+    services.post_event(PluginHostEvent::Error {
+        plugin_id,
+        session_id,
+        generation,
+        message,
+    });
+}
+
+pub(super) fn emit_unknown_plugin_error(services: &RealPluginServices, request: PluginHostRequest) {
+    let Some(plugin_id) = request_plugin_id(&request) else {
+        return;
+    };
+    let message = format!("unknown plugin '{plugin_id}'");
+    emit_plugin_request_error(services, &request, message);
+}
+
+fn drain_on_stop(
+    items: &mut VecDeque<PluginSlotMessage>,
+    services: &RealPluginServices,
+    reason: &str,
+) -> Vec<mpsc::Sender<()>> {
+    let mut replies = Vec::new();
+    for msg in items.drain(..) {
+        match msg {
+            PluginSlotMessage::StopAndReply { reply } => replies.push(reply),
+            PluginSlotMessage::Request(req) => {
+                emit_plugin_request_error(services, &req, reason.to_owned());
+            }
+            PluginSlotMessage::Reload { .. }
+            | PluginSlotMessage::ShutdownSession
+            | PluginSlotMessage::ReapIdle
+            | PluginSlotMessage::Shutdown => {}
+        }
+    }
+    replies
+}
+
+fn run_plugin_slot(
+    shared: Arc<(Mutex<SlotQueue>, Condvar)>,
+    plugin: DiscoveredPlugin,
+    paths: PluginPaths,
+    services: RealPluginServices,
+) {
+    const SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
+    let mut manager = PluginManager::new(vec![plugin], Vec::new(), paths.clone());
+    let (lock, condvar) = &*shared;
+    let mut extra_replies: Vec<mpsc::Sender<()>> = Vec::new();
+
+    loop {
+        let message = {
+            let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+            loop {
+                if let Some(msg) = queue.items.pop_front() {
+                    break Some(msg);
+                }
+                if queue.stopping {
+                    break None;
+                }
+                let idle = manager.next_idle_deadline();
+                match idle {
+                    None => {
+                        queue = condvar.wait(queue).unwrap_or_else(|err| err.into_inner());
+                    }
+                    Some(wait) => {
+                        let (next_queue, timeout) = condvar
+                            .wait_timeout(queue, wait)
+                            .unwrap_or_else(|err| err.into_inner());
+                        queue = next_queue;
+                        if timeout.timed_out() && queue.items.is_empty() && !queue.stopping {
+                            drop(queue);
+                            manager.reap_idle_gracefully(&services);
+                            queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+                            if queue.items.is_empty()
+                                && !queue.stopping
+                                && manager.next_idle_deadline().is_none()
+                            {
+                                queue.exited = true;
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        let Some(message) = message else {
+            break;
+        };
+        match message {
+            PluginSlotMessage::Shutdown => {
+                let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+                queue.stopping = true;
+                extra_replies.extend(drain_on_stop(
+                    &mut queue.items,
+                    &services,
+                    "plugin stopped before handling request",
+                ));
+                break;
+            }
+            PluginSlotMessage::StopAndReply { reply } => {
+                let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+                queue.stopping = true;
+                extra_replies.push(reply);
+                extra_replies.extend(drain_on_stop(
+                    &mut queue.items,
+                    &services,
+                    "plugin stopped before handling request",
+                ));
+                break;
+            }
+            PluginSlotMessage::Reload { plugin } => {
+                manager.shutdown_all_gracefully(&services);
+                manager = PluginManager::new(vec![*plugin], Vec::new(), paths.clone());
+            }
+            PluginSlotMessage::ShutdownSession => {
+                manager.shutdown_all_gracefully(&services);
+                let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+                if queue.items.is_empty()
+                    && !queue.stopping
+                    && manager.next_idle_deadline().is_none()
+                {
+                    queue.exited = true;
+                    return;
+                }
+            }
+            PluginSlotMessage::ReapIdle => {
+                manager.reap_idle_gracefully(&services);
+                let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+                if queue.items.is_empty()
+                    && !queue.stopping
+                    && manager.next_idle_deadline().is_none()
+                {
+                    queue.exited = true;
+                    return;
+                }
+            }
+            PluginSlotMessage::Request(req) => match *req {
+                PluginHostRequest::RestartPlugin { plugin_id }
+                | PluginHostRequest::StopPlugin { plugin_id } => {
+                    manager.remove_session(&plugin_id);
+                }
+                mut req @ PluginHostRequest::EventSearchChanged { .. } => {
+                    let (mut pid, mut sid, mut debounce) = match &req {
+                        PluginHostRequest::EventSearchChanged {
+                            plugin_id,
+                            session_id,
+                            debounce,
+                            ..
+                        } => (plugin_id.clone(), *session_id, *debounce),
+                        _ => unreachable!(),
+                    };
+                    let mut aborted_for_stop = false;
+                    let mut deadline = Instant::now() + SEARCH_DEBOUNCE;
+                    if debounce {
+                        let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+                        while debounce {
+                            if queue.stopping {
+                                aborted_for_stop = true;
+                                break;
+                            }
+                            if let Some(front) = queue.items.front() {
+                                let matches = matches!(
+                                    front,
+                                    PluginSlotMessage::Request(next)
+                                        if matches!(
+                                            next.as_ref(),
+                                            PluginHostRequest::EventSearchChanged {
+                                                plugin_id: npid,
+                                                session_id: nsid,
+                                                ..
+                                            } if npid == &pid && *nsid == sid
+                                        )
+                                );
+                                if matches {
+                                    if let Some(PluginSlotMessage::Request(next)) =
+                                        queue.items.pop_front()
+                                    {
+                                        if let PluginHostRequest::EventSearchChanged {
+                                            plugin_id: npid,
+                                            session_id: nsid,
+                                            debounce: ndebounce,
+                                            ..
+                                        } = next.as_ref()
+                                        {
+                                            pid = npid.clone();
+                                            sid = *nsid;
+                                            debounce = *ndebounce;
+                                        }
+                                        req = *next;
+                                        deadline = Instant::now() + SEARCH_DEBOUNCE;
+                                        continue;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            let wait = deadline.saturating_duration_since(Instant::now());
+                            if wait.is_zero() {
+                                break;
+                            }
+                            let (next_queue, timeout) = condvar
+                                .wait_timeout(queue, wait)
+                                .unwrap_or_else(|err| err.into_inner());
+                            queue = next_queue;
+                            if timeout.timed_out() && queue.items.is_empty() {
+                                break;
+                            }
+                        }
+                    }
+                    if !aborted_for_stop {
+                        dispatch_plugin_request(&mut manager, req, &services);
+                    }
+                }
+                mut req @ PluginHostRequest::EventSelectionChanged { .. } => {
+                    let aborted_for_stop = {
+                        let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+                        if queue.stopping {
+                            true
+                        } else {
+                            let mut kept = VecDeque::with_capacity(queue.items.len());
+                            while let Some(next) = queue.items.pop_front() {
+                                let superseded = match (&req, &next) {
+                                    (
+                                        PluginHostRequest::EventSelectionChanged {
+                                            plugin_id: pid,
+                                            session_id: sid,
+                                            ..
+                                        },
+                                        PluginSlotMessage::Request(next_req),
+                                    ) => matches!(
+                                        next_req.as_ref(),
+                                        PluginHostRequest::EventSelectionChanged {
+                                            plugin_id: npid,
+                                            session_id: nsid,
+                                            ..
+                                        } if pid == npid && sid == nsid
+                                    ),
+                                    _ => false,
+                                };
+                                if superseded {
+                                    if let PluginSlotMessage::Request(next_req) = next {
+                                        req = *next_req;
+                                    }
+                                } else {
+                                    kept.push_back(next);
+                                }
+                            }
+                            queue.items = kept;
+                            false
+                        }
+                    };
+                    if !aborted_for_stop {
+                        dispatch_plugin_request(&mut manager, req, &services);
+                    }
+                }
+                request => {
+                    dispatch_plugin_request(&mut manager, request, &services);
+                }
+            },
+        }
+    }
+
+    manager.shutdown_all_gracefully(&services);
+    let final_replies = {
+        let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+        queue.exited = true;
+        drain_on_stop(
+            &mut queue.items,
+            &services,
+            "plugin stopped before handling request",
+        )
+    };
+    extra_replies.extend(final_replies);
+    for reply in extra_replies {
+        let _ = reply.send(());
+    }
+}
+
+pub(super) type PluginRenderContext = Option<(String, Option<u64>, u64)>;
+
+#[derive(Clone)]
 pub(super) struct RealPluginServices {
     pub(super) handle: AppHandle<AppState>,
     pub(super) store: PluginStore,
     pub(super) fetcher: Arc<dyn HttpFetcher>,
-    pub(super) context: Mutex<Option<(String, Option<u64>, u64)>>,
+    pub(super) context: Arc<Mutex<PluginRenderContext>>,
 }
+
+impl RealPluginServices {
+    pub(super) fn fresh_for_slot(&self) -> Self {
+        Self {
+            handle: self.handle.clone(),
+            store: self.store.clone(),
+            fetcher: Arc::clone(&self.fetcher),
+            context: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+static OAUTH_FLIGHT_COUNT: Mutex<usize> = Mutex::new(0);
 
 pub(super) struct OAuthFlightGuard {
     pub(super) handle: AppHandle<AppState>,
@@ -181,15 +642,27 @@ pub(super) struct OAuthFlightGuard {
 
 impl OAuthFlightGuard {
     pub(super) fn new(handle: AppHandle<AppState>) -> Self {
-        handle.update(|state, tx| state.set_plugin_oauth_in_flight(true, tx));
+        let mut count = OAUTH_FLIGHT_COUNT
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *count = count.saturating_add(1);
+        if *count == 1 {
+            handle.update(|state, tx| state.set_plugin_oauth_in_flight(true, tx));
+        }
         Self { handle }
     }
 }
 
 impl Drop for OAuthFlightGuard {
     fn drop(&mut self) {
-        self.handle
-            .update(|state, tx| state.set_plugin_oauth_in_flight(false, tx));
+        let mut count = OAUTH_FLIGHT_COUNT
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.handle
+                .update(|state, tx| state.set_plugin_oauth_in_flight(false, tx));
+        }
     }
 }
 

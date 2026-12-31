@@ -678,6 +678,7 @@ struct ManagedSession {
 
 pub struct PluginManager {
     discovered: Vec<DiscoveredPlugin>,
+    #[allow(dead_code)]
     issues: Vec<PluginIssue>,
     sessions: HashMap<String, ManagedSession>,
     idle_timeout: Duration,
@@ -699,6 +700,7 @@ impl PluginManager {
         }
     }
 
+    #[allow(dead_code)]
     pub fn issues(&self) -> &[PluginIssue] {
         &self.issues
     }

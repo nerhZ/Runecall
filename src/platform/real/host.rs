@@ -36,7 +36,7 @@ impl RealHost {
             handle: handle.clone(),
             store: PluginStore::new(plugin_paths.clone()),
             fetcher: Arc::new(CurlHttpFetcher),
-            context: Mutex::new(None),
+            context: Arc::new(Mutex::new(None)),
         };
         let artwork_dispatcher = PluginArtworkDispatcher::spawn(handle.clone());
         let shared_dev_paths = Arc::new(std::sync::RwLock::new(plugin_dev_paths.clone()));
@@ -46,214 +46,527 @@ impl RealHost {
         let plugin_worker = std::thread::Builder::new()
             .name("runecall-plugins".to_owned())
             .spawn(move || {
-                let mut manager =
-                    PluginManager::new(initial_plugins, initial_issues, worker_paths.clone());
-                for issue in manager.issues() {
+                for issue in &initial_issues {
                     eprintln!(
                         "runecall: plugin issue at {}: {}",
                         issue.path.display(),
                         issue.message
                     );
                 }
-                const SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
-                let mut pending: VecDeque<PluginWorkerMessage> = VecDeque::new();
+                let discovered_map: HashMap<String, DiscoveredPlugin> = initial_plugins
+                    .into_iter()
+                    .map(|plugin| (plugin.manifest.id.clone(), plugin))
+                    .collect();
+                #[derive(Default)]
+                struct DiscoveryState {
+                    map: HashMap<String, DiscoveredPlugin>,
+                    uninstalling: std::collections::HashSet<String>,
+                }
+                let shared_discovered = Arc::new(Mutex::new(DiscoveryState {
+                    map: discovered_map,
+                    uninstalling: std::collections::HashSet::new(),
+                }));
+                let scan_lock = Arc::new(Mutex::new(()));
+                let mut workers: HashMap<String, PluginSlot> = HashMap::new();
+                let mut stopping: HashMap<String, Vec<PluginSlot>> = HashMap::new();
+                let mut unknown_search: HashMap<(String, u64), (Instant, PluginHostRequest)> =
+                    HashMap::new();
+                let mut unknown_selection: HashMap<(String, u64), PluginHostRequest> =
+                    HashMap::new();
+                const UNKNOWN_SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
+
+                let flush_due_unknown = |services: &RealPluginServices,
+                                         pending_search: &mut HashMap<
+                    (String, u64),
+                    (Instant, PluginHostRequest),
+                >| {
+                    let now = Instant::now();
+                    let due_keys: Vec<(String, u64)> = pending_search
+                        .iter()
+                        .filter(|(_, (at, _))| *at <= now)
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    for key in due_keys {
+                        if let Some((_, req)) = pending_search.remove(&key) {
+                            emit_unknown_plugin_error(services, req);
+                        }
+                    }
+                };
+
+                let rediscover = |paths: &PluginPaths,
+                                  dev_paths: &std::sync::RwLock<Vec<String>>,
+                                  platform: &str,
+                                  scan_lock: &Mutex<()>,
+                                  target: &Mutex<DiscoveryState>| {
+                    let _scan_guard = scan_lock.lock().unwrap_or_else(|err| err.into_inner());
+                    let dev: Vec<PathBuf> = dev_paths
+                        .read()
+                        .unwrap_or_else(|err| err.into_inner())
+                        .iter()
+                        .map(PathBuf::from)
+                        .collect();
+                    let (plugins, issues) = crate::plugins::discovery::discover_plugins(
+                        &paths.plugins_dir,
+                        &dev,
+                        platform,
+                    );
+                    for issue in &issues {
+                        eprintln!(
+                            "runecall: plugin issue at {}: {}",
+                            issue.path.display(),
+                            issue.message
+                        );
+                    }
+                    let mut state = target.lock().unwrap_or_else(|err| err.into_inner());
+                    state.map = plugins
+                        .into_iter()
+                        .filter(|plugin| !state.uninstalling.contains(&plugin.manifest.id))
+                        .map(|plugin| (plugin.manifest.id.clone(), plugin))
+                        .collect();
+                };
+
                 loop {
-                    let message = if let Some(msg) = pending.pop_front() {
-                        msg
+                    flush_due_unknown(&worker_services, &mut unknown_search);
+                    let next_unknown_deadline = unknown_search.values().map(|(at, _)| *at).min();
+                    let message = if !unknown_selection.is_empty() {
+                        match plugin_rx.try_recv() {
+                            Ok(message) => message,
+                            Err(mpsc::TryRecvError::Empty) => {
+                                let drained: Vec<PluginHostRequest> =
+                                    unknown_selection.drain().map(|(_, req)| req).collect();
+                                for req in drained {
+                                    emit_unknown_plugin_error(&worker_services, req);
+                                }
+                                continue;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => break,
+                        }
                     } else {
-                        match manager.next_idle_deadline() {
+                        match next_unknown_deadline {
                             None => match plugin_rx.recv() {
                                 Ok(message) => message,
                                 Err(_) => break,
                             },
-                            Some(wait) => match plugin_rx.recv_timeout(wait) {
-                                Ok(message) => message,
-                                Err(mpsc::RecvTimeoutError::Timeout) => {
-                                    manager.reap_idle_gracefully(&worker_services);
-                                    continue;
+                            Some(deadline) => {
+                                let wait = deadline.saturating_duration_since(Instant::now());
+                                match plugin_rx.recv_timeout(wait) {
+                                    Ok(message) => message,
+                                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                                        flush_due_unknown(&worker_services, &mut unknown_search);
+                                        continue;
+                                    }
+                                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                                 }
-                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            },
+                            }
                         }
                     };
+                    flush_due_unknown(&worker_services, &mut unknown_search);
+
+                    workers.retain(|_, slot| !slot.is_exited());
+                    stopping.retain(|_, slots| {
+                        slots.retain(|slot| !slot.is_exited());
+                        !slots.is_empty()
+                    });
                     match message {
                         PluginWorkerMessage::Shutdown => {
-                            manager.shutdown_all_gracefully(&worker_services);
+                            let mut drained: Vec<PluginSlot> =
+                                workers.drain().map(|(_, slot)| slot).collect();
+                            for (_, slots) in stopping.drain() {
+                                drained.extend(slots);
+                            }
+                            for slot in &drained {
+                                let _ = slot.mark_stopping(PluginSlotMessage::Shutdown);
+                            }
+                            for slot in drained {
+                                slot.join();
+                            }
                             break;
                         }
                         PluginWorkerMessage::Request(PluginHostRequest::Reload) => {
-                            let dev: Vec<PathBuf> = worker_dev_paths
-                                .read()
-                                .unwrap_or_else(|err| err.into_inner())
-                                .iter()
-                                .map(PathBuf::from)
-                                .collect();
-                            let (plugins, issues) = crate::plugins::discovery::discover_plugins(
-                                &worker_paths.plugins_dir,
-                                &dev,
+                            rediscover(
+                                &worker_paths,
+                                &worker_dev_paths,
                                 &worker_platform,
+                                &scan_lock,
+                                &shared_discovered,
                             );
-                            manager.shutdown_all_gracefully(&worker_services);
-                            manager = PluginManager::new(plugins, issues, worker_paths.clone());
-                            for issue in manager.issues() {
-                                eprintln!(
-                                    "runecall: plugin issue at {}: {}",
-                                    issue.path.display(),
-                                    issue.message
-                                );
+                            let mut retired = Vec::new();
+                            for (plugin_id, slot) in &workers {
+                                let plugin = shared_discovered
+                                    .lock()
+                                    .unwrap_or_else(|err| err.into_inner())
+                                    .map
+                                    .get(plugin_id)
+                                    .cloned()
+                                    .map(Box::new);
+                                match plugin {
+                                    Some(plugin) => {
+                                        if slot
+                                            .try_push(PluginSlotMessage::Reload { plugin })
+                                            .is_err()
+                                        {
+                                            retired.push((plugin_id.clone(), false));
+                                        }
+                                    }
+                                    None => {
+                                        let _ = slot.mark_stopping(PluginSlotMessage::Shutdown);
+                                        retired.push((plugin_id.clone(), true));
+                                    }
+                                }
+                            }
+                            for (plugin_id, _) in retired {
+                                if let Some(slot) = workers.remove(&plugin_id)
+                                    && !slot.is_exited()
+                                {
+                                    stopping.entry(plugin_id).or_default().push(slot);
+                                }
                             }
                         }
                         PluginWorkerMessage::StopPluginSync { plugin_id, reply } => {
-                            manager.remove_session(&plugin_id);
-                            let _ = reply.send(());
+                            let mut waiting_slots = Vec::new();
+                            if let Some(slot) = workers.remove(&plugin_id) {
+                                waiting_slots.push(slot);
+                            }
+                            if let Some(existing) = stopping.remove(&plugin_id) {
+                                waiting_slots.extend(existing);
+                            }
+                            let mut pending_rxs = Vec::new();
+                            let mut still_stopping = Vec::new();
+                            for slot in waiting_slots {
+                                let (tx, rx) = mpsc::channel();
+                                if slot
+                                    .mark_stopping(PluginSlotMessage::StopAndReply { reply: tx })
+                                    .is_ok()
+                                {
+                                    pending_rxs.push(rx);
+                                    still_stopping.push(slot);
+                                }
+                            }
+                            if !still_stopping.is_empty() {
+                                stopping.insert(plugin_id, still_stopping);
+                            }
+                            if pending_rxs.is_empty() {
+                                let _ = reply.send(Ok(()));
+                            } else {
+                                let err_reply = reply.clone();
+                                let spawned = std::thread::Builder::new()
+                                    .name("runecall-plugin-stop-wait".to_owned())
+                                    .spawn(move || {
+                                        let deadline = Instant::now() + Duration::from_secs(10);
+                                        for rx in pending_rxs {
+                                            let wait =
+                                                deadline.saturating_duration_since(Instant::now());
+                                            match rx.recv_timeout(wait) {
+                                                Ok(()) => {}
+                                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                                    let _ = reply.send(Err(
+                                                        "Timed out while stopping the plugin"
+                                                            .to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                                    let _ = reply.send(Err(
+                                                        "Plugin worker stopped unexpectedly"
+                                                            .to_owned(),
+                                                    ));
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        let _ = reply.send(Ok(()));
+                                    });
+                                if let Err(err) = spawned {
+                                    let _ = err_reply.send(Err(format!(
+                                        "could not start plugin stop waiter: {err}"
+                                    )));
+                                }
+                            }
                         }
                         PluginWorkerMessage::UninstallPlugin { plugin_id, reply } => {
-                            let result = if !crate::plugins::valid_plugin_id(&plugin_id) {
-                                Err("invalid plugin id".to_owned())
-                            } else {
-                                manager.remove_session(&plugin_id);
-                                let plugin_dir = worker_paths.plugins_dir.join(&plugin_id);
-                                let remove_result = match std::fs::remove_dir_all(&plugin_dir) {
-                                    Ok(()) => Ok(()),
-                                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                                        Ok(())
-                                    }
-                                    Err(err) => Err(format!(
-                                        "could not remove {}: {err}",
-                                        plugin_dir.display()
-                                    )),
-                                };
-                                remove_result.and_then(|()| {
-                                    PluginStore::new(worker_paths.clone())
-                                        .clear_plugin_data(&plugin_id)
-                                })
+                            if !crate::plugins::valid_plugin_id(&plugin_id) {
+                                let _ = reply.send(Err("invalid plugin id".to_owned()));
+                                continue;
+                            }
+                            let previous_entry = {
+                                let mut state = shared_discovered
+                                    .lock()
+                                    .unwrap_or_else(|err| err.into_inner());
+                                state.uninstalling.insert(plugin_id.clone());
+                                state.map.remove(&plugin_id)
                             };
-                            if result.is_ok() {
-                                manager.shutdown_all_gracefully(&worker_services);
-                                let dev: Vec<PathBuf> = worker_dev_paths
-                                    .read()
-                                    .unwrap_or_else(|err| err.into_inner())
-                                    .iter()
-                                    .map(PathBuf::from)
-                                    .collect();
-                                let (plugins, issues) = crate::plugins::discovery::discover_plugins(
-                                    &worker_paths.plugins_dir,
-                                    &dev,
-                                    &worker_platform,
-                                );
-                                manager = PluginManager::new(plugins, issues, worker_paths.clone());
-                                for issue in manager.issues() {
-                                    eprintln!(
-                                        "runecall: plugin issue at {}: {}",
-                                        issue.path.display(),
-                                        issue.message
-                                    );
+                            let mut waiting_slots = Vec::new();
+                            if let Some(slot) = workers.remove(&plugin_id) {
+                                waiting_slots.push(slot);
+                            }
+                            if let Some(existing) = stopping.remove(&plugin_id) {
+                                waiting_slots.extend(existing);
+                            }
+                            let mut stop_rxs = Vec::new();
+                            let mut still_stopping = Vec::new();
+                            for slot in waiting_slots {
+                                let (stop_tx, stop_rx) = mpsc::channel();
+                                if slot
+                                    .mark_stopping(PluginSlotMessage::StopAndReply {
+                                        reply: stop_tx,
+                                    })
+                                    .is_ok()
+                                {
+                                    stop_rxs.push(stop_rx);
+                                    still_stopping.push(slot);
                                 }
                             }
-                            let _ = reply.send(result);
-                        }
-                        PluginWorkerMessage::Request(
-                            PluginHostRequest::RestartPlugin { plugin_id }
-                            | PluginHostRequest::StopPlugin { plugin_id },
-                        ) => {
-                            manager.remove_session(&plugin_id);
-                        }
-                        PluginWorkerMessage::Request(PluginHostRequest::ReapIdle) => {
-                            let _ = manager.reap_idle_gracefully(&worker_services);
-                        }
-                        PluginWorkerMessage::Request(PluginHostRequest::ShutdownAll) => {
-                            manager.shutdown_all_gracefully(&worker_services);
-                        }
-                        PluginWorkerMessage::Request(
-                            mut req @ PluginHostRequest::EventSearchChanged { .. },
-                        ) => {
-                            let (mut pid, mut sid, mut debounce) = match &req {
-                                PluginHostRequest::EventSearchChanged {
-                                    plugin_id,
-                                    session_id,
-                                    debounce,
-                                    ..
-                                } => (plugin_id.clone(), *session_id, *debounce),
-                                _ => unreachable!(),
-                            };
-                            while debounce {
-                                match plugin_rx.recv_timeout(SEARCH_DEBOUNCE) {
-                                    Ok(PluginWorkerMessage::Request(
-                                        next @ PluginHostRequest::EventSearchChanged { .. },
-                                    )) => {
-                                        let matches = matches!(
-                                            &next,
-                                            PluginHostRequest::EventSearchChanged {
-                                                plugin_id: npid,
-                                                session_id: nsid,
-                                                ..
-                                            } if npid == &pid && *nsid == sid
-                                        );
-                                        if matches {
-                                            if let PluginHostRequest::EventSearchChanged {
-                                                plugin_id: npid,
-                                                session_id: nsid,
-                                                debounce: ndebounce,
-                                                ..
-                                            } = &next
+                            if !still_stopping.is_empty() {
+                                stopping.insert(plugin_id.clone(), still_stopping);
+                            }
+                            let helper_paths = worker_paths.clone();
+                            let helper_dev_paths = Arc::clone(&worker_dev_paths);
+                            let helper_platform = worker_platform.clone();
+                            let helper_discovered = Arc::clone(&shared_discovered);
+                            let helper_scan_lock = Arc::clone(&scan_lock);
+                            let err_reply = reply.clone();
+                            let err_discovered = Arc::clone(&shared_discovered);
+                            let err_plugin_id = plugin_id.clone();
+                            let err_previous = previous_entry.clone();
+                            let spawned = std::thread::Builder::new()
+                                .name("runecall-plugin-uninstall".to_owned())
+                                .spawn(move || {
+                                    struct UninstallGuard {
+                                        plugin_id: String,
+                                        state: Arc<Mutex<DiscoveryState>>,
+                                        previous_entry: Option<DiscoveredPlugin>,
+                                        completed: bool,
+                                    }
+                                    impl Drop for UninstallGuard {
+                                        fn drop(&mut self) {
+                                            let mut state = self
+                                                .state
+                                                .lock()
+                                                .unwrap_or_else(|err| err.into_inner());
+                                            state.uninstalling.remove(&self.plugin_id);
+                                            if !self.completed
+                                                && let Some(entry) = self.previous_entry.take()
                                             {
-                                                pid = npid.clone();
-                                                sid = *nsid;
-                                                debounce = *ndebounce;
+                                                state
+                                                    .map
+                                                    .entry(self.plugin_id.clone())
+                                                    .or_insert(entry);
                                             }
-                                            req = next;
-                                        } else {
-                                            pending.push_back(PluginWorkerMessage::Request(next));
-                                            break;
                                         }
                                     }
-                                    Ok(other) => {
-                                        pending.push_back(other);
-                                        break;
+                                    let mut guard = UninstallGuard {
+                                        plugin_id: plugin_id.clone(),
+                                        state: Arc::clone(&helper_discovered),
+                                        previous_entry,
+                                        completed: false,
+                                    };
+                                    let deadline = Instant::now() + Duration::from_secs(8);
+                                    for rx in stop_rxs {
+                                        let wait =
+                                            deadline.saturating_duration_since(Instant::now());
+                                        match rx.recv_timeout(wait) {
+                                            Ok(()) => {}
+                                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                                let _ = reply.send(Err(
+                                                    "Timed out while stopping the plugin"
+                                                        .to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                                let _ = reply.send(Err(
+                                                    "Plugin worker stopped unexpectedly".to_owned(),
+                                                ));
+                                                return;
+                                            }
+                                        }
                                     }
-                                    Err(mpsc::RecvTimeoutError::Timeout)
-                                    | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                                    let plugin_dir = helper_paths.plugins_dir.join(&plugin_id);
+                                    let remove_result = match std::fs::remove_dir_all(&plugin_dir) {
+                                        Ok(()) => Ok(()),
+                                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                            Ok(())
+                                        }
+                                        Err(err) => Err(format!(
+                                            "could not remove {}: {err}",
+                                            plugin_dir.display()
+                                        )),
+                                    };
+                                    let result = remove_result.and_then(|()| {
+                                        PluginStore::new(helper_paths.clone())
+                                            .clear_plugin_data(&plugin_id)
+                                    });
+                                    if result.is_ok() {
+                                        guard.completed = true;
+                                        rediscover(
+                                            &helper_paths,
+                                            &helper_dev_paths,
+                                            &helper_platform,
+                                            &helper_scan_lock,
+                                            &helper_discovered,
+                                        );
+                                    }
+                                    let _ = reply.send(result);
+                                });
+                            if let Err(err) = spawned {
+                                let mut state =
+                                    err_discovered.lock().unwrap_or_else(|err| err.into_inner());
+                                state.uninstalling.remove(&err_plugin_id);
+                                if let Some(entry) = err_previous {
+                                    state.map.entry(err_plugin_id).or_insert(entry);
                                 }
+                                let _ = err_reply.send(Err(format!(
+                                    "could not start plugin uninstall worker: {err}"
+                                )));
                             }
-                            dispatch_plugin_request(&mut manager, req, &worker_services);
                         }
                         PluginWorkerMessage::Request(
-                            mut req @ PluginHostRequest::EventSelectionChanged { .. },
+                            req @ (PluginHostRequest::RestartPlugin { .. }
+                            | PluginHostRequest::StopPlugin { .. }),
                         ) => {
-                            while let Ok(next) = plugin_rx.try_recv() {
-                                let superseded = match (&req, &next) {
-                                    (
-                                        PluginHostRequest::EventSelectionChanged {
-                                            plugin_id: pid,
-                                            session_id: sid,
-                                            ..
-                                        },
-                                        PluginWorkerMessage::Request(
-                                            PluginHostRequest::EventSelectionChanged {
-                                                plugin_id: npid,
-                                                session_id: nsid,
-                                                ..
-                                            },
-                                        ),
-                                    ) => pid == npid && sid == nsid,
-                                    _ => false,
-                                };
-                                if superseded {
-                                    if let PluginWorkerMessage::Request(next_req) = next {
-                                        req = next_req;
-                                    }
-                                } else {
-                                    pending.push_back(next);
+                            let Some(plugin_id) = request_plugin_id(&req).map(str::to_owned) else {
+                                continue;
+                            };
+                            if let Some(slot) = workers.get(&plugin_id)
+                                && slot
+                                    .try_push(PluginSlotMessage::Request(Box::new(req)))
+                                    .is_err()
+                                && let Some(slot) = workers.remove(&plugin_id)
+                                && !slot.is_exited()
+                            {
+                                stopping.entry(plugin_id).or_default().push(slot);
+                            }
+                        }
+                        PluginWorkerMessage::Request(PluginHostRequest::ReapIdle) => {
+                            for slot in workers.values() {
+                                let _ = slot.try_push(PluginSlotMessage::ReapIdle);
+                            }
+                        }
+                        PluginWorkerMessage::Request(PluginHostRequest::ShutdownAll) => {
+                            let mut retired = Vec::new();
+                            for (plugin_id, slot) in &workers {
+                                if slot.try_push(PluginSlotMessage::ShutdownSession).is_err() {
+                                    retired.push(plugin_id.clone());
                                 }
                             }
-                            dispatch_plugin_request(&mut manager, req, &worker_services);
+                            for plugin_id in retired {
+                                if let Some(slot) = workers.remove(&plugin_id)
+                                    && !slot.is_exited()
+                                {
+                                    stopping.entry(plugin_id).or_default().push(slot);
+                                }
+                            }
                         }
                         PluginWorkerMessage::Request(request) => {
-                            dispatch_plugin_request(&mut manager, request, &worker_services);
+                            let Some(plugin_id) = request_plugin_id(&request).map(str::to_owned)
+                            else {
+                                continue;
+                            };
+                            let mut pending = Some(request);
+                            if let Some(slot) = workers.get(&plugin_id) {
+                                match slot.try_push(PluginSlotMessage::Request(Box::new(
+                                    pending.take().expect("pending request"),
+                                ))) {
+                                    Ok(()) => {}
+                                    Err(PluginSlotMessage::Request(req)) => {
+                                        pending = Some(*req);
+                                        if let Some(slot) = workers.remove(&plugin_id)
+                                            && !slot.is_exited()
+                                        {
+                                            stopping
+                                                .entry(plugin_id.clone())
+                                                .or_default()
+                                                .push(slot);
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            if let Some(req) = pending {
+                                let is_stopping = stopping.contains_key(&plugin_id);
+                                let (is_uninstalling, plugin) = {
+                                    let state = shared_discovered
+                                        .lock()
+                                        .unwrap_or_else(|err| err.into_inner());
+                                    (
+                                        state.uninstalling.contains(&plugin_id),
+                                        state.map.get(&plugin_id).cloned(),
+                                    )
+                                };
+                                if is_uninstalling {
+                                    emit_plugin_request_error(
+                                        &worker_services,
+                                        &req,
+                                        format!("plugin '{plugin_id}' is being uninstalled"),
+                                    );
+                                    continue;
+                                }
+                                if is_stopping {
+                                    emit_plugin_request_error(
+                                        &worker_services,
+                                        &req,
+                                        format!("plugin '{plugin_id}' is stopping; try again"),
+                                    );
+                                    continue;
+                                }
+                                let Some(plugin) = plugin else {
+                                    match &req {
+                                        PluginHostRequest::EventSearchChanged {
+                                            session_id,
+                                            debounce: true,
+                                            ..
+                                        } => {
+                                            unknown_search.insert(
+                                                (plugin_id, *session_id),
+                                                (Instant::now() + UNKNOWN_SEARCH_DEBOUNCE, req),
+                                            );
+                                        }
+                                        PluginHostRequest::EventSearchChanged {
+                                            session_id,
+                                            debounce: false,
+                                            ..
+                                        } => {
+                                            unknown_search.remove(&(plugin_id, *session_id));
+                                            emit_unknown_plugin_error(&worker_services, req);
+                                        }
+                                        PluginHostRequest::EventSelectionChanged {
+                                            session_id,
+                                            ..
+                                        } => {
+                                            unknown_selection.insert((plugin_id, *session_id), req);
+                                        }
+                                        _ => emit_unknown_plugin_error(&worker_services, req),
+                                    }
+                                    continue;
+                                };
+                                match PluginSlot::spawn(
+                                    plugin,
+                                    worker_paths.clone(),
+                                    worker_services.fresh_for_slot(),
+                                ) {
+                                    Ok(slot) => {
+                                        let _ = slot
+                                            .try_push(PluginSlotMessage::Request(Box::new(req)));
+                                        workers.insert(plugin_id, slot);
+                                    }
+                                    Err(message) => {
+                                        emit_plugin_request_error(&worker_services, &req, message);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                manager.shutdown_all_gracefully(&worker_services);
+                let mut drained: Vec<PluginSlot> = workers.drain().map(|(_, slot)| slot).collect();
+                for (_, slots) in stopping.drain() {
+                    drained.extend(slots);
+                }
+                for slot in &drained {
+                    let _ = slot.mark_stopping(PluginSlotMessage::Shutdown);
+                }
+                for slot in drained {
+                    slot.join();
+                }
             })
             .ok();
         let icon_cache_dir = clipboard_path
