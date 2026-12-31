@@ -14,6 +14,7 @@ impl RealHost {
         tray_slot: TraySlot,
         plugin_paths: PluginPaths,
         plugin_dev_paths: Vec<String>,
+        plugin_keep_loaded: BTreeMap<String, bool>,
     ) -> Self {
         let plugin_platform = if cfg!(windows) {
             "windows"
@@ -69,6 +70,8 @@ impl RealHost {
                 let scan_lock = Arc::new(Mutex::new(()));
                 let mut workers: HashMap<String, PluginSlot> = HashMap::new();
                 let mut stopping: HashMap<String, Vec<PluginSlot>> = HashMap::new();
+                let keep_loaded_overrides: Arc<Mutex<BTreeMap<String, bool>>> =
+                    Arc::new(Mutex::new(plugin_keep_loaded));
                 let mut unknown_search: HashMap<(String, u64), (Instant, PluginHostRequest)> =
                     HashMap::new();
                 let mut unknown_selection: HashMap<(String, u64), PluginHostRequest> =
@@ -201,8 +204,21 @@ impl RealHost {
                                     .map(Box::new);
                                 match plugin {
                                     Some(plugin) => {
+                                        let keep_loaded = {
+                                            let overrides = keep_loaded_overrides
+                                                .lock()
+                                                .unwrap_or_else(|err| err.into_inner());
+                                            crate::plugins::effective_plugin_keep_loaded(
+                                                plugin_id,
+                                                plugin.manifest.keep_loaded,
+                                                &overrides,
+                                            )
+                                        };
                                         if slot
-                                            .try_push(PluginSlotMessage::Reload { plugin })
+                                            .try_push(PluginSlotMessage::Reload {
+                                                plugin,
+                                                keep_loaded,
+                                            })
                                             .is_err()
                                         {
                                             retired.push((plugin_id.clone(), false));
@@ -324,6 +340,7 @@ impl RealHost {
                             let helper_platform = worker_platform.clone();
                             let helper_discovered = Arc::clone(&shared_discovered);
                             let helper_scan_lock = Arc::clone(&scan_lock);
+                            let helper_keep_loaded = Arc::clone(&keep_loaded_overrides);
                             let err_reply = reply.clone();
                             let err_discovered = Arc::clone(&shared_discovered);
                             let err_plugin_id = plugin_id.clone();
@@ -398,6 +415,10 @@ impl RealHost {
                                     });
                                     if result.is_ok() {
                                         guard.completed = true;
+                                        helper_keep_loaded
+                                            .lock()
+                                            .unwrap_or_else(|err| err.into_inner())
+                                            .remove(&plugin_id);
                                         rediscover(
                                             &helper_paths,
                                             &helper_dev_paths,
@@ -430,6 +451,24 @@ impl RealHost {
                             if let Some(slot) = workers.get(&plugin_id)
                                 && slot
                                     .try_push(PluginSlotMessage::Request(Box::new(req)))
+                                    .is_err()
+                                && let Some(slot) = workers.remove(&plugin_id)
+                                && !slot.is_exited()
+                            {
+                                stopping.entry(plugin_id).or_default().push(slot);
+                            }
+                        }
+                        PluginWorkerMessage::Request(PluginHostRequest::SetPluginKeepLoaded {
+                            plugin_id,
+                            keep_loaded,
+                        }) => {
+                            keep_loaded_overrides
+                                .lock()
+                                .unwrap_or_else(|err| err.into_inner())
+                                .insert(plugin_id.clone(), keep_loaded);
+                            if let Some(slot) = workers.get(&plugin_id)
+                                && slot
+                                    .try_push(PluginSlotMessage::SetKeepLoaded(keep_loaded))
                                     .is_err()
                                 && let Some(slot) = workers.remove(&plugin_id)
                                 && !slot.is_exited()
@@ -539,10 +578,21 @@ impl RealHost {
                                     }
                                     continue;
                                 };
+                                let keep_loaded = {
+                                    let overrides = keep_loaded_overrides
+                                        .lock()
+                                        .unwrap_or_else(|err| err.into_inner());
+                                    crate::plugins::effective_plugin_keep_loaded(
+                                        &plugin_id,
+                                        plugin.manifest.keep_loaded,
+                                        &overrides,
+                                    )
+                                };
                                 match PluginSlot::spawn(
                                     plugin,
                                     worker_paths.clone(),
                                     worker_services.fresh_for_slot(),
+                                    keep_loaded,
                                 ) {
                                     Ok(slot) => {
                                         let _ = slot

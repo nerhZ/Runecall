@@ -204,6 +204,7 @@ fn reload_plugins_loads_manifest_svg_and_command_png_icons() {
             ],
             preferences: Vec::new(),
             permissions: PermissionsSpec::default(),
+            keep_loaded: false,
         },
         executable_path: plugin_dir.join("icon-demo.exe"),
         plugin_dir,

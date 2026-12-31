@@ -888,6 +888,7 @@ mod tests {
                 },
             ],
             permissions: PermissionsSpec::default(),
+            keep_loaded: false,
         }
     }
 

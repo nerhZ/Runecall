@@ -1670,6 +1670,7 @@ mod tests {
             }],
             permissions: ManifestPermissions::default(),
             preferences: vec![dir_pref("vault_path", PreferenceKind::Text, false, None)],
+            keep_loaded: false,
         };
         let surface = ApprovedPluginSurface::from_manifest(&installed_manifest);
 

@@ -23,6 +23,10 @@ pub struct PluginManifest {
     pub preferences: Vec<PreferenceSpec>,
     #[serde(default)]
     pub permissions: PermissionsSpec,
+    /// Hint asking the host to keep this plugin process warm across idle periods.
+    /// Users can always override this default in Settings -> Plugins.
+    #[serde(default)]
+    pub keep_loaded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -649,6 +653,7 @@ mod tests {
                 clipboard: true,
                 registry_read: Vec::new(),
             },
+            keep_loaded: false,
         }
     }
 
@@ -985,5 +990,19 @@ mod tests {
                 "version {version} should be valid"
             );
         }
+    }
+
+    #[test]
+    fn keep_loaded_defaults_false_and_parses_true() {
+        let mut value = serde_json::to_value(sample_manifest()).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        obj.remove("keep_loaded");
+        let parsed: PluginManifest =
+            serde_json::from_value(serde_json::Value::Object(obj.clone())).unwrap();
+        assert!(!parsed.keep_loaded);
+
+        obj.insert("keep_loaded".into(), serde_json::Value::Bool(true));
+        let parsed: PluginManifest = serde_json::from_value(value).unwrap();
+        assert!(parsed.keep_loaded);
     }
 }

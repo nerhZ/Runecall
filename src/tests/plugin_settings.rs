@@ -321,3 +321,68 @@ fn settings_plugin_card_shortcut_badges_focus_owning_command_editors() {
     rt.update(|s, tx| s.record_plugin_hotkey_from_card("demo-ui", "toggle", tx));
     assert!(rt.state.plugins.settings.expanded_cards.contains("demo-ui"));
 }
+
+#[test]
+fn plugin_keep_loaded_toggle_overrides_manifest_and_clears_on_uninstall() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_path = dir.path().join("state.json");
+    let settings_path = dir.path().join("config.toml");
+    let (mut rt, host) = runtime();
+    let mut plugin = settings_plugin_discovered();
+    plugin.manifest.keep_loaded = true;
+    host.set_discovered_plugins(vec![plugin], Vec::new());
+    rt.update(|s, tx| {
+        s.paths.state = Some(state_path);
+        s.paths.settings = Some(settings_path);
+        s.local_writable = true;
+        s.reload_plugins();
+        s.open_settings_window(Some(crate::model::SettingsTab::Plugins), tx);
+    });
+    rt.frame(1.0 / 60.0);
+
+    // Manifest default applies when no user override exists.
+    assert!(rt.state.plugin_keep_loaded("demo-ui"));
+    assert!(!rt.state.local.plugin_keep_loaded.contains_key("demo-ui"));
+
+    // Expanding shows the toggle and flipping it persists an explicit `false` override.
+    tap_key(&mut rt, "plugin-expand-demo-ui");
+    assert!(rt.find("plugin-keep-loaded-demo-ui").is_some());
+    rt.update(|s, tx| s.toggle_plugin_keep_loaded("demo-ui", tx));
+    assert!(!rt.state.plugin_keep_loaded("demo-ui"));
+    assert_eq!(
+        rt.state.local.plugin_keep_loaded.get("demo-ui").copied(),
+        Some(false)
+    );
+    let saved = crate::prefs::load_file(&rt.state.paths.state.clone().unwrap()).unwrap();
+    assert_eq!(
+        saved.plugin_keep_loaded.get("demo-ui").copied(),
+        Some(false)
+    );
+    assert!(host.plugin_requests().iter().any(|request| matches!(
+        request,
+        crate::plugins::PluginHostRequest::SetPluginKeepLoaded {
+            plugin_id,
+            keep_loaded: false,
+        } if plugin_id == "demo-ui"
+    )));
+
+    // Two-step uninstall clears the explicit override so a reinstall gets the manifest default.
+    rt.update(|s, tx| s.request_uninstall_plugin("demo-ui", tx));
+    rt.update(|s, tx| s.request_uninstall_plugin("demo-ui", tx));
+    assert!(!rt.state.local.plugin_keep_loaded.contains_key("demo-ui"));
+}
+
+#[test]
+fn changing_manifest_keep_loaded_triggers_worker_reload() {
+    let (mut rt, host) = runtime();
+    let mut plugin = settings_plugin_discovered();
+    plugin.manifest.keep_loaded = false;
+    host.set_discovered_plugins(vec![plugin.clone()], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    let before = reload_request_count(&host);
+
+    plugin.manifest.keep_loaded = true;
+    host.set_discovered_plugins(vec![plugin], Vec::new());
+    rt.update(|s, _tx| s.reload_plugins());
+    assert_eq!(reload_request_count(&host), before + 1);
+}

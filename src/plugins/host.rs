@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -175,6 +175,19 @@ impl PluginSession {
 
     pub fn is_broken(&self) -> bool {
         self.broken
+    }
+
+    pub fn check_alive(&mut self) -> bool {
+        if self.broken {
+            return false;
+        }
+        if let Some(process) = self.process.as_mut()
+            && !matches!(process.child.try_wait(), Ok(None))
+        {
+            self.broken = true;
+            return false;
+        }
+        true
     }
 
     pub fn spawn(
@@ -681,6 +694,7 @@ pub struct PluginManager {
     #[allow(dead_code)]
     issues: Vec<PluginIssue>,
     sessions: HashMap<String, ManagedSession>,
+    keep_loaded: HashSet<String>,
     idle_timeout: Duration,
     paths: PluginPaths,
 }
@@ -695,9 +709,32 @@ impl PluginManager {
             discovered,
             issues,
             sessions: HashMap::new(),
+            keep_loaded: HashSet::new(),
             idle_timeout: DEFAULT_IDLE_TIMEOUT,
             paths,
         }
+    }
+
+    pub fn set_keep_loaded(&mut self, plugin_id: &str, keep_loaded: bool) {
+        if keep_loaded {
+            self.keep_loaded.insert(plugin_id.to_owned());
+        } else {
+            self.keep_loaded.remove(plugin_id);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_keep_loaded(&self, plugin_id: &str) -> bool {
+        self.keep_loaded.contains(plugin_id)
+    }
+
+    pub fn has_sessions(&self) -> bool {
+        !self.sessions.is_empty()
+    }
+
+    #[allow(dead_code)]
+    pub fn session_count(&self) -> usize {
+        self.sessions.len()
     }
 
     #[allow(dead_code)]
@@ -767,9 +804,17 @@ impl PluginManager {
     pub fn reap_idle(&mut self) -> usize {
         let expired: Vec<String> = self
             .sessions
-            .iter()
-            .filter(|(_, managed)| managed.last_used.elapsed() >= self.idle_timeout)
-            .map(|(plugin_id, _)| plugin_id.clone())
+            .iter_mut()
+            .filter_map(|(plugin_id, managed)| {
+                if !managed.session.check_alive()
+                    || (!self.keep_loaded.contains(plugin_id.as_str())
+                        && managed.last_used.elapsed() >= self.idle_timeout)
+                {
+                    Some(plugin_id.clone())
+                } else {
+                    None
+                }
+            })
             .collect();
         for plugin_id in &expired {
             self.sessions.remove(plugin_id);
@@ -778,12 +823,10 @@ impl PluginManager {
     }
 
     pub fn next_idle_deadline(&self) -> Option<Duration> {
-        if self.sessions.is_empty() {
-            return None;
-        }
         self.sessions
-            .values()
-            .map(|managed| {
+            .iter()
+            .filter(|(plugin_id, _)| !self.keep_loaded.contains(plugin_id.as_str()))
+            .map(|(_, managed)| {
                 self.idle_timeout
                     .saturating_sub(managed.last_used.elapsed())
             })
@@ -791,19 +834,28 @@ impl PluginManager {
     }
 
     pub fn reap_idle_gracefully(&mut self, services: &dyn PluginHostServices) -> usize {
-        let expired: Vec<String> = self
+        let to_remove: Vec<(String, bool)> = self
             .sessions
-            .iter()
-            .filter(|(_, managed)| managed.last_used.elapsed() >= self.idle_timeout)
-            .map(|(plugin_id, _)| plugin_id.clone())
+            .iter_mut()
+            .filter_map(|(plugin_id, managed)| {
+                if !managed.session.check_alive() {
+                    Some((plugin_id.clone(), false))
+                } else if !self.keep_loaded.contains(plugin_id.as_str())
+                    && managed.last_used.elapsed() >= self.idle_timeout
+                {
+                    Some((plugin_id.clone(), true))
+                } else {
+                    None
+                }
+            })
             .collect();
-        for plugin_id in &expired {
-            if let Some(managed) = self.sessions.get_mut(plugin_id) {
+        for (plugin_id, graceful) in &to_remove {
+            if *graceful && let Some(managed) = self.sessions.get_mut(plugin_id) {
                 let _ = managed.session.shutdown(services);
             }
             self.sessions.remove(plugin_id);
         }
-        expired.len()
+        to_remove.len()
     }
 
     pub fn shutdown_all(&mut self) {

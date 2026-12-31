@@ -352,6 +352,7 @@ fn discovered_plugin(dir: &Path) -> DiscoveredPlugin {
                 clipboard: true,
                 ..PermissionsSpec::default()
             },
+            keep_loaded: false,
         },
         plugin_dir: dir.to_path_buf(),
         executable_path: dir.join("plugin.exe"),
@@ -797,6 +798,69 @@ fn idle_deadline_and_graceful_reap_remove_expired_sessions() {
     let remaining = manager.next_idle_deadline().unwrap();
     assert!(remaining > Duration::from_secs(5));
     assert!(remaining <= Duration::from_secs(7));
+}
+
+#[test]
+fn keep_loaded_session_skips_idle_reap_and_deadline_until_unpinned() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(dir.path());
+    let services = TestServices::new(100);
+    let mut manager = PluginManager::new(Vec::new(), Vec::new(), paths.clone());
+    manager.idle_timeout = Duration::from_secs(10);
+    manager.set_keep_loaded("pinned-plugin", true);
+    manager.sessions.insert(
+        "pinned-plugin".into(),
+        ManagedSession {
+            session: empty_session(dir.path(), paths.clone()),
+            last_used: Instant::now().checked_sub(Duration::from_secs(20)).unwrap(),
+        },
+    );
+    manager.sessions.insert(
+        "normal-plugin".into(),
+        ManagedSession {
+            session: empty_session(dir.path(), paths),
+            last_used: Instant::now().checked_sub(Duration::from_secs(20)).unwrap(),
+        },
+    );
+
+    assert_eq!(manager.next_idle_deadline(), Some(Duration::ZERO));
+    assert_eq!(manager.reap_idle_gracefully(&services), 1);
+    assert!(!manager.sessions.contains_key("normal-plugin"));
+    assert!(manager.sessions.contains_key("pinned-plugin"));
+    assert!(manager.has_sessions());
+    assert_eq!(manager.session_count(), 1);
+    assert_eq!(manager.next_idle_deadline(), None);
+    assert_eq!(manager.reap_idle(), 0);
+    assert_eq!(manager.reap_idle_gracefully(&services), 0);
+    assert!(manager.has_sessions());
+
+    // Unpinning recomputes deadline from `last_used` so an already-expired session reaps now.
+    manager.set_keep_loaded("pinned-plugin", false);
+    assert_eq!(manager.next_idle_deadline(), Some(Duration::ZERO));
+    assert_eq!(manager.reap_idle_gracefully(&services), 1);
+    assert!(!manager.has_sessions());
+    assert_eq!(manager.session_count(), 0);
+}
+
+#[test]
+fn broken_keep_loaded_session_is_reaped_on_idle_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = test_paths(dir.path());
+    let services = TestServices::new(100);
+    let mut manager = PluginManager::new(Vec::new(), Vec::new(), paths.clone());
+    manager.idle_timeout = Duration::from_secs(60);
+    manager.set_keep_loaded("pinned-broken", true);
+    let mut session = empty_session(dir.path(), paths);
+    session.broken = true;
+    manager.sessions.insert(
+        "pinned-broken".into(),
+        ManagedSession {
+            session,
+            last_used: Instant::now(),
+        },
+    );
+    assert_eq!(manager.reap_idle_gracefully(&services), 1);
+    assert!(!manager.has_sessions());
 }
 
 #[test]

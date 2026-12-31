@@ -166,6 +166,19 @@ pub fn plugin_enabled(plugin_id: &str, disabled_plugins: &[String]) -> bool {
     !disabled_plugins.iter().any(|id| id == plugin_id)
 }
 
+/// Resolve whether a plugin process should stay loaded while idle: explicit user override wins,
+/// otherwise fall back to the manifest's `keep_loaded` default.
+pub fn effective_plugin_keep_loaded(
+    plugin_id: &str,
+    manifest_default: bool,
+    overrides: &std::collections::BTreeMap<String, bool>,
+) -> bool {
+    overrides
+        .get(plugin_id)
+        .copied()
+        .unwrap_or(manifest_default)
+}
+
 /// Validate and normalize a Settings keyword edit for a plugin view command.
 /// Returns `Ok(None)` for an explicit clear, or the normalized keyword.
 pub fn validate_plugin_keyword_edit(
@@ -694,6 +707,10 @@ pub enum PluginHostRequest {
     },
     StopPlugin {
         plugin_id: String,
+    },
+    SetPluginKeepLoaded {
+        plugin_id: String,
+        keep_loaded: bool,
     },
     CommandOpen {
         plugin_id: String,

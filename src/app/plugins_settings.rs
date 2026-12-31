@@ -30,6 +30,22 @@ impl AppState {
         crate::plugins::plugin_enabled(plugin_id, &self.local.disabled_plugins)
     }
 
+    /// True when a plugin should stay loaded while idle (explicit user override, otherwise
+    /// manifest default).
+    pub fn plugin_keep_loaded(&self, plugin_id: &str) -> bool {
+        let manifest_default = self
+            .plugins
+            .installed
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .is_some_and(|plugin| plugin.manifest.keep_loaded);
+        crate::plugins::effective_plugin_keep_loaded(
+            plugin_id,
+            manifest_default,
+            &self.local.plugin_keep_loaded,
+        )
+    }
+
     /// Rediscover plugins only when installed, dev, or index directory mtimes/sizes changed.
     /// Avoids full canonicalize + TOML/JSON parsing + icon stats on every launcher summon.
     pub fn reload_plugins_if_changed(&mut self) {
@@ -120,6 +136,7 @@ impl AppState {
                     plugin.executable_path.clone(),
                     plugin.manifest.permissions.clone(),
                     plugin.manifest.commands.len(),
+                    plugin.manifest.keep_loaded,
                     crate::plugins::preferences_reload_signature_hash(&plugin.manifest.preferences),
                 )
             })
@@ -135,6 +152,7 @@ impl AppState {
                     plugin.executable_path.clone(),
                     plugin.manifest.permissions.clone(),
                     plugin.manifest.commands.len(),
+                    plugin.manifest.keep_loaded,
                     crate::plugins::preferences_reload_signature_hash(&plugin.manifest.preferences),
                 )
             })
@@ -544,6 +562,29 @@ impl AppState {
         }));
     }
 
+    pub fn toggle_plugin_keep_loaded(&mut self, plugin_id: &str, _tx: &mut Tx) {
+        let next = !self.plugin_keep_loaded(plugin_id);
+        let previous = self.local.plugin_keep_loaded.clone();
+        self.local
+            .plugin_keep_loaded
+            .insert(plugin_id.to_owned(), next);
+        if let Err(err) = self.persist_local_checked() {
+            self.local.plugin_keep_loaded = previous;
+            self.settings_ui.notice = Some(Notice::error(err));
+            return;
+        }
+        self.host
+            .plugin_request(PluginHostRequest::SetPluginKeepLoaded {
+                plugin_id: plugin_id.to_owned(),
+                keep_loaded: next,
+            });
+        self.settings_ui.notice = Some(Notice::info(if next {
+            format!("{plugin_id} will stay loaded in memory")
+        } else {
+            format!("{plugin_id} will stop after idle timeout")
+        }));
+    }
+
     pub fn restart_plugin(&mut self, plugin_id: &str) {
         self.host.plugin_request(PluginHostRequest::RestartPlugin {
             plugin_id: plugin_id.to_owned(),
@@ -567,6 +608,7 @@ impl AppState {
             }
             Ok(()) => {
                 self.local.disabled_plugins.retain(|id| id != plugin_id);
+                self.local.plugin_keep_loaded.remove(plugin_id);
                 let prefix = format!("{plugin_id}:");
                 self.local
                     .plugin_keywords

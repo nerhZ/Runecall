@@ -175,11 +175,17 @@ pub(super) fn stop_plugin_worker_sync(
 
 pub(super) enum PluginSlotMessage {
     Request(Box<PluginHostRequest>),
-    Reload { plugin: Box<DiscoveredPlugin> },
+    Reload {
+        plugin: Box<DiscoveredPlugin>,
+        keep_loaded: bool,
+    },
+    SetKeepLoaded(bool),
     ShutdownSession,
     ReapIdle,
     Shutdown,
-    StopAndReply { reply: mpsc::Sender<()> },
+    StopAndReply {
+        reply: mpsc::Sender<()>,
+    },
 }
 
 #[derive(Default)]
@@ -199,6 +205,7 @@ impl PluginSlot {
         plugin: DiscoveredPlugin,
         paths: PluginPaths,
         services: RealPluginServices,
+        keep_loaded: bool,
     ) -> Result<Self, String> {
         let plugin_id = plugin.manifest.id.clone();
         let shared = Arc::new((Mutex::new(SlotQueue::default()), Condvar::new()));
@@ -206,7 +213,7 @@ impl PluginSlot {
         let thread_name = format!("runecall-plugin-{plugin_id}");
         let handle = std::thread::Builder::new()
             .name(thread_name)
-            .spawn(move || run_plugin_slot(worker_shared, plugin, paths, services))
+            .spawn(move || run_plugin_slot(worker_shared, plugin, paths, services, keep_loaded))
             .map_err(|err| format!("could not start plugin worker for '{plugin_id}': {err}"))?;
         Ok(Self {
             shared,
@@ -263,6 +270,7 @@ pub(super) fn request_plugin_id(request: &PluginHostRequest) -> Option<&str> {
         | PluginHostRequest::EventFormSubmitted { plugin_id, .. }
         | PluginHostRequest::EventNavPopped { plugin_id, .. } => Some(plugin_id.as_str()),
         PluginHostRequest::Reload
+        | PluginHostRequest::SetPluginKeepLoaded { .. }
         | PluginHostRequest::ReapIdle
         | PluginHostRequest::ShutdownAll => None,
     }
@@ -321,6 +329,7 @@ pub(super) fn request_error_meta(
         PluginHostRequest::Reload
         | PluginHostRequest::RestartPlugin { .. }
         | PluginHostRequest::StopPlugin { .. }
+        | PluginHostRequest::SetPluginKeepLoaded { .. }
         | PluginHostRequest::ReapIdle
         | PluginHostRequest::ShutdownAll => None,
     }
@@ -364,6 +373,7 @@ fn drain_on_stop(
                 emit_plugin_request_error(services, &req, reason.to_owned());
             }
             PluginSlotMessage::Reload { .. }
+            | PluginSlotMessage::SetKeepLoaded(_)
             | PluginSlotMessage::ShutdownSession
             | PluginSlotMessage::ReapIdle
             | PluginSlotMessage::Shutdown => {}
@@ -377,9 +387,12 @@ fn run_plugin_slot(
     plugin: DiscoveredPlugin,
     paths: PluginPaths,
     services: RealPluginServices,
+    keep_loaded: bool,
 ) {
     const SEARCH_DEBOUNCE: Duration = Duration::from_millis(160);
+    let slot_plugin_id = plugin.manifest.id.clone();
     let mut manager = PluginManager::new(vec![plugin], Vec::new(), paths.clone());
+    manager.set_keep_loaded(&slot_plugin_id, keep_loaded);
     let (lock, condvar) = &*shared;
     let mut extra_replies: Vec<mpsc::Sender<()>> = Vec::new();
 
@@ -407,9 +420,7 @@ fn run_plugin_slot(
                             drop(queue);
                             manager.reap_idle_gracefully(&services);
                             queue = lock.lock().unwrap_or_else(|err| err.into_inner());
-                            if queue.items.is_empty()
-                                && !queue.stopping
-                                && manager.next_idle_deadline().is_none()
+                            if queue.items.is_empty() && !queue.stopping && !manager.has_sessions()
                             {
                                 queue.exited = true;
                                 return;
@@ -445,17 +456,21 @@ fn run_plugin_slot(
                 ));
                 break;
             }
-            PluginSlotMessage::Reload { plugin } => {
+            PluginSlotMessage::Reload {
+                plugin,
+                keep_loaded,
+            } => {
                 manager.shutdown_all_gracefully(&services);
                 manager = PluginManager::new(vec![*plugin], Vec::new(), paths.clone());
+                manager.set_keep_loaded(&slot_plugin_id, keep_loaded);
+            }
+            PluginSlotMessage::SetKeepLoaded(keep_loaded) => {
+                manager.set_keep_loaded(&slot_plugin_id, keep_loaded);
             }
             PluginSlotMessage::ShutdownSession => {
                 manager.shutdown_all_gracefully(&services);
                 let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
-                if queue.items.is_empty()
-                    && !queue.stopping
-                    && manager.next_idle_deadline().is_none()
-                {
+                if queue.items.is_empty() && !queue.stopping && !manager.has_sessions() {
                     queue.exited = true;
                     return;
                 }
@@ -463,18 +478,22 @@ fn run_plugin_slot(
             PluginSlotMessage::ReapIdle => {
                 manager.reap_idle_gracefully(&services);
                 let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
-                if queue.items.is_empty()
-                    && !queue.stopping
-                    && manager.next_idle_deadline().is_none()
-                {
+                if queue.items.is_empty() && !queue.stopping && !manager.has_sessions() {
                     queue.exited = true;
                     return;
                 }
             }
             PluginSlotMessage::Request(req) => match *req {
-                PluginHostRequest::RestartPlugin { plugin_id }
-                | PluginHostRequest::StopPlugin { plugin_id } => {
+                PluginHostRequest::RestartPlugin { plugin_id } => {
                     manager.remove_session(&plugin_id);
+                }
+                PluginHostRequest::StopPlugin { plugin_id } => {
+                    manager.remove_session(&plugin_id);
+                    let mut queue = lock.lock().unwrap_or_else(|err| err.into_inner());
+                    if queue.items.is_empty() && !queue.stopping && !manager.has_sessions() {
+                        queue.exited = true;
+                        return;
+                    }
                 }
                 mut req @ PluginHostRequest::EventSearchChanged { .. } => {
                     let (mut pid, mut sid, mut debounce) = match &req {
@@ -1061,6 +1080,7 @@ pub(super) fn dispatch_plugin_request(
         PluginHostRequest::Reload
         | PluginHostRequest::RestartPlugin { .. }
         | PluginHostRequest::StopPlugin { .. }
+        | PluginHostRequest::SetPluginKeepLoaded { .. }
         | PluginHostRequest::ReapIdle
         | PluginHostRequest::ShutdownAll => {}
     }

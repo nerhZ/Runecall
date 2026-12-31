@@ -448,6 +448,7 @@ fn main() {
                 Arc::clone(&tray_slot),
                 crate::plugins::PluginPaths::from_state_paths(&paths),
                 init_settings.plugin_dev_paths.clone(),
+                local.plugin_keep_loaded.clone(),
             ))
         };
         let mut state = AppState::new(StateInit {

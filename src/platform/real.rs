@@ -4,7 +4,7 @@
 //! `commands.toml` watcher, shell launching, foreground restoration, window switching, and the
 //! clipboard worker handle.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

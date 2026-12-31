@@ -585,6 +585,8 @@ pub(super) fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::Discov
         }
     }
     let toggle_id = plugin_id.clone();
+    let keep_loaded = s.plugin_keep_loaded(&plugin_id);
+    let keep_loaded_id = plugin_id.clone();
     let mut header_info = col()
         .key(format!("plugin-header-info-{plugin_id}"))
         .grow(1.0)
@@ -642,6 +644,16 @@ pub(super) fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::Discov
             enabled,
             move |s: &mut AppState, tx: &mut Tx| {
                 s.toggle_plugin_enabled(&toggle_id, tx);
+            },
+        ));
+        blocks.push(settings_separator());
+        blocks.push(settings_toggle_row(
+            format!("plugin-keep-loaded-{plugin_id}"),
+            "Keep loaded in memory",
+            "Keep this plugin warm between openings for faster reopens instead of stopping after 45s idle.",
+            keep_loaded,
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.toggle_plugin_keep_loaded(&keep_loaded_id, tx);
             },
         ));
         if !plugin.manifest.commands.is_empty() {

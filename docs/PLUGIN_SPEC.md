@@ -13,7 +13,7 @@ This specification is the contract between the Runecall launcher host and extern
 1. **Native speed and minimal idle footprint**
    - Plugins are standalone compiled Rust executables (or any binary speaking this protocol) communicating with Runecall via newline-delimited **JSON-RPC 2.0 over stdin/stdout**.
    - No bundled Node.js runtime, no embedded browser/WebView, and no dynamic `.dll`/`.so` ABI coupling to `rustc` or Rune internals.
-   - Zero idle plugin processes while Runecall is hidden: `view` plugins spawn on demand and exit cleanly after an idle grace period.
+   - Zero idle plugin processes while Runecall is hidden except plugins opted into `keep_loaded` (via manifest default or **Settings -> Plugins**): normal `view` plugins spawn on demand and exit cleanly after a 45s idle grace period.
 
 2. **Semantic UI coupling only (never pixels)**
    - Plugins describe *meaning* (`List`, `Grid`, `Detail`, `Form`, `ActionPanel`), never Rune widgets, hex layout colors, font sizes, padding, corner radii, or scrollbars.
@@ -107,6 +107,7 @@ description = "Search tracks, browse albums, and control Spotify playback."
 author = "Runecall"
 homepage = "https://github.com/example/runecall-spotify"
 icon = "assets/icon.png"
+keep_loaded = true # Optional default (false): ask host to keep process warm while idle; users can override in Settings -> Plugins.
 
 [executable]
 windows = "bin/spotify.exe"
@@ -179,6 +180,7 @@ registry_read = []
 - `commands`: non-empty `Vec<CommandSpec>`.
 - `preferences`: optional `Vec<PreferenceSpec>` (default empty).
 - `permissions`: optional `PermissionsSpec` (default all empty / `false`).
+- `keep_loaded`: optional `bool` (default `false`). Hint asking the host to keep the plugin process warm across idle periods; users can always override it in **Settings -> Plugins**.
 
 **Command (`CommandSpec`)**
 - `id`: required valid slug, unique within the plugin.
@@ -388,7 +390,7 @@ Runecall plugin error codes (application range):
 5. **Streaming / async UI updates (Plugin -> Host notification)**:
    - `ui.render`: `RenderFrame` (allows a plugin to emit an immediate `is_loading: true` frame, run `host.http_fetch`, and then return or emit the populated frame).
 6. **Shutdown**:
-   - After overlay hide + idle grace period (default 30s) or plugin disable/uninstall, Host sends `shutdown` request, waits briefly (default 500 ms), and terminates the process tree if still alive.
+   - After overlay hide + idle grace period (default 45s) or plugin disable/uninstall, Host sends `shutdown` request, waits briefly (default 500 ms), and terminates the process tree if still alive. Plugins declaring `keep_loaded = true` (or enabled via **Keep loaded in memory** in **Settings -> Plugins**) are exempt from the idle reaper only; they still spawn lazily on first use and terminate on app shutdown, restart, uninstall, disable, or crash. User overrides always win over the manifest default.
 
 ---
 

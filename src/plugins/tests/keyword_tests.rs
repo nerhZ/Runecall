@@ -32,6 +32,7 @@ fn plugin(id: &str, commands: Vec<CommandSpec>) -> DiscoveredPlugin {
             commands,
             preferences: Vec::new(),
             permissions: PermissionsSpec::default(),
+            keep_loaded: false,
         },
         plugin_dir: PathBuf::from(format!("C:/plugins/{id}")),
         executable_path: PathBuf::from(format!("C:/plugins/{id}/plugin.exe")),

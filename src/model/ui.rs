@@ -618,6 +618,9 @@ pub struct LocalPrefs {
     /// Plugin IDs hidden from search, Tools & Views, indexing, and hotkeys.
     #[serde(default)]
     pub disabled_plugins: Vec<String>,
+    /// Explicit per-plugin overrides for keeping a plugin process loaded while idle.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_keep_loaded: BTreeMap<String, bool>,
     /// Global shortcut overrides for plugin commands, keyed by `<plugin_id>:<command_id>`.
     /// A present empty value explicitly clears a manifest `default_hotkey`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
