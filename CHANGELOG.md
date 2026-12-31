@@ -1,5 +1,12 @@
 # Runecall Changelog
 
+## 0.19.0
+
+- Persistent `keep_loaded` plugins and instant reopen: plugins can declare optional `keep_loaded = true` (overridable per plugin via **Keep loaded in memory** in **Settings -> Plugins**) to stay warm instead of stopping after 45 s idle. Active non-loading view stacks (navigation depth, selection, scroll offsets, filter query, and active `progress_per_sec` status bar elapsed time) are retained across overlay hides (decoded artwork is still released) and restored immediately on empty-query reopen. Added optional protocol v1 `event.reopened` (default no-op in SDK, `METHOD_NOT_FOUND` treated as `null` for older plugins) with stack reset on `Replace` or `PopToRoot` (with a view) and dead-session fallback to `command.open`. Manifest reloads clear all retained views; disable, uninstall, restart, preference saves, toggling keep-loaded off, and `Esc` exit clear the affected plugin's retained views.
+- Event-driven clipboard monitors: switched Windows clipboard monitoring to a hidden `HWND_MESSAGE` window using `AddClipboardFormatListener` / `WM_CLIPBOARDUPDATE` (independent of Clipboard History, with capped retry backoff and polling fallback) and Linux Wayland monitoring to `wl-paste --watch` (with bounded respawn backoff and polling fallback).
+- Plugin runtime and worker performance: moved each plugin onto its own worker thread under the coordinator with synchronized uninstall/stop/reload lifecycle handling and distinct error reporting; added per-path locking and SHA-256-validated LRU caching for plugin `kv.json`; skipped cloning cached artwork sources during collection; added dead/broken session cleanup for pinned plugins; and exited slots cleanly after `StopPlugin`.
+- Core performance polish: offloaded serialized timer persistence onto the `TimerService` worker thread with latest-wins coalescing and quit flush; validated encrypted and legacy file-index caches in a single pass; and shared `lower`/conversion-split passes across eval generators and incomplete conversion hints.
+
 ## 0.18.0
 
 - Floating right-click context menus: right-clicking built-in results, clipboard entries, emoji tiles, and plugin list or grid items opens a floating context menu matching the Action Drawer options, with `Esc` layering, scrolling, edge placement, `Menu`/`Shift+F10` keyboard access, target binding across background refreshes, focus restoration on auto-close, same-view plugin redraw preservation, `Ctrl+K` promotion to the emoji Action Drawer, and context-appropriate emoji menu footer hints.
