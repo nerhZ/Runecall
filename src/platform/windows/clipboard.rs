@@ -1,8 +1,9 @@
 //! Native Windows clipboard copy, capture, exclusions, image conversion, and the background
 //! history worker.
 //!
-//! Capture polls `GetClipboardSequenceNumber()` (cheap, lock-free) every ~400 ms; only when the
-//! sequence changes does it open the clipboard. Text (`CF_UNICODETEXT`) and images
+//! Capture listens for `WM_CLIPBOARDUPDATE` via a hidden `HWND_MESSAGE` window registered with
+//! `AddClipboardFormatListener` (falling back to polling `GetClipboardSequenceNumber()` if
+//! listener setup fails). Text (`CF_UNICODETEXT`), files (`CF_HDROP`), and images
 //! (`CF_DIBV5`/`CF_DIB`, stored as content-addressed PNGs) are supported. Privacy exclusion
 //! formats and a configurable process denylist are honoured, and the app ignores writes from its
 //! own process / self-copy intents.
@@ -13,25 +14,34 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rune::{AppHandle, Tx};
-use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows_sys::Win32::Foundation::{
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT,
+    WPARAM,
+};
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows_sys::Win32::System::DataExchange::{
-    EmptyClipboard, GetClipboardData, GetClipboardOwner, GetClipboardSequenceNumber,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    AddClipboardFormatListener, EmptyClipboard, GetClipboardData, GetClipboardOwner,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, RemoveClipboardFormatListener, SetClipboardData,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    GetWindowThreadProcessId, HWND_MESSAGE, KillTimer, MSG, PostMessageW, RegisterClassW, SetTimer,
+    TranslateMessage, WM_APP, WM_CLIPBOARDUPDATE, WM_TIMER, WNDCLASSW,
+};
 
 use crate::app::{AppState, now_unix};
 use crate::clipboard::{
@@ -49,7 +59,23 @@ const BI_RGB: u32 = 0;
 const BI_BITFIELDS: u32 = 3;
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const HIDDEN_POLL_INTERVAL: Duration = Duration::from_millis(800);
+const WM_CLIPBOARD_COMMAND: u32 = WM_APP + 1;
+const WM_CLIPBOARD_SHUTDOWN: u32 = WM_APP + 2;
+const RETRY_TIMER_ID: usize = 1;
+const RETRY_TIMER_MS: u32 = 50;
+const RETRY_TIMER_SLOW_MS: u32 = 200;
+const RETRY_TIMER_MAX_MS: u32 = 500;
 const OPEN_RETRIES: u32 = 6;
+
+fn event_retry_delay_ms(attempt: u32) -> u32 {
+    if attempt < 5 {
+        RETRY_TIMER_MS
+    } else if attempt < 10 {
+        RETRY_TIMER_SLOW_MS
+    } else {
+        RETRY_TIMER_MAX_MS
+    }
+}
 const RETRY_DELAY: Duration = Duration::from_millis(18);
 /// Upper bound on clipboard bytes we are willing to read for text.
 const MAX_CLIPBOARD_BYTES: usize = (MAX_CLIP_CHARS * 2 + 8) * 2;
@@ -942,10 +968,28 @@ struct PendingSelfCopy {
 
 const SELF_COPY_TTL: Duration = Duration::from_secs(3);
 
+struct ListenerShutdown {
+    notify_hwnd: Arc<Mutex<Option<isize>>>,
+}
+
+impl Drop for ListenerShutdown {
+    fn drop(&mut self) {
+        let guard = self.notify_hwnd.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(raw_hwnd) = *guard {
+            // SAFETY: `notify_hwnd` holds a live message-only HWND while the lock is held.
+            unsafe {
+                let _ = PostMessageW(raw_hwnd as HWND, WM_CLIPBOARD_SHUTDOWN, 0, 0);
+            }
+        }
+    }
+}
+
 /// Handle to the background clipboard worker.
 #[derive(Clone)]
 pub struct ClipboardWorker {
     sender: Sender<ClipboardCommand>,
+    notify_hwnd: Arc<Mutex<Option<isize>>>,
+    _shutdown: Arc<ListenerShutdown>,
     /// Texts/images this app is about to put on the clipboard itself. Consumed by matching entry
     /// (with a short TTL) so our own copies are not re-recorded even if another copy races in.
     self_copies: Arc<std::sync::Mutex<Vec<PendingSelfCopy>>>,
@@ -953,7 +997,14 @@ pub struct ClipboardWorker {
 
 impl ClipboardWorker {
     pub fn send(&self, command: ClipboardCommand) {
+        let guard = self.notify_hwnd.lock().unwrap_or_else(|e| e.into_inner());
         let _ = self.sender.send(command);
+        if let Some(raw_hwnd) = *guard {
+            // SAFETY: `notify_hwnd` holds a live message-only HWND while the lock is held.
+            unsafe {
+                let _ = PostMessageW(raw_hwnd as HWND, WM_CLIPBOARD_COMMAND, 0, 0);
+            }
+        }
     }
 
     pub fn expect_self_copy(&self, kind: SelfCopy) {
@@ -1009,6 +1060,11 @@ pub fn spawn_worker(
     denylist: Vec<String>,
 ) -> ClipboardWorker {
     let (sender, receiver) = mpsc::channel();
+    let notify_hwnd: Arc<Mutex<Option<isize>>> = Arc::new(Mutex::new(None));
+    let shutdown = Arc::new(ListenerShutdown {
+        notify_hwnd: Arc::clone(&notify_hwnd),
+    });
+    let thread_notify_hwnd = Arc::clone(&notify_hwnd);
     let self_copies: SharedSelfCopies = Arc::new(std::sync::Mutex::new(Vec::new()));
     let thread_self_copies = Arc::clone(&self_copies);
     let spawned = thread::Builder::new()
@@ -1016,6 +1072,7 @@ pub fn spawn_worker(
         .spawn(move || {
             worker_loop(
                 receiver,
+                thread_notify_hwnd,
                 handle,
                 thread_self_copies,
                 store,
@@ -1030,6 +1087,8 @@ pub fn spawn_worker(
     }
     ClipboardWorker {
         sender,
+        notify_hwnd,
+        _shutdown: shutdown,
         self_copies,
     }
 }
@@ -1163,9 +1222,306 @@ fn store_image_capture(
     ))
 }
 
+unsafe extern "system" fn clipboard_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: delegates all window messages to the default Win32 procedure; queue-posted
+    // clipboard, command, timer, and shutdown messages are handled directly in the message loop.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn ensure_listener_class() -> bool {
+    static REGISTERED: OnceLock<bool> = OnceLock::new();
+    *REGISTERED.get_or_init(|| {
+        let class_name = wide("RunecallClipboardListener");
+        // SAFETY: passing null retrieves the current executable's module handle.
+        let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        if hinstance.is_null() {
+            return false;
+        }
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(clipboard_wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: class_name.as_ptr(),
+            ..Default::default()
+        };
+        // SAFETY: `class_name` stays alive for the duration of `RegisterClassW`, and
+        // `clipboard_wnd_proc` is a valid extern "system" window procedure.
+        let atom = unsafe { RegisterClassW(&wc) };
+        if atom != 0 {
+            return true;
+        }
+        // SAFETY: reads the thread-local error code from the immediately preceding Win32 call.
+        unsafe { GetLastError() == ERROR_CLASS_ALREADY_EXISTS }
+    })
+}
+
+struct ListenerWindow {
+    hwnd: HWND,
+    notify_hwnd: Arc<Mutex<Option<isize>>>,
+}
+
+impl ListenerWindow {
+    fn create(notify_hwnd: Arc<Mutex<Option<isize>>>) -> Option<Self> {
+        if !ensure_listener_class() {
+            return None;
+        }
+        let class_name = wide("RunecallClipboardListener");
+        // SAFETY: passing null retrieves the current executable's module handle.
+        let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        if hinstance.is_null() {
+            return None;
+        }
+        // SAFETY: creates a message-only window owned by this thread using the registered class.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                class_name.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                hinstance,
+                std::ptr::null(),
+            )
+        };
+        if hwnd.is_null() {
+            return None;
+        }
+        // SAFETY: `hwnd` is a valid window owned by the current thread.
+        if unsafe { AddClipboardFormatListener(hwnd) } == 0 {
+            // SAFETY: clean up the window we just created on listener registration failure.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return None;
+        }
+        *notify_hwnd.lock().unwrap_or_else(|e| e.into_inner()) = Some(hwnd as isize);
+        Some(Self { hwnd, notify_hwnd })
+    }
+}
+
+impl Drop for ListenerWindow {
+    fn drop(&mut self) {
+        // Clear the shared handle before destroying the window so `PostMessageW` callers holding
+        // `notify_hwnd` never target a destroyed or recycled HWND.
+        *self.notify_hwnd.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // SAFETY: `self.hwnd` was registered and created on this thread and is still alive.
+        unsafe {
+            let _ = KillTimer(self.hwnd, RETRY_TIMER_ID);
+            let _ = RemoveClipboardFormatListener(self.hwnd);
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+fn drain_commands(
+    receiver: &Receiver<ClipboardCommand>,
+    store: &ClipboardStore,
+    last_seq: &mut u32,
+    path: &Option<PathBuf>,
+    known_images: &mut std::collections::HashSet<String>,
+    need_persist: &mut bool,
+    saw_wake: &mut bool,
+) -> bool {
+    loop {
+        match receiver.try_recv() {
+            Ok(ClipboardCommand::Persist) => *need_persist = true,
+            Ok(command) => handle_command(
+                command,
+                store,
+                last_seq,
+                path,
+                known_images,
+                need_persist,
+                saw_wake,
+            ),
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => return true,
+        }
+    }
+}
+
+/// Returns `true` when the worker should exit, or `false` to fall back to periodic polling
+/// (for example if arming the retry timer via `SetTimer` fails).
+#[allow(clippy::too_many_arguments)]
+fn run_event_loop(
+    listener: &ListenerWindow,
+    receiver: &Receiver<ClipboardCommand>,
+    store: &ClipboardStore,
+    paused: &AtomicBool,
+    handle: &AppHandle<AppState>,
+    self_copies: &SharedSelfCopies,
+    path: &Option<PathBuf>,
+    images_dir: Option<&Path>,
+    denylist: &[String],
+    last_seq: &mut u32,
+    known_images: &mut std::collections::HashSet<String>,
+    cleanup_pending: &mut bool,
+) -> bool {
+    let mut need_persist = false;
+    let mut saw_wake = false;
+    let disconnected = drain_commands(
+        receiver,
+        store,
+        last_seq,
+        path,
+        known_images,
+        &mut need_persist,
+        &mut saw_wake,
+    );
+    if need_persist {
+        persist(store, path.as_ref(), known_images, cleanup_pending);
+    }
+    if disconnected {
+        return true;
+    }
+
+    let mut retry_count: u32 = 0;
+    let mut retry_armed = false;
+    // Catch any clipboard update that arrived between snapshotting `last_seq` and
+    // `AddClipboardFormatListener` returning.
+    if poll_clipboard(
+        store,
+        paused,
+        handle,
+        self_copies,
+        path,
+        images_dir,
+        denylist,
+        last_seq,
+        known_images,
+        cleanup_pending,
+    ) {
+        let delay = event_retry_delay_ms(retry_count);
+        retry_count = retry_count.saturating_add(1);
+        // SAFETY: `listener.hwnd` is valid and owned by this thread.
+        if unsafe { SetTimer(listener.hwnd, RETRY_TIMER_ID, delay, None) } == 0 {
+            return false;
+        }
+        retry_armed = true;
+    }
+
+    let mut msg = MSG::default();
+    loop {
+        // SAFETY: `msg` is a valid out-pointer; `null_mut()` reads messages for this thread.
+        let status = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
+        if status <= 0 {
+            let mut flush_persist = false;
+            let mut ignored_wake = false;
+            let _ = drain_commands(
+                receiver,
+                store,
+                last_seq,
+                path,
+                known_images,
+                &mut flush_persist,
+                &mut ignored_wake,
+            );
+            if flush_persist {
+                persist(store, path.as_ref(), known_images, cleanup_pending);
+            }
+            return true;
+        }
+        let mut should_poll = false;
+        let mut should_shutdown = false;
+        match msg.message {
+            WM_CLIPBOARD_SHUTDOWN => {
+                should_shutdown = true;
+            }
+            WM_CLIPBOARD_COMMAND => {}
+            WM_CLIPBOARDUPDATE => {
+                retry_count = 0;
+                should_poll = true;
+            }
+            WM_TIMER if msg.wParam == RETRY_TIMER_ID => {
+                if retry_armed {
+                    // SAFETY: `listener.hwnd` is valid and owned by this thread.
+                    unsafe {
+                        let _ = KillTimer(listener.hwnd, RETRY_TIMER_ID);
+                    }
+                    retry_armed = false;
+                }
+                should_poll = true;
+            }
+            _ => {
+                // SAFETY: standard dispatch for any other thread/system message.
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                continue;
+            }
+        }
+        let mut need_persist = false;
+        let mut saw_wake = false;
+        let disconnected = drain_commands(
+            receiver,
+            store,
+            last_seq,
+            path,
+            known_images,
+            &mut need_persist,
+            &mut saw_wake,
+        );
+        if need_persist {
+            persist(store, path.as_ref(), known_images, cleanup_pending);
+        }
+        if should_shutdown || disconnected {
+            return true;
+        }
+        if should_poll {
+            let needs_retry = poll_clipboard(
+                store,
+                paused,
+                handle,
+                self_copies,
+                path,
+                images_dir,
+                denylist,
+                last_seq,
+                known_images,
+                cleanup_pending,
+            );
+            if needs_retry {
+                let delay = event_retry_delay_ms(retry_count);
+                retry_count = retry_count.saturating_add(1);
+                if retry_armed {
+                    // SAFETY: `listener.hwnd` is valid and owned by this thread.
+                    unsafe {
+                        let _ = KillTimer(listener.hwnd, RETRY_TIMER_ID);
+                    }
+                }
+                // SAFETY: `listener.hwnd` is valid and owned by this thread.
+                if unsafe { SetTimer(listener.hwnd, RETRY_TIMER_ID, delay, None) } == 0 {
+                    return false;
+                }
+                retry_armed = true;
+            } else {
+                retry_count = 0;
+                if retry_armed {
+                    // SAFETY: `listener.hwnd` is valid and owned by this thread.
+                    unsafe {
+                        let _ = KillTimer(listener.hwnd, RETRY_TIMER_ID);
+                    }
+                    retry_armed = false;
+                }
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn worker_loop(
     receiver: Receiver<ClipboardCommand>,
+    notify_hwnd: Arc<Mutex<Option<isize>>>,
     handle: AppHandle<AppState>,
     self_copies: SharedSelfCopies,
     store: Arc<ClipboardStore>,
@@ -1191,9 +1547,31 @@ fn worker_loop(
             Err(_) => cleanup_pending = true,
         }
     }
-    let mut last_seq = sequence_number();
-    let mut last_poll = Instant::now();
     let images_dir = path.as_ref().map(|p| images_dir_for(p));
+
+    // Snapshot sequence before listener registration so changes between the snapshot and
+    // `AddClipboardFormatListener` returning are caught by the initial poll in `run_event_loop`.
+    let mut last_seq = sequence_number();
+    if let Some(listener) = ListenerWindow::create(notify_hwnd)
+        && run_event_loop(
+            &listener,
+            &receiver,
+            &store,
+            &paused,
+            &handle,
+            &self_copies,
+            &path,
+            images_dir.as_deref(),
+            &denylist,
+            &mut last_seq,
+            &mut known_images,
+            &mut cleanup_pending,
+        )
+    {
+        return;
+    }
+
+    let mut last_poll = Instant::now();
 
     loop {
         let poll_interval = if overlay_visible.load(Ordering::Acquire) {
@@ -1203,6 +1581,7 @@ fn worker_loop(
         };
         let wait = poll_interval.saturating_sub(last_poll.elapsed());
         let mut need_persist = false;
+        let mut saw_wake = false;
         match receiver.recv_timeout(wait) {
             Ok(ClipboardCommand::Persist) => need_persist = true,
             Ok(command) => handle_command(
@@ -1212,27 +1591,22 @@ fn worker_loop(
                 &path,
                 &mut known_images,
                 &mut need_persist,
+                &mut saw_wake,
             ),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
         // Always drain queued commands (especially Resume) before polling so paused copies are
         // never backfilled, and coalesce burst Persist requests into one write.
-        loop {
-            match receiver.try_recv() {
-                Ok(ClipboardCommand::Persist) => need_persist = true,
-                Ok(command) => handle_command(
-                    command,
-                    &store,
-                    &mut last_seq,
-                    &path,
-                    &mut known_images,
-                    &mut need_persist,
-                ),
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return,
-            }
-        }
+        let disconnected = drain_commands(
+            &receiver,
+            &store,
+            &mut last_seq,
+            &path,
+            &mut known_images,
+            &mut need_persist,
+            &mut saw_wake,
+        );
         if need_persist {
             persist(
                 &store,
@@ -1241,14 +1615,17 @@ fn worker_loop(
                 &mut cleanup_pending,
             );
         }
+        if disconnected {
+            break;
+        }
         let poll_interval = if overlay_visible.load(Ordering::Acquire) {
             POLL_INTERVAL
         } else {
             HIDDEN_POLL_INTERVAL
         };
-        if last_poll.elapsed() >= poll_interval {
+        if saw_wake || last_poll.elapsed() >= poll_interval {
             last_poll = Instant::now();
-            poll_clipboard(
+            let _ = poll_clipboard(
                 &store,
                 &paused,
                 &handle,
@@ -1271,6 +1648,7 @@ fn handle_command(
     path: &Option<PathBuf>,
     _known_images: &mut std::collections::HashSet<String>,
     need_persist: &mut bool,
+    saw_wake: &mut bool,
 ) {
     match command {
         ClipboardCommand::Persist => *need_persist = true,
@@ -1281,6 +1659,7 @@ fn handle_command(
         }
         ClipboardCommand::Wake => {
             let _ = (store, path);
+            *saw_wake = true;
         }
     }
 }
@@ -1297,26 +1676,26 @@ fn poll_clipboard(
     last_seq: &mut u32,
     known_images: &mut std::collections::HashSet<String>,
     cleanup_pending: &mut bool,
-) {
+) -> bool {
     let seq = sequence_number();
     if paused.load(Ordering::Acquire) {
         // Follow the clipboard while paused so resuming never backfills old copies.
         *last_seq = seq;
         prune_expired_self_copies(self_copies);
-        return;
+        return false;
     }
     if seq == 0 || seq == *last_seq {
-        return;
+        return false;
     }
     match read_clipboard_capture(denylist) {
         Ok(Capture::Text { text, source_app }) => {
             if sequence_number() != seq {
-                // Clipboard changed mid-read; retry on the next poll with the new sequence.
-                return;
+                // Clipboard changed mid-read; retry on the next poll/timer tick.
+                return true;
             }
             *last_seq = seq;
             if consume_self_copy(self_copies, &SelfCopy::Text(text.clone())) {
-                return;
+                return false;
             }
             let now = now_unix();
             let millis = SystemTime::now()
@@ -1328,6 +1707,7 @@ fn poll_clipboard(
                 persist(store, path.as_ref(), known_images, cleanup_pending);
                 notify_changed(handle);
             }
+            false
         }
         Ok(Capture::Image {
             width,
@@ -1336,14 +1716,14 @@ fn poll_clipboard(
             source_app,
         }) => {
             if sequence_number() != seq {
-                return;
+                return true;
             }
             *last_seq = seq;
             if consume_self_copy(self_copies, &SelfCopy::Image) {
-                return;
+                return false;
             }
             let Some(dir) = images_dir else {
-                return;
+                return false;
             };
             match store_image_capture(store, dir, width, height, &rgba, source_app) {
                 Ok(UpsertOutcome::Added(_) | UpsertOutcome::Deduped(_)) => {
@@ -1353,10 +1733,11 @@ fn poll_clipboard(
                 Ok(_) => {}
                 Err(err) => eprintln!("runecall: clipboard image: {err}"),
             }
+            false
         }
         Ok(Capture::Files { files, source_app }) => {
             if sequence_number() != seq {
-                return;
+                return true;
             }
             *last_seq = seq;
             let token = files
@@ -1364,7 +1745,7 @@ fn poll_clipboard(
                 .map(|path| normalize_file_token_str(path))
                 .collect();
             if consume_self_copy(self_copies, &SelfCopy::Files(token)) {
-                return;
+                return false;
             }
             let now = now_unix();
             let millis = SystemTime::now()
@@ -1377,15 +1758,18 @@ fn poll_clipboard(
                 persist(store, path.as_ref(), known_images, cleanup_pending);
                 notify_changed(handle);
             }
+            false
         }
         Ok(Capture::Ignore) => {
             // Self-owned copies, excluded formats, denylisted apps, and unsupported formats still
             // advance the sequence so we don't reread the same clipboard forever.
             *last_seq = seq;
             prune_expired_self_copies(self_copies);
+            false
         }
         Err(_) => {
-            // Clipboard was busy even after retries; keep `last_seq` so the next poll retries.
+            // Clipboard was busy even after retries; keep `last_seq` so the next poll/timer retries.
+            true
         }
     }
 }
@@ -1397,6 +1781,16 @@ fn notify_changed(handle: &AppHandle<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_retry_delay_backs_off_without_giving_up() {
+        assert_eq!(event_retry_delay_ms(0), RETRY_TIMER_MS);
+        assert_eq!(event_retry_delay_ms(4), RETRY_TIMER_MS);
+        assert_eq!(event_retry_delay_ms(5), RETRY_TIMER_SLOW_MS);
+        assert_eq!(event_retry_delay_ms(9), RETRY_TIMER_SLOW_MS);
+        assert_eq!(event_retry_delay_ms(10), RETRY_TIMER_MAX_MS);
+        assert_eq!(event_retry_delay_ms(100), RETRY_TIMER_MAX_MS);
+    }
 
     #[test]
     fn privacy_markers_and_denylist_are_enforced() {
