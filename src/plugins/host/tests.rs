@@ -353,6 +353,7 @@ fn discovered_plugin(dir: &Path) -> DiscoveredPlugin {
                 ..PermissionsSpec::default()
             },
             keep_loaded: false,
+            launch_on_startup: false,
         },
         plugin_dir: dir.to_path_buf(),
         executable_path: dir.join("plugin.exe"),

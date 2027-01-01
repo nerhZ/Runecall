@@ -493,6 +493,7 @@ fn main() {
             state.start_file_index();
             state.start_auto_update_check();
             state.start_plugin_auto_update_check();
+            state.start_plugin_startup_preload();
             #[cfg(target_os = "linux")]
             if let Some(cmd) = initial_ipc_command {
                 let handle = me.clone();

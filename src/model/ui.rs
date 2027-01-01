@@ -621,6 +621,9 @@ pub struct LocalPrefs {
     /// Explicit per-plugin overrides for keeping a plugin process loaded while idle.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_keep_loaded: BTreeMap<String, bool>,
+    /// Explicit per-plugin overrides for launching and preloading a plugin when Runecall starts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_launch_on_startup: BTreeMap<String, bool>,
     /// Global shortcut overrides for plugin commands, keyed by `<plugin_id>:<command_id>`.
     /// A present empty value explicitly clears a manifest `default_hotkey`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

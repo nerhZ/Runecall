@@ -889,6 +889,7 @@ mod tests {
             ],
             permissions: PermissionsSpec::default(),
             keep_loaded: false,
+            launch_on_startup: false,
         }
     }
 

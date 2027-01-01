@@ -269,7 +269,8 @@ pub(super) fn request_plugin_id(request: &PluginHostRequest) -> Option<&str> {
         | PluginHostRequest::EventActionInvoked { plugin_id, .. }
         | PluginHostRequest::EventFormSubmitted { plugin_id, .. }
         | PluginHostRequest::EventNavPopped { plugin_id, .. }
-        | PluginHostRequest::EventReopened { plugin_id, .. } => Some(plugin_id.as_str()),
+        | PluginHostRequest::EventReopened { plugin_id, .. }
+        | PluginHostRequest::PreloadPlugin { plugin_id, .. } => Some(plugin_id.as_str()),
         PluginHostRequest::Reload
         | PluginHostRequest::SetPluginKeepLoaded { .. }
         | PluginHostRequest::ReapIdle
@@ -337,6 +338,7 @@ pub(super) fn request_error_meta(
         | PluginHostRequest::RestartPlugin { .. }
         | PluginHostRequest::StopPlugin { .. }
         | PluginHostRequest::SetPluginKeepLoaded { .. }
+        | PluginHostRequest::PreloadPlugin { .. }
         | PluginHostRequest::ReapIdle
         | PluginHostRequest::ShutdownAll => None,
     }
@@ -1124,6 +1126,37 @@ pub(super) fn dispatch_plugin_request(
                 },
             );
         }
+        PluginHostRequest::PreloadPlugin {
+            plugin_id,
+            command_id,
+        } => {
+            // Startup preload warms the process and optionally opens the plugin's primary
+            // view command so in-memory plugin caches are ready before the first real open.
+            // Discard the result and any frames emitted during the call; no app view is active.
+            services.set_context(None, None, 0);
+            let result = match command_id {
+                Some(command_id) => {
+                    let params = runecall_plugin_proto::rpc::CommandOpenParams {
+                        command_id,
+                        query: String::new(),
+                        arguments: serde_json::Value::Null,
+                    };
+                    manager
+                        .call_session(&plugin_id, services, |session, services| {
+                            session.open_command(params, services)
+                        })
+                        .map(|_| ())
+                }
+                None => manager
+                    .session_mut(&plugin_id, services)
+                    .map(|_| ())
+                    .map_err(|err| err.to_string()),
+            };
+            services.set_context(None, None, 0);
+            if let Err(message) = result {
+                eprintln!("runecall: plugin '{plugin_id}' startup preload failed: {message}");
+            }
+        }
         PluginHostRequest::Reload
         | PluginHostRequest::RestartPlugin { .. }
         | PluginHostRequest::StopPlugin { .. }
@@ -1307,5 +1340,20 @@ impl Drop for PluginArtworkDispatcher {
             queue.closed = true;
             condvar.notify_all();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preload_request_routes_to_plugin_without_error_event_meta() {
+        let request = PluginHostRequest::PreloadPlugin {
+            plugin_id: "demo".into(),
+            command_id: Some("search".into()),
+        };
+        assert_eq!(request_plugin_id(&request), Some("demo"));
+        assert_eq!(request_error_meta(&request), None);
     }
 }

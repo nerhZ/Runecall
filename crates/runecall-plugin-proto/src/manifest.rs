@@ -27,6 +27,11 @@ pub struct PluginManifest {
     /// Users can always override this default in Settings -> Plugins.
     #[serde(default)]
     pub keep_loaded: bool,
+    /// Hint asking the host to launch and preload this plugin when Runecall starts.
+    /// Requires `keep_loaded = true`; users can always override this default in
+    /// Settings -> Plugins.
+    #[serde(default)]
+    pub launch_on_startup: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +194,12 @@ impl PluginManifest {
         }
         if self.author.trim().is_empty() {
             errors.push(ManifestError::new("author", "author must not be empty"));
+        }
+        if self.launch_on_startup && !self.keep_loaded {
+            errors.push(ManifestError::new(
+                "launch_on_startup",
+                "launch_on_startup requires keep_loaded = true",
+            ));
         }
         if let Some(homepage) = &self.homepage
             && !is_valid_homepage(homepage)
@@ -654,6 +665,7 @@ mod tests {
                 registry_read: Vec::new(),
             },
             keep_loaded: false,
+            launch_on_startup: false,
         }
     }
 
@@ -993,16 +1005,32 @@ mod tests {
     }
 
     #[test]
-    fn keep_loaded_defaults_false_and_parses_true() {
+    fn keep_loaded_and_launch_on_startup_default_false_and_parse_true() {
         let mut value = serde_json::to_value(sample_manifest()).unwrap();
         let obj = value.as_object_mut().unwrap();
         obj.remove("keep_loaded");
+        obj.remove("launch_on_startup");
         let parsed: PluginManifest =
             serde_json::from_value(serde_json::Value::Object(obj.clone())).unwrap();
         assert!(!parsed.keep_loaded);
+        assert!(!parsed.launch_on_startup);
 
         obj.insert("keep_loaded".into(), serde_json::Value::Bool(true));
+        obj.insert("launch_on_startup".into(), serde_json::Value::Bool(true));
         let parsed: PluginManifest = serde_json::from_value(value).unwrap();
         assert!(parsed.keep_loaded);
+        assert!(parsed.launch_on_startup);
+    }
+
+    #[test]
+    fn launch_on_startup_requires_keep_loaded() {
+        let mut manifest = sample_manifest();
+        manifest.keep_loaded = false;
+        manifest.launch_on_startup = true;
+        let errors = validation_errors(&manifest);
+        assert!(has_error(&errors, "launch_on_startup"));
+
+        manifest.keep_loaded = true;
+        assert_eq!(manifest.validate(), Ok(()));
     }
 }

@@ -231,14 +231,38 @@ fn settings_toggle_row(
     enabled: bool,
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    settings_toggle_row_with_availability(key, label, subtitle, enabled, true, on_press)
+}
+
+fn settings_toggle_row_disabled(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    subtitle: impl Into<String>,
+) -> El {
+    settings_toggle_row_with_availability(key, label, subtitle, false, false, |_, _| {})
+}
+
+fn settings_toggle_row_with_availability(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    subtitle: impl Into<String>,
+    enabled: bool,
+    available: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
     let key = key.into();
     let label = label.into();
     let subtitle = subtitle.into();
     row()
         .key(key)
         .role("switch")
-        .label(format!("{label}, {}", if enabled { "on" } else { "off" }))
-        .focusable(true)
+        .label(if available {
+            format!("{label}, {}", if enabled { "on" } else { "off" })
+        } else {
+            format!("{label}, off, unavailable")
+        })
+        .focusable(available)
+        .disabled(!available)
         .w_full()
         .min_h(60.0)
         .px(16.0)
@@ -261,7 +285,11 @@ fn settings_toggle_row(
                 .child(
                     text(label)
                         .font(theme::style(13.5, 560.0))
-                        .color(theme::ink()),
+                        .color(if available {
+                            theme::ink()
+                        } else {
+                            theme::muted()
+                        }),
                 )
                 .child(
                     text(subtitle)
@@ -276,23 +304,23 @@ fn settings_toggle_row(
                 .px(10.0)
                 .radius(7.0)
                 .center()
-                .fill(if enabled {
+                .fill(if enabled && available {
                     theme::alpha(theme::prompt_green(), 0.16)
                 } else {
                     theme::surface_raised()
                 })
                 .border(
                     1.0,
-                    if enabled {
+                    if enabled && available {
                         theme::alpha(theme::prompt_green(), 0.42)
                     } else {
                         theme::border_soft()
                     },
                 )
                 .child(
-                    text(if enabled { "On" } else { "Off" })
+                    text(if enabled && available { "On" } else { "Off" })
                         .font(theme::style(11.0, 660.0))
-                        .color(if enabled {
+                        .color(if enabled && available {
                             theme::green_soft()
                         } else {
                             theme::muted()

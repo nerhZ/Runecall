@@ -1,5 +1,9 @@
 # Runecall Changelog
 
+## Unreleased
+
+- Plugin startup preload: added optional manifest `launch_on_startup = true` (requires `keep_loaded = true`, overridable via **Launch when Runecall starts** in **Settings -> Plugins**). Enabled plugins opted in are launched once when Runecall starts, and their first `view` command is opened in the background so in-memory plugin caches such as Spotify's warm home snapshot are ready before the first real open; no view is shown and failures are logged only. The Settings toggle is disabled until keep-loaded is on, disabling keep-loaded forces launch off, and uninstall clears overrides.
+
 ## 0.19.0
 
 - Persistent `keep_loaded` plugins and instant reopen: plugins can declare optional `keep_loaded = true` (overridable per plugin via **Keep loaded in memory** in **Settings -> Plugins**) to stay warm instead of stopping after 45 s idle. Active non-loading view stacks (navigation depth, selection, scroll offsets, filter query, and active `progress_per_sec` status bar elapsed time) are retained across overlay hides (decoded artwork is still released) and restored immediately on empty-query reopen. Added optional protocol v1 `event.reopened` (default no-op in SDK, `METHOD_NOT_FOUND` treated as `null` for older plugins) with stack reset on `Replace` or `PopToRoot` (with a view) and dead-session fallback to `command.open`. Manifest reloads clear all retained views; disable, uninstall, restart, preference saves, toggling keep-loaded off, and `Esc` exit clear the affected plugin's retained views.

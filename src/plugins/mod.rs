@@ -179,6 +179,22 @@ pub fn effective_plugin_keep_loaded(
         .unwrap_or(manifest_default)
 }
 
+/// Resolve whether a plugin should launch and preload when Runecall starts. Explicit user
+/// overrides win over the manifest default, but keep_loaded must be effective for launch to
+/// take effect.
+pub fn effective_plugin_launch_on_startup(
+    plugin_id: &str,
+    manifest_default: bool,
+    keep_loaded: bool,
+    overrides: &std::collections::BTreeMap<String, bool>,
+) -> bool {
+    keep_loaded
+        && overrides
+            .get(plugin_id)
+            .copied()
+            .unwrap_or(manifest_default)
+}
+
 /// Validate and normalize a Settings keyword edit for a plugin view command.
 /// Returns `Ok(None)` for an explicit clear, or the normalized keyword.
 pub fn validate_plugin_keyword_edit(
@@ -711,6 +727,10 @@ pub enum PluginHostRequest {
     SetPluginKeepLoaded {
         plugin_id: String,
         keep_loaded: bool,
+    },
+    PreloadPlugin {
+        plugin_id: String,
+        command_id: Option<String>,
     },
     CommandOpen {
         plugin_id: String,

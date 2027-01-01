@@ -587,6 +587,8 @@ pub(super) fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::Discov
     let toggle_id = plugin_id.clone();
     let keep_loaded = s.plugin_keep_loaded(&plugin_id);
     let keep_loaded_id = plugin_id.clone();
+    let launch_on_startup = s.plugin_launch_on_startup(&plugin_id);
+    let launch_on_startup_id = plugin_id.clone();
     let mut header_info = col()
         .key(format!("plugin-header-info-{plugin_id}"))
         .grow(1.0)
@@ -656,6 +658,24 @@ pub(super) fn settings_plugin_card(s: &AppState, plugin: &crate::plugins::Discov
                 s.toggle_plugin_keep_loaded(&keep_loaded_id, tx);
             },
         ));
+        blocks.push(settings_separator());
+        if keep_loaded {
+            blocks.push(settings_toggle_row(
+                format!("plugin-launch-on-startup-{plugin_id}"),
+                "Launch when Runecall starts",
+                "Start this plugin and preload its first view when Runecall starts so it is ready immediately. Takes effect on the next launch.",
+                launch_on_startup,
+                move |s: &mut AppState, tx: &mut Tx| {
+                    s.toggle_plugin_launch_on_startup(&launch_on_startup_id, tx);
+                },
+            ));
+        } else {
+            blocks.push(settings_toggle_row_disabled(
+                format!("plugin-launch-on-startup-{plugin_id}"),
+                "Launch when Runecall starts",
+                "Requires Keep loaded in memory. Start this plugin and preload its first view when Runecall starts so it is ready immediately.",
+            ));
+        }
         if !plugin.manifest.commands.is_empty() {
             blocks.push(settings_separator());
             blocks.push(

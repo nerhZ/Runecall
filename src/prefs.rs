@@ -44,7 +44,8 @@ pub fn load_file(path: &Path) -> Result<LocalPrefs, String> {
     prefs.emoji_category = prefs.emoji_category.min(8);
     normalize_view_keywords(&mut prefs.view_keywords);
     normalize_disabled_plugins(&mut prefs.disabled_plugins);
-    normalize_plugin_keep_loaded(&mut prefs.plugin_keep_loaded);
+    normalize_plugin_bool_overrides(&mut prefs.plugin_keep_loaded);
+    normalize_plugin_bool_overrides(&mut prefs.plugin_launch_on_startup);
     normalize_plugin_hotkeys(&mut prefs.plugin_hotkeys);
     normalize_tool_hotkeys(&mut prefs.tool_hotkeys);
     normalize_paste_stack(&mut prefs.paste_stack);
@@ -60,7 +61,7 @@ fn normalize_disabled_plugins(disabled: &mut Vec<String>) {
     disabled.dedup();
 }
 
-fn normalize_plugin_keep_loaded(overrides: &mut BTreeMap<String, bool>) {
+fn normalize_plugin_bool_overrides(overrides: &mut BTreeMap<String, bool>) {
     let input = std::mem::take(overrides);
     let mut clean = BTreeMap::new();
     for (id, value) in input {
@@ -146,7 +147,8 @@ pub fn save_file(path: &Path, prefs: &LocalPrefs) -> Result<(), String> {
     clean.emoji_category = clean.emoji_category.min(8);
     normalize_view_keywords(&mut clean.view_keywords);
     normalize_disabled_plugins(&mut clean.disabled_plugins);
-    normalize_plugin_keep_loaded(&mut clean.plugin_keep_loaded);
+    normalize_plugin_bool_overrides(&mut clean.plugin_keep_loaded);
+    normalize_plugin_bool_overrides(&mut clean.plugin_launch_on_startup);
     normalize_plugin_hotkeys(&mut clean.plugin_hotkeys);
     normalize_tool_hotkeys(&mut clean.tool_hotkeys);
     let hidden_set: HashSet<&str> = clean.hidden.iter().map(String::as_str).collect();
@@ -260,6 +262,10 @@ mod tests {
         let mut prefs = LocalPrefs {
             disabled_plugins: vec![" b ".into(), "a".into(), "a".into(), " ".into()],
             plugin_keep_loaded: BTreeMap::from([(" spotify ".into(), true), ("".into(), false)]),
+            plugin_launch_on_startup: BTreeMap::from([
+                (" spotify ".into(), true),
+                ("".into(), false),
+            ]),
             ..LocalPrefs::default()
         };
         prefs
@@ -276,6 +282,10 @@ mod tests {
         assert_eq!(loaded.disabled_plugins, vec!["a", "b"]);
         assert_eq!(
             loaded.plugin_keep_loaded,
+            BTreeMap::from([("spotify".to_owned(), true)])
+        );
+        assert_eq!(
+            loaded.plugin_launch_on_startup,
             BTreeMap::from([("spotify".to_owned(), true)])
         );
         assert_eq!(
@@ -321,6 +331,7 @@ mod tests {
             plugin_keywords: Default::default(),
             disabled_plugins: Vec::new(),
             plugin_keep_loaded: BTreeMap::new(),
+            plugin_launch_on_startup: BTreeMap::new(),
             plugin_hotkeys: Default::default(),
             tool_hotkeys: Default::default(),
         };

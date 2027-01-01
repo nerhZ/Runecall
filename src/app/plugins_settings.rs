@@ -46,6 +46,45 @@ impl AppState {
         )
     }
 
+    /// True when a plugin should launch and preload on Runecall startup (explicit user
+    /// override, otherwise manifest default), gated by effective keep_loaded.
+    pub fn plugin_launch_on_startup(&self, plugin_id: &str) -> bool {
+        let manifest_default = self
+            .plugins
+            .installed
+            .iter()
+            .find(|plugin| plugin.manifest.id == plugin_id)
+            .is_some_and(|plugin| plugin.manifest.launch_on_startup);
+        crate::plugins::effective_plugin_launch_on_startup(
+            plugin_id,
+            manifest_default,
+            self.plugin_keep_loaded(plugin_id),
+            &self.local.plugin_launch_on_startup,
+        )
+    }
+
+    /// Send one-time startup preload requests for enabled plugins opted into launch on
+    /// Runecall startup. The primary view command is the first `view` command in manifest
+    /// order; plugins without one are only started.
+    pub fn start_plugin_startup_preload(&self) {
+        for plugin in self.enabled_plugins() {
+            let plugin_id = plugin.manifest.id.clone();
+            if !self.plugin_launch_on_startup(&plugin_id) {
+                continue;
+            }
+            let command_id = plugin
+                .manifest
+                .commands
+                .iter()
+                .find(|command| command.mode == CommandMode::View)
+                .map(|command| command.id.clone());
+            self.host.plugin_request(PluginHostRequest::PreloadPlugin {
+                plugin_id,
+                command_id,
+            });
+        }
+    }
+
     /// Rediscover plugins only when installed, dev, or index directory mtimes/sizes changed.
     /// Avoids full canonicalize + TOML/JSON parsing + icon stats on every launcher summon.
     pub fn reload_plugins_if_changed(&mut self) {
@@ -137,6 +176,7 @@ impl AppState {
                     plugin.manifest.permissions.clone(),
                     plugin.manifest.commands.len(),
                     plugin.manifest.keep_loaded,
+                    plugin.manifest.launch_on_startup,
                     crate::plugins::preferences_reload_signature_hash(&plugin.manifest.preferences),
                 )
             })
@@ -153,6 +193,7 @@ impl AppState {
                     plugin.manifest.permissions.clone(),
                     plugin.manifest.commands.len(),
                     plugin.manifest.keep_loaded,
+                    plugin.manifest.launch_on_startup,
                     crate::plugins::preferences_reload_signature_hash(&plugin.manifest.preferences),
                 )
             })
@@ -568,12 +609,22 @@ impl AppState {
 
     pub fn toggle_plugin_keep_loaded(&mut self, plugin_id: &str, _tx: &mut Tx) {
         let next = !self.plugin_keep_loaded(plugin_id);
-        let previous = self.local.plugin_keep_loaded.clone();
+        let previous_keep = self.local.plugin_keep_loaded.clone();
+        let previous_launch = self.local.plugin_launch_on_startup.clone();
         self.local
             .plugin_keep_loaded
             .insert(plugin_id.to_owned(), next);
+        if !next {
+            // Launch on startup requires keep loaded. Persist an explicit false rather than
+            // remembering the old value, so re-enabling keep loaded later does not silently
+            // turn startup launch back on.
+            self.local
+                .plugin_launch_on_startup
+                .insert(plugin_id.to_owned(), false);
+        }
         if let Err(err) = self.persist_local_checked() {
-            self.local.plugin_keep_loaded = previous;
+            self.local.plugin_keep_loaded = previous_keep;
+            self.local.plugin_launch_on_startup = previous_launch;
             self.settings_ui.notice = Some(Notice::error(err));
             return;
         }
@@ -589,6 +640,30 @@ impl AppState {
             format!("{plugin_id} will stay loaded in memory")
         } else {
             format!("{plugin_id} will stop after idle timeout")
+        }));
+    }
+
+    pub fn toggle_plugin_launch_on_startup(&mut self, plugin_id: &str, _tx: &mut Tx) {
+        if !self.plugin_keep_loaded(plugin_id) {
+            self.settings_ui.notice = Some(Notice::error(
+                "Enable Keep loaded in memory before launching on Runecall startup",
+            ));
+            return;
+        }
+        let next = !self.plugin_launch_on_startup(plugin_id);
+        let previous = self.local.plugin_launch_on_startup.clone();
+        self.local
+            .plugin_launch_on_startup
+            .insert(plugin_id.to_owned(), next);
+        if let Err(err) = self.persist_local_checked() {
+            self.local.plugin_launch_on_startup = previous;
+            self.settings_ui.notice = Some(Notice::error(err));
+            return;
+        }
+        self.settings_ui.notice = Some(Notice::info(if next {
+            format!("{plugin_id} will launch when Runecall starts")
+        } else {
+            format!("{plugin_id} will not launch automatically")
         }));
     }
 
@@ -617,6 +692,7 @@ impl AppState {
             Ok(()) => {
                 self.local.disabled_plugins.retain(|id| id != plugin_id);
                 self.local.plugin_keep_loaded.remove(plugin_id);
+                self.local.plugin_launch_on_startup.remove(plugin_id);
                 self.plugins.clear_retained_views_for_plugin(plugin_id);
                 let prefix = format!("{plugin_id}:");
                 self.local

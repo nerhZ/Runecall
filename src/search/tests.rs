@@ -2985,6 +2985,7 @@ fn steam_like_plugin() -> DiscoveredPlugin {
             preferences: Vec::new(),
             permissions: PermissionsSpec::default(),
             keep_loaded: false,
+            launch_on_startup: false,
         },
         plugin_dir: PathBuf::from("C:/plugins/runecall-steam"),
         executable_path: PathBuf::from("C:/plugins/runecall-steam/runecall-steam.exe"),
