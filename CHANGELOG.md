@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.20.1
 
 - Windows startup reliability: startup-state queries now propagate Task Scheduler failures instead of reporting "no task" while still reporting an active `HKCU\...\Run` fallback as enabled, Settings keeps the previous toggle state and shows an error when startup state cannot be read or re-synced, enabling startup no longer writes a `Run` fallback while an existing task cannot be ruled out, and a Runecall task disabled in Task Scheduler is treated as inactive rather than enabled.
 
