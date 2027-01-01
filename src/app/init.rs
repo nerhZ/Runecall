@@ -54,6 +54,7 @@ impl AppState {
             paths,
             paused,
             startup_warning,
+            boot_tasks_pending,
             config_issues,
             settings,
             local,
@@ -407,6 +408,7 @@ impl AppState {
             local,
             local_writable: true,
             startup_enabled,
+            boot_tasks_pending,
             usage_writable: true,
             updates: UpdatesState {
                 checking: false,

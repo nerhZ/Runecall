@@ -12,5 +12,5 @@ pub struct HotkeysState {
     /// Global shortcuts are registered once the event loop is running (the app starts
     /// windowless, so `App::on_ready` does not run until the first summon).
     pub(crate) ready: bool,
-    pub(crate) attempts: u8,
+    pub(crate) attempts: u16,
 }

@@ -402,7 +402,7 @@ pub(crate) fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::O
 /// App poll hook used to register global shortcuts once the native event loop is running and to
 /// advance the Frutiger Aero `Live<f32>` animation clock while visible and ready.
 pub(crate) fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
-    const MAX_NOT_RUNNING_ATTEMPTS: u8 = 100;
+    const MAX_NOT_RUNNING_ATTEMPTS: u16 = 600;
     let mut changed = false;
     if !s.hotkeys.ready {
         let main_hk = s.settings.hotkey.clone();
@@ -443,6 +443,13 @@ pub(crate) fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    if s.boot_tasks_pending {
+        if s.visible || s.host.shell_ready() {
+            s.start_boot_tasks();
+        } else {
+            tx.wake_after(std::time::Duration::from_millis(250));
+        }
+    }
     s.poll_aero_animation(now, tx);
     s.poll_file_scan_progress(now, tx);
     s.poll_onboarding_animation(now, tx);
@@ -450,6 +457,23 @@ pub(crate) fn poll_app(s: &mut AppState, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed
+}
+
+impl AppState {
+    /// Start nonessential background work once the desktop shell is ready or the user first
+    /// summons Runecall, so an early logon launch does not compete with boot.
+    pub fn start_boot_tasks(&mut self) {
+        if !self.boot_tasks_pending {
+            return;
+        }
+        self.boot_tasks_pending = false;
+        self.start_weather_prewarm();
+        self.start_initial_index();
+        self.start_file_index();
+        self.start_auto_update_check();
+        self.start_plugin_auto_update_check();
+        self.start_plugin_startup_preload();
+    }
 }
 
 /// App-level key fallback used when focus is not in the query field.

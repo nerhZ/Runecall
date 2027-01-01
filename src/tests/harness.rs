@@ -35,6 +35,7 @@ pub(super) fn state_with_paths(
         paths,
         paused: false,
         startup_warning: None,
+        boot_tasks_pending: false,
         config_issues: Vec::new(),
         settings: Settings::default(),
         local: LocalPrefs::default(),

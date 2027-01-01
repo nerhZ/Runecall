@@ -28,7 +28,10 @@ impl AppState {
                     }
                 }));
             }
-            Err(err) => self.settings_ui.notice = Some(Notice::error(err)),
+            Err(err) => {
+                self.startup_enabled = self.host.startup_enabled();
+                self.settings_ui.notice = Some(Notice::error(err));
+            }
         }
     }
 

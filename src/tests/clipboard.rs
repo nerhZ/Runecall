@@ -472,7 +472,7 @@ fn startup_hotkey_persistent_not_running_warns_with_service_guidance() {
     host.set_shortcut_service_down(true);
     rt.update(|s, _| {
         s.hotkeys.ready = false;
-        s.hotkeys.attempts = u8::MAX; // retry budget already exhausted
+        s.hotkeys.attempts = u16::MAX; // retry budget already exhausted
         s.startup_warning = None;
         s.settings.hotkey = "alt+space".into();
         s.settings.clipboard_hotkey = "ctrl+alt+j".into();

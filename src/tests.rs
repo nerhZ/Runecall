@@ -52,6 +52,7 @@ mod plugin_updates;
 mod plugin_views;
 mod settings;
 mod settings_keyboard;
+mod startup;
 mod system_controls;
 mod updates_and_modals;
 mod visual;

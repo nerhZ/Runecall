@@ -1016,6 +1016,7 @@ fn fresh_install_onboarding_reappears_after_restart_before_dismissal() {
         paths: StatePaths::default(),
         paused: false,
         startup_warning: None,
+        boot_tasks_pending: false,
         config_issues: Vec::new(),
         settings: Settings::default(),
         local: LocalPrefs {

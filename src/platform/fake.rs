@@ -193,6 +193,8 @@ struct FakeHostInner {
     /// returns NotRunning regardless of target or chord.
     shortcut_service_down: Cell<bool>,
     startup: Cell<bool>,
+    startup_failure: RefCell<Option<(String, Option<bool>)>>,
+    shell_not_ready: Cell<bool>,
     defer_entrance: Cell<bool>,
     launcher_monitor: RefCell<Option<LauncherMonitor>>,
     plugin_discovery: RefCell<(
@@ -237,6 +239,17 @@ impl FakeHost {
     /// Mimic the real host's deferred entrance so tests can inspect the transparent first frame.
     pub fn set_defer_entrance(&self, deferred: bool) {
         self.inner.defer_entrance.set(deferred);
+    }
+
+    /// Model the desktop shell (Explorer taskbar) not being ready yet during early logon startup.
+    pub fn set_shell_ready(&self, ready: bool) {
+        self.inner.shell_not_ready.set(!ready);
+    }
+
+    /// Fail the next startup toggle, optionally applying the new state before returning the error
+    /// to model a partial update such as removing a legacy Run entry after COM task deletion fails.
+    pub fn fail_next_startup_toggle(&self, message: &str, applied: Option<bool>) {
+        *self.inner.startup_failure.borrow_mut() = Some((message.to_owned(), applied));
     }
 
     /// Configure the monitor the launcher is considered to be on for Settings placement tests.
@@ -1621,8 +1634,18 @@ impl UiHost for FakeHost {
     }
 
     fn set_startup_enabled(&self, enabled: bool) -> Result<(), String> {
+        if let Some((message, applied)) = self.inner.startup_failure.borrow_mut().take() {
+            if let Some(applied) = applied {
+                self.inner.startup.set(applied);
+            }
+            return Err(message);
+        }
         self.inner.startup.set(enabled);
         Ok(())
+    }
+
+    fn shell_ready(&self) -> bool {
+        !self.inner.shell_not_ready.get()
     }
 
     fn refresh_currency(&self, _cache_path: PathBuf, _now_unix: u64, _force: bool) {}

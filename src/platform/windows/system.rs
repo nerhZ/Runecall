@@ -10,14 +10,23 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::TaskScheduler::{
+    IExecAction, ILogonTrigger, ITaskFolder, ITaskService, TASK_ACTION_EXEC, TASK_CREATE_OR_UPDATE,
+    TASK_INSTANCES_IGNORE_NEW, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_LUA, TASK_TRIGGER_LOGON,
+    TaskScheduler,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::core::{BSTR, Interface};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetSuspendState,
     SetThreadExecutionState,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, RegCloseKey, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx, LockWorkStation};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -531,10 +540,225 @@ pub fn read_system_status() -> crate::system_status::SystemStatusInfo {
 }
 
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const STARTUP_APPROVED_RUN_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const RUN_VALUE_NAME: &str = "Runecall";
+const STARTUP_TASK_NAME: &str = "Runecall";
+const STARTUP_TASK_PATH: &str = r"\Runecall";
+const TASK_NOT_FOUND: u32 = 0x8007_0002;
+const PATH_NOT_FOUND: u32 = 0x8007_0003;
 
-/// Check whether Runecall is registered to launch automatically at Windows sign-in.
-pub fn startup_enabled() -> bool {
+enum TaskServiceError {
+    Unavailable(String),
+    Operation(String),
+}
+
+impl TaskServiceError {
+    fn into_string(self) -> String {
+        match self {
+            Self::Unavailable(message) | Self::Operation(message) => message,
+        }
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Unavailable(message) | Self::Operation(message) => message,
+        }
+    }
+
+    fn is_unavailable(&self) -> bool {
+        matches!(self, Self::Unavailable(_))
+    }
+}
+
+fn is_task_missing(err: &windows::core::Error) -> bool {
+    matches!(err.code().0 as u32, TASK_NOT_FOUND | PATH_NOT_FOUND)
+}
+
+fn with_task_service<T>(
+    f: impl FnOnce(&ITaskService, &ITaskFolder) -> Result<T, String>,
+) -> Result<T, TaskServiceError> {
+    let _com = crate::platform::windows::shortcut::ComGuard::init_sta();
+    // SAFETY: COM is initialised on this thread by ComGuard; TaskScheduler is the registered
+    // in-process/local Task Scheduler class and the returned service is an owned wrapper.
+    let service: ITaskService = unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_ALL) }
+        .map_err(|err| {
+            TaskServiceError::Unavailable(format!("Could not open Task Scheduler: {err}"))
+        })?;
+    let empty = VARIANT::default();
+    // SAFETY: `empty` variants connect to the local machine using the current user's context.
+    unsafe { service.Connect(&empty, &empty, &empty, &empty) }.map_err(|err| {
+        TaskServiceError::Unavailable(format!("Could not connect to Task Scheduler: {err}"))
+    })?;
+    // SAFETY: root task folder path is a constant BSTR and the returned folder is owned.
+    let folder = unsafe { service.GetFolder(&BSTR::from("\\")) }.map_err(|err| {
+        TaskServiceError::Operation(format!(
+            "Could not open the Task Scheduler root folder: {err}"
+        ))
+    })?;
+    f(&service, &folder).map_err(TaskServiceError::Operation)
+}
+
+fn current_user_sam_name() -> Result<String, String> {
+    use windows_sys::Win32::Security::Authentication::Identity::{
+        GetUserNameExW, NameSamCompatible,
+    };
+    let mut size: u32 = 0;
+    // SAFETY: a null buffer query asks Windows for the required UTF-16 size.
+    unsafe {
+        GetUserNameExW(NameSamCompatible, std::ptr::null_mut(), &mut size);
+    }
+    if size == 0 {
+        return Err(format!(
+            "Could not resolve the current Windows user (error {})",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut buf = vec![0u16; size as usize];
+    // SAFETY: `buf` holds `size` UTF-16 units and the API writes at most `size` units.
+    let ok = unsafe { GetUserNameExW(NameSamCompatible, buf.as_mut_ptr(), &mut size) };
+    if !ok {
+        return Err(format!(
+            "Could not resolve the current Windows user (error {})",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let len = buf.iter().position(|&unit| unit == 0).unwrap_or(buf.len());
+    Ok(String::from_utf16_lossy(&buf[..len]))
+}
+
+fn startup_task_exists() -> bool {
+    with_task_service(|_, folder| {
+        // SAFETY: `folder` is live and the task name is a valid BSTR.
+        match unsafe { folder.GetTask(&BSTR::from(STARTUP_TASK_NAME)) } {
+            Ok(_) => Ok(true),
+            Err(err) if is_task_missing(&err) => Ok(false),
+            Err(_) => Ok(false),
+        }
+    })
+    .unwrap_or(false)
+}
+
+fn register_startup_task(exe: &std::path::Path) -> Result<(), String> {
+    let user = current_user_sam_name()?;
+    let exe_text = exe.to_string_lossy().into_owned();
+    let working_dir = exe
+        .parent()
+        .map(|parent| parent.to_string_lossy().into_owned());
+    with_task_service(|service, folder| {
+        // SAFETY: `service` is connected and `NewTask(0)` returns an owned definition.
+        let definition = unsafe { service.NewTask(0) }
+            .map_err(|err| format!("Task Scheduler could not create a task: {err}"))?;
+        // SAFETY: the definition is live; principal/settings/trigger/action interfaces are
+        // owned COM wrappers and every BSTR lives for the duration of its call.
+        let principal = unsafe { definition.Principal() }
+            .map_err(|err| format!("Could not configure the task principal: {err}"))?;
+        // SAFETY: principal is live.
+        unsafe {
+            principal
+                .SetUserId(&BSTR::from(user.as_str()))
+                .map_err(|err| format!("Could not set the task user: {err}"))?;
+            principal
+                .SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN)
+                .map_err(|err| format!("Could not set the task logon type: {err}"))?;
+            principal
+                .SetRunLevel(TASK_RUNLEVEL_LUA)
+                .map_err(|err| format!("Could not set the task run level: {err}"))?;
+        }
+        let settings = unsafe { definition.Settings() }
+            .map_err(|err| format!("Could not configure task settings: {err}"))?;
+        // SAFETY: settings is live; all flags are valid Task Scheduler constants.
+        unsafe {
+            settings
+                .SetEnabled(VARIANT_TRUE)
+                .map_err(|err| format!("Could not enable the startup task: {err}"))?;
+            settings
+                .SetDisallowStartIfOnBatteries(VARIANT_FALSE)
+                .map_err(|err| format!("Could not configure battery settings: {err}"))?;
+            settings
+                .SetStopIfGoingOnBatteries(VARIANT_FALSE)
+                .map_err(|err| format!("Could not configure battery settings: {err}"))?;
+            settings
+                .SetStartWhenAvailable(VARIANT_FALSE)
+                .map_err(|err| format!("Could not configure task start settings: {err}"))?;
+            settings
+                .SetRunOnlyIfNetworkAvailable(VARIANT_FALSE)
+                .map_err(|err| format!("Could not configure network settings: {err}"))?;
+            settings
+                .SetMultipleInstances(TASK_INSTANCES_IGNORE_NEW)
+                .map_err(|err| format!("Could not configure task instance policy: {err}"))?;
+            settings
+                .SetExecutionTimeLimit(&BSTR::from("PT0S"))
+                .map_err(|err| format!("Could not configure task time limit: {err}"))?;
+        }
+        let triggers = unsafe { definition.Triggers() }
+            .map_err(|err| format!("Could not access task triggers: {err}"))?;
+        let trigger = unsafe { triggers.Create(TASK_TRIGGER_LOGON) }
+            .map_err(|err| format!("Could not create the logon trigger: {err}"))?;
+        // SAFETY: the trigger is live; VARIANT_TRUE enables it explicitly.
+        unsafe { trigger.SetEnabled(VARIANT_TRUE) }
+            .map_err(|err| format!("Could not enable the logon trigger: {err}"))?;
+        let logon: ILogonTrigger = trigger
+            .cast()
+            .map_err(|err| format!("Could not configure the logon trigger: {err}"))?;
+        // SAFETY: logon trigger is live and both values are valid BSTRs.
+        unsafe {
+            logon.SetUserId(&BSTR::from(user.as_str())).map_err(|err| {
+                format!("Could not bind the logon trigger to the current user: {err}")
+            })?;
+            logon
+                .SetDelay(&BSTR::from("PT0S"))
+                .map_err(|err| format!("Could not clear the logon trigger delay: {err}"))?;
+        }
+        let actions = unsafe { definition.Actions() }
+            .map_err(|err| format!("Could not access task actions: {err}"))?;
+        let action = unsafe { actions.Create(TASK_ACTION_EXEC) }
+            .map_err(|err| format!("Could not create the startup action: {err}"))?;
+        let exec: IExecAction = action
+            .cast()
+            .map_err(|err| format!("Could not configure the startup action: {err}"))?;
+        // SAFETY: exec action is live and the executable/directory strings are valid BSTRs.
+        unsafe {
+            exec.SetPath(&BSTR::from(exe_text.as_str()))
+                .map_err(|err| format!("Could not set the startup executable: {err}"))?;
+            if let Some(dir) = working_dir.as_deref() {
+                exec.SetWorkingDirectory(&BSTR::from(dir))
+                    .map_err(|err| format!("Could not set the startup working directory: {err}"))?;
+            }
+        }
+        let empty = VARIANT::default();
+        // SAFETY: the definition contains a logon trigger and executable action; the empty
+        // user/password/SDDL variants select the current user's interactive token.
+        unsafe {
+            folder
+                .RegisterTaskDefinition(
+                    &BSTR::from(STARTUP_TASK_PATH),
+                    &definition,
+                    TASK_CREATE_OR_UPDATE.0,
+                    &empty,
+                    &empty,
+                    TASK_LOGON_INTERACTIVE_TOKEN,
+                    &empty,
+                )
+                .map_err(|err| format!("Could not register the startup task: {err}"))?;
+        }
+        Ok(())
+    })
+    .map_err(TaskServiceError::into_string)
+}
+
+fn delete_startup_task() -> Result<bool, TaskServiceError> {
+    with_task_service(|_, folder| {
+        // SAFETY: `folder` is live and the task name is a valid BSTR.
+        match unsafe { folder.DeleteTask(&BSTR::from(STARTUP_TASK_NAME), 0) } {
+            Ok(()) => Ok(true),
+            Err(err) if is_task_missing(&err) => Ok(false),
+            Err(err) => Err(format!("Could not remove the startup task: {err}")),
+        }
+    })
+}
+
+fn run_key_exists() -> bool {
     let subkey = wide(RUN_SUBKEY);
     let name = wide(RUN_VALUE_NAME);
     let mut key: HKEY = std::ptr::null_mut();
@@ -564,18 +788,167 @@ pub fn startup_enabled() -> bool {
     q == 0 && size > 0
 }
 
-/// Enable or disable auto-start at Windows sign-in using `HKCU\...\Run`.
-pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
-    use windows_sys::Win32::System::Registry::{REG_SZ, RegDeleteValueW};
-    // Resolve the executable before opening the registry key so an error cannot leak the HKEY.
-    let exe = if enabled {
-        Some(
-            std::env::current_exe()
-                .map_err(|err| format!("Could not resolve executable path: {err}"))?,
+fn startup_approved_disabled(bytes: &[u8]) -> bool {
+    bytes.first().is_some_and(|byte| byte % 2 == 1)
+}
+
+fn run_key_disabled_by_windows() -> bool {
+    let subkey = wide(STARTUP_APPROVED_RUN_SUBKEY);
+    let name = wide(RUN_VALUE_NAME);
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: `subkey` is NUL-terminated UTF-16 and `key` receives the opened handle.
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) };
+    if status != 0 {
+        return false;
+    }
+    let mut size: u32 = 0;
+    let mut kind: u32 = 0;
+    // SAFETY: queries existence/size only with a null buffer.
+    let q = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
         )
+    };
+    let result = if q == 0 && size > 0 && size <= 1024 {
+        let mut bytes = vec![0u8; size as usize];
+        let mut out_size = size;
+        // SAFETY: `bytes` is allocated to hold `out_size` bytes of binary data.
+        let q2 = unsafe {
+            RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                bytes.as_mut_ptr(),
+                &mut out_size,
+            )
+        };
+        q2 == 0 && startup_approved_disabled(&bytes[..(out_size as usize).min(bytes.len())])
+    } else {
+        false
+    };
+    // SAFETY: matches successful RegOpenKeyExW.
+    unsafe {
+        RegCloseKey(key);
+    }
+    result
+}
+
+fn run_key_command() -> Option<String> {
+    let subkey = wide(RUN_SUBKEY);
+    let name = wide(RUN_VALUE_NAME);
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: `subkey` is NUL-terminated UTF-16 and `key` receives the opened handle.
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) };
+    if status != 0 {
+        return None;
+    }
+    let mut size: u32 = 0;
+    let mut kind: u32 = 0;
+    // SAFETY: queries existence/size only with a null buffer.
+    let q = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    let result = if q == 0 && size > 0 && size <= 64 * 1024 {
+        let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+        let mut out_size = (buf.len() * 2) as u32;
+        // SAFETY: `buf` is allocated to hold `out_size` bytes of UTF-16 data.
+        let q2 = unsafe {
+            RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                buf.as_mut_ptr().cast::<u8>(),
+                &mut out_size,
+            )
+        };
+        if q2 == 0 {
+            let len = ((out_size as usize) / 2).min(buf.len());
+            let end = buf[..len].iter().position(|&unit| unit == 0).unwrap_or(len);
+            Some(String::from_utf16_lossy(&buf[..end]))
+        } else {
+            None
+        }
     } else {
         None
     };
+    // SAFETY: matches successful RegOpenKeyExW.
+    unsafe {
+        RegCloseKey(key);
+    }
+    result
+}
+
+fn run_key_exe_path() -> Option<std::path::PathBuf> {
+    let raw = run_key_command()?;
+    let trimmed = raw.trim();
+    let unquoted = match trimmed.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or_default(),
+        None => trimmed,
+    };
+    (!unquoted.is_empty()).then(|| std::path::PathBuf::from(unquoted))
+}
+
+fn remove_reg_value(subkey: &str, value_name: &str) -> Result<(), String> {
+    let subkey_w = wide(subkey);
+    let name_w = wide(value_name);
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: `subkey_w` is NUL-terminated UTF-16 and `key` receives the opened handle.
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey_w.as_ptr(), 0, KEY_WRITE, &mut key) };
+    if status == 2 {
+        return Ok(());
+    }
+    if status != 0 {
+        return Err(format!("Could not open {subkey} (error {status})"));
+    }
+    // SAFETY: `key` is live and `name_w` is NUL-terminated UTF-16.
+    let s = unsafe { RegDeleteValueW(key, name_w.as_ptr()) };
+    // SAFETY: matches successful RegOpenKeyExW.
+    unsafe {
+        RegCloseKey(key);
+    }
+    // ERROR_FILE_NOT_FOUND (2) means the value is already absent.
+    if s == 0 || s == 2 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Could not remove startup entry {value_name} (error {s})"
+        ))
+    }
+}
+
+fn remove_run_entries() -> Result<(), String> {
+    let mut errors = Vec::new();
+    if let Err(err) = remove_reg_value(RUN_SUBKEY, RUN_VALUE_NAME) {
+        errors.push(err);
+    }
+    if let Err(err) = remove_reg_value(STARTUP_APPROVED_RUN_SUBKEY, RUN_VALUE_NAME) {
+        errors.push(err);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+fn write_run_key(exe: &std::path::Path) -> Result<(), String> {
     let subkey = wide(RUN_SUBKEY);
     let name = wide(RUN_VALUE_NAME);
     let mut key: HKEY = std::ptr::null_mut();
@@ -585,42 +958,127 @@ pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
     if status != 0 {
         return Err(format!("Could not open Run registry key (error {status})"));
     }
-    let res = if enabled {
-        let exe = exe.expect("executable path resolved when enabling startup");
-        let quoted = format!("\"{}\"", exe.display());
-        let data = wide(&quoted);
-        let byte_len = (data.len() * std::mem::size_of::<u16>()) as u32;
-        // SAFETY: `data` is NUL-terminated UTF-16 and `byte_len` matches its byte length.
-        let s = unsafe {
-            RegSetValueExW(
-                key,
-                name.as_ptr(),
-                0,
-                REG_SZ,
-                data.as_ptr().cast::<u8>(),
-                byte_len,
-            )
-        };
-        if s == 0 {
-            Ok(())
-        } else {
-            Err(format!("Could not save startup entry (error {s})"))
-        }
-    } else {
-        // SAFETY: `name` is NUL-terminated UTF-16.
-        let s = unsafe { RegDeleteValueW(key, name.as_ptr()) };
-        // ERROR_FILE_NOT_FOUND (2) means already disabled.
-        if s == 0 || s == 2 {
-            Ok(())
-        } else {
-            Err(format!("Could not remove startup entry (error {s})"))
-        }
+    let quoted = format!("\"{}\"", exe.display());
+    let data = wide(&quoted);
+    let byte_len = (data.len() * std::mem::size_of::<u16>()) as u32;
+    // SAFETY: `data` is NUL-terminated UTF-16 and `byte_len` matches its byte length.
+    let s = unsafe {
+        RegSetValueExW(
+            key,
+            name.as_ptr(),
+            0,
+            REG_SZ,
+            data.as_ptr().cast::<u8>(),
+            byte_len,
+        )
     };
     // SAFETY: matches successful RegOpenKeyExW.
     unsafe {
         RegCloseKey(key);
     }
-    res
+    if s == 0 {
+        Ok(())
+    } else {
+        Err(format!("Could not save startup entry (error {s})"))
+    }
+}
+
+/// Check whether Runecall is registered to launch automatically at Windows sign-in.
+///
+/// Migrates a legacy `HKCU\...\Run` value to a per-user Task Scheduler logon task when
+/// possible so startup happens earlier than Explorer's startup queue.
+pub fn startup_enabled() -> bool {
+    let task_exists = startup_task_exists();
+    let run_exists = run_key_exists();
+    if task_exists {
+        if run_exists && let Err(err) = remove_run_entries() {
+            eprintln!("runecall: could not remove legacy startup Run entry: {err}");
+        }
+        return true;
+    }
+    if !run_exists || run_key_disabled_by_windows() {
+        return false;
+    }
+    let Some(run_exe) = run_key_exe_path() else {
+        return true;
+    };
+    match register_startup_task(&run_exe) {
+        Ok(()) => {
+            if let Err(err) = remove_run_entries() {
+                eprintln!("runecall: could not remove legacy startup Run entry: {err}");
+            }
+            true
+        }
+        Err(err) => {
+            eprintln!(
+                "runecall: keeping legacy startup Run entry because Task Scheduler registration failed: {err}"
+            );
+            true
+        }
+    }
+}
+
+/// Enable or disable auto-start at Windows sign-in.
+///
+/// Prefers a per-user Task Scheduler logon task and falls back to `HKCU\...\Run` when task
+/// creation is unavailable. Enabling removes the other mechanism so only one registration exists.
+pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
+    if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|err| format!("Could not resolve executable path: {err}"))?;
+        match register_startup_task(&exe) {
+            Ok(()) => {
+                if let Err(err) = remove_run_entries() {
+                    let _ = delete_startup_task();
+                    return Err(err);
+                }
+                Ok(())
+            }
+            Err(task_err) => {
+                if startup_task_exists()
+                    && let Err(delete_err) = delete_startup_task()
+                {
+                    return Err(format!(
+                        "Could not create startup task ({task_err}) and could not remove the old task ({})",
+                        delete_err.message()
+                    ));
+                }
+                remove_reg_value(STARTUP_APPROVED_RUN_SUBKEY, RUN_VALUE_NAME)?;
+                write_run_key(&exe).map_err(|run_err| {
+                    format!(
+                        "Could not create startup task ({task_err}) and Run entry fallback failed ({run_err})"
+                    )
+                })
+            }
+        }
+    } else {
+        let had_run = run_key_exists();
+        let task_result = delete_startup_task();
+        let run_result = remove_run_entries();
+        if run_fallback_removed_without_task_service(had_run, &task_result, &run_result) {
+            return Ok(());
+        }
+        let mut errors = Vec::new();
+        if let Err(err) = task_result {
+            errors.push(err.into_string());
+        }
+        if let Err(err) = run_result {
+            errors.push(err);
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+}
+
+fn run_fallback_removed_without_task_service(
+    had_run: bool,
+    task: &Result<bool, TaskServiceError>,
+    run: &Result<(), String>,
+) -> bool {
+    had_run && run.is_ok() && matches!(task, Err(err) if err.is_unavailable())
 }
 
 /// Read the active Windows user locale metadata (BCP-47 tag, decimal/group separators, ISO 4217
@@ -664,4 +1122,57 @@ pub fn user_locale() -> (String, String, String, String, String) {
     let currency = read_locale_info(&locale_w, LOCALE_SINTLSYMBOL);
     let country = read_locale_info(&locale_w, LOCALE_SISO3166CTRYNAME);
     (tag, decimal, group, currency, country)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_approved_disabled_reads_first_byte_parity() {
+        assert!(startup_approved_disabled(&[
+            3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(startup_approved_disabled(&[1]));
+        assert!(!startup_approved_disabled(&[
+            2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(!startup_approved_disabled(&[
+            6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        ]));
+        assert!(!startup_approved_disabled(&[]));
+    }
+
+    #[test]
+    fn unavailable_task_service_is_ignored_only_for_removed_run_fallback() {
+        let unavailable: Result<bool, TaskServiceError> =
+            Err(TaskServiceError::Unavailable("unavailable".into()));
+        let failed: Result<bool, TaskServiceError> =
+            Err(TaskServiceError::Operation("access denied".into()));
+        assert!(run_fallback_removed_without_task_service(
+            true,
+            &unavailable,
+            &Ok(())
+        ));
+        assert!(!run_fallback_removed_without_task_service(
+            false,
+            &unavailable,
+            &Ok(())
+        ));
+        assert!(!run_fallback_removed_without_task_service(
+            true,
+            &failed,
+            &Ok(())
+        ));
+        assert!(!run_fallback_removed_without_task_service(
+            true,
+            &unavailable,
+            &Err("registry failure".into())
+        ));
+        assert!(!run_fallback_removed_without_task_service(
+            true,
+            &Ok(false),
+            &Ok(())
+        ));
+    }
 }

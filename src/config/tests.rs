@@ -545,6 +545,7 @@ fn reload_commands_if_changed_tracks_mtime_and_updates_catalog() {
         paths: state_paths,
         paused: false,
         startup_warning: None,
+        boot_tasks_pending: false,
         config_issues: Vec::new(),
         settings: crate::model::Settings::default(),
         local: crate::model::LocalPrefs::default(),

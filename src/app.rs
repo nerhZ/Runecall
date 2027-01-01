@@ -172,6 +172,7 @@ pub struct StateInit {
     pub paths: StatePaths,
     pub paused: bool,
     pub startup_warning: Option<String>,
+    pub boot_tasks_pending: bool,
     pub config_issues: Vec<String>,
     pub settings: Settings,
     pub local: LocalPrefs,
@@ -407,6 +408,7 @@ pub struct AppState {
     /// Guards preventing writes over unreadable/newer-version JSON files loaded at startup.
     pub local_writable: bool,
     pub startup_enabled: bool,
+    pub boot_tasks_pending: bool,
     pub usage_writable: bool,
 
     pub updates: UpdatesState,

@@ -918,6 +918,10 @@ pub trait UiHost {
     fn startup_enabled(&self) -> bool;
     /// Enable or disable auto-start at sign-in.
     fn set_startup_enabled(&self, enabled: bool) -> Result<(), String>;
+    /// Whether the desktop shell is ready for deferred background startup work.
+    fn shell_ready(&self) -> bool {
+        true
+    }
     /// Refresh cached FX/crypto currency rates in the background (`force` ignores TTL).
     fn refresh_currency(&self, cache_path: std::path::PathBuf, now_unix: u64, force: bool);
     /// Check GitHub Releases for a newer version (`manual` reports up-to-date/errors to the UI).

@@ -1504,6 +1504,11 @@ impl UiHost for RealHost {
         system::set_startup_enabled(enabled)
     }
 
+    #[cfg(target_os = "windows")]
+    fn shell_ready(&self) -> bool {
+        win_windows::shell_ready()
+    }
+
     fn refresh_currency(&self, cache_path: PathBuf, now_unix: u64, force: bool) {
         let existing = crate::eval::CurrencyRates::load_cache(&cache_path);
         if !force && !existing.is_stale(now_unix) {

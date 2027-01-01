@@ -219,6 +219,7 @@ fn main() {
     let init_settings_window =
         app.shared_window(settings_window::window_spec(saved_settings_placement));
     let init_preview_window = app.shared_window(file_preview_window::window_spec());
+    let me = app.handle();
 
     let tray_tooltip = if hotkey_label.is_empty() {
         "Runecall".to_owned()
@@ -228,7 +229,7 @@ fn main() {
     let (tray_slot, tray_warning): (TraySlot, Option<String>) = if headless {
         (Arc::new(Mutex::new(None)), None)
     } else {
-        tray::spawn(&app, &tray_tooltip, initial_paused)
+        tray::spawn(me.clone(), &tray_tooltip, initial_paused)
     };
     let _tray_slot: Arc<Mutex<Option<Tray>>> = Arc::clone(&tray_slot);
 
@@ -255,7 +256,6 @@ fn main() {
         )
     };
 
-    let me = app.handle();
     let visible_signal = Arc::new(AtomicBool::new(false));
     #[cfg(target_os = "linux")]
     if !headless
@@ -465,6 +465,7 @@ fn main() {
             },
             paused: !clipboard_enabled,
             startup_warning: tray_warning,
+            boot_tasks_pending: !headless,
             config_issues: issues,
             settings: init_settings,
             local,
@@ -488,12 +489,6 @@ fn main() {
         } else {
             state.report_updated_on_launch();
             config::reload_commands_if_changed(&mut state);
-            state.start_weather_prewarm();
-            state.start_initial_index();
-            state.start_file_index();
-            state.start_auto_update_check();
-            state.start_plugin_auto_update_check();
-            state.start_plugin_startup_preload();
             #[cfg(target_os = "linux")]
             if let Some(cmd) = initial_ipc_command {
                 let handle = me.clone();

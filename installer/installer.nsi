@@ -71,7 +71,8 @@ SectionEnd
 Section "Uninstall"
   !insertmacro StopRunningApp
 
-  ; Clean up autostart HKCU\Run entry
+  ; Clean up autostart Task Scheduler task and legacy HKCU\Run entry
+  nsExec::ExecToLog 'schtasks.exe /Delete /TN "${APP_NAME}" /F'
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${APP_NAME}"
 

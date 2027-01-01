@@ -15,10 +15,10 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
-    GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindowAsync, WS_EX_APPWINDOW,
-    WS_EX_TOOLWINDOW,
+    BringWindowToTop, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
+    GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, SW_SHOW,
+    SetForegroundWindow, ShowWindowAsync, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
 use crate::model::WindowEntry;
@@ -372,6 +372,19 @@ pub fn is_shell_window(hwnd: isize) -> bool {
             | "Progman"
             | "WorkerW"
     )
+}
+
+/// True once Explorer's primary taskbar window exists, meaning the desktop shell is ready for
+/// background startup work and tray registration.
+pub fn shell_ready() -> bool {
+    let class: Vec<u16> = "Shell_TrayWnd"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `class` is NUL-terminated UTF-16; a null window name matches any window of the class.
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    // SAFETY: takes no arguments; returns the shell's Progman window or null before Explorer.
+    !hwnd.is_null() || !unsafe { GetShellWindow() }.is_null()
 }
 
 /// Disable DWM non-client rendering on a custom-framed transparent window so Windows does not
