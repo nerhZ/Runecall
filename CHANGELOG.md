@@ -1,6 +1,6 @@
 # Runecall Changelog
 
-## Unreleased
+## 0.20.0
 
 - Earlier Windows startup: **Settings -> General -> Start with Windows** now registers a per-user Task Scheduler logon task (interactive, least privilege, zero delay) instead of only the `HKCU\...\Run` key, falls back to the Run key when task creation is unavailable, migrates an existing Run entry to the task on startup, and removes both registrations on disable or uninstall. Tray creation retries with bounded backoff, the hotkey registration retry window now covers 30 seconds (up from 5 seconds), and nonessential startup work (weather prewarm, app/file indexing, update/plugin checks, plugin startup preload) waits until Explorer's shell is ready or the first summon so Runecall is responsive during logon.
 - Plugin startup preload: added optional manifest `launch_on_startup = true` (requires `keep_loaded = true`, overridable via **Launch when Runecall starts** in **Settings -> Plugins**). Enabled plugins opted in are launched once when Runecall starts, and their first `view` command is opened in the background so in-memory plugin caches such as Spotify's warm home snapshot are ready before the first real open; no view is shown and failures are logged only. The Settings toggle is disabled until keep-loaded is on, disabling keep-loaded forces launch off, and uninstall clears overrides.
