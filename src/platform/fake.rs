@@ -194,6 +194,7 @@ struct FakeHostInner {
     shortcut_service_down: Cell<bool>,
     startup: Cell<bool>,
     startup_failure: RefCell<Option<(String, Option<bool>)>>,
+    startup_query_error: RefCell<Option<String>>,
     shell_not_ready: Cell<bool>,
     defer_entrance: Cell<bool>,
     launcher_monitor: RefCell<Option<LauncherMonitor>>,
@@ -250,6 +251,11 @@ impl FakeHost {
     /// to model a partial update such as removing a legacy Run entry after COM task deletion fails.
     pub fn fail_next_startup_toggle(&self, message: &str, applied: Option<bool>) {
         *self.inner.startup_failure.borrow_mut() = Some((message.to_owned(), applied));
+    }
+
+    /// Make startup-state queries fail to model an unavailable Task Scheduler service.
+    pub fn fail_startup_query(&self, message: Option<&str>) {
+        *self.inner.startup_query_error.borrow_mut() = message.map(str::to_owned);
     }
 
     /// Configure the monitor the launcher is considered to be on for Settings placement tests.
@@ -1629,8 +1635,11 @@ impl UiHost for FakeHost {
         Ok(())
     }
 
-    fn startup_enabled(&self) -> bool {
-        self.inner.startup.get()
+    fn startup_enabled(&self) -> Result<bool, String> {
+        if let Some(message) = self.inner.startup_query_error.borrow().as_ref() {
+            return Err(message.clone());
+        }
+        Ok(self.inner.startup.get())
     }
 
     fn set_startup_enabled(&self, enabled: bool) -> Result<(), String> {

@@ -55,7 +55,7 @@ impl AppState {
             paused,
             startup_warning,
             boot_tasks_pending,
-            config_issues,
+            mut config_issues,
             settings,
             local,
             search_service,
@@ -77,7 +77,13 @@ impl AppState {
             settings.font_scale,
             settings.acrylic_material,
         );
-        let startup_enabled = host.startup_enabled();
+        let startup_enabled = match host.startup_enabled() {
+            Ok(enabled) => enabled,
+            Err(err) => {
+                config_issues.push(format!("Startup setting: {err}"));
+                false
+            }
+        };
         let mut query = TextEdit::new("");
         query.focused = true;
         let apps_loading = !catalog.apps_loaded;

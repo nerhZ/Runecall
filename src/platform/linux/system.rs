@@ -557,8 +557,8 @@ pub(crate) fn quote_desktop_exec_arg(value: &str) -> String {
     exec_layer.replace('\\', "\\\\")
 }
 
-pub fn startup_enabled() -> bool {
-    autostart_file_path().is_some_and(|p| p.is_file())
+pub fn startup_enabled() -> Result<bool, String> {
+    Ok(autostart_file_path().is_some_and(|p| p.is_file()))
 }
 
 pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {

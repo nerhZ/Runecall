@@ -32,11 +32,11 @@ impl AppState {
         if matches!(tab, SettingsTab::Files | SettingsTab::Diagnostics) {
             self.refresh_system_drives();
         }
-        if tab == SettingsTab::General {
-            self.startup_enabled = self.host.startup_enabled();
-        }
         self.hotkeys.recording = None;
         self.settings_ui.notice = None;
+        if tab == SettingsTab::General {
+            self.refresh_startup_enabled_from_host();
+        }
         self.scroll.settings.reset();
         if tab == SettingsTab::Applications {
             if entering_applications {
@@ -652,7 +652,7 @@ impl AppState {
             self.refresh_system_drives();
         }
         if self.settings_ui.tab == SettingsTab::General {
-            self.startup_enabled = self.host.startup_enabled();
+            self.refresh_startup_enabled_from_host();
         }
         if !already_open || tab_changed {
             self.scroll.settings.reset();

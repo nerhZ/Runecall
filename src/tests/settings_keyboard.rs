@@ -111,12 +111,12 @@ fn settings_keyboard_navigation_toggles_and_tabs() {
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
 
     // Enter toggles the first Settings control and keeps focus on the row.
-    let before = host.startup_enabled();
+    let before = host.startup_enabled().unwrap();
     send(&mut rt, key(Key::Enter));
-    assert_eq!(host.startup_enabled(), !before);
+    assert_eq!(host.startup_enabled().unwrap(), !before);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
     send(&mut rt, key(Key::Text(" ".into())));
-    assert_eq!(host.startup_enabled(), before);
+    assert_eq!(host.startup_enabled().unwrap(), before);
     assert_eq!(rt.presented_focus_key(), Some("toggle-startup"));
 
     // Arrow Down moves to the next toggle and Enter toggles it without leaving Settings.

@@ -1496,7 +1496,7 @@ impl UiHost for RealHost {
         Ok(crate::media::MediaCommandAck::Pending)
     }
 
-    fn startup_enabled(&self) -> bool {
+    fn startup_enabled(&self) -> Result<bool, String> {
         system::startup_enabled()
     }
 

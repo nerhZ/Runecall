@@ -548,6 +548,13 @@ const STARTUP_TASK_PATH: &str = r"\Runecall";
 const TASK_NOT_FOUND: u32 = 0x8007_0002;
 const PATH_NOT_FOUND: u32 = 0x8007_0003;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartupTaskStatus {
+    Absent,
+    Enabled,
+    Disabled,
+}
+
 enum TaskServiceError {
     Unavailable(String),
     Operation(String),
@@ -627,16 +634,28 @@ fn current_user_sam_name() -> Result<String, String> {
     Ok(String::from_utf16_lossy(&buf[..len]))
 }
 
-fn startup_task_exists() -> bool {
+fn startup_task_status_from_enabled(enabled: bool) -> StartupTaskStatus {
+    if enabled {
+        StartupTaskStatus::Enabled
+    } else {
+        StartupTaskStatus::Disabled
+    }
+}
+
+fn startup_task_status() -> Result<StartupTaskStatus, TaskServiceError> {
     with_task_service(|_, folder| {
         // SAFETY: `folder` is live and the task name is a valid BSTR.
         match unsafe { folder.GetTask(&BSTR::from(STARTUP_TASK_NAME)) } {
-            Ok(_) => Ok(true),
-            Err(err) if is_task_missing(&err) => Ok(false),
-            Err(_) => Ok(false),
+            Ok(task) => {
+                // SAFETY: `task` is a live registered task; Enabled reads its boolean flag.
+                let enabled = unsafe { task.Enabled() }
+                    .map_err(|err| format!("Could not read the startup task state: {err}"))?;
+                Ok(startup_task_status_from_enabled(enabled.0 != 0))
+            }
+            Err(err) if is_task_missing(&err) => Ok(StartupTaskStatus::Absent),
+            Err(err) => Err(format!("Could not query the startup task: {err}")),
         }
     })
-    .unwrap_or(false)
 }
 
 fn register_startup_task(exe: &std::path::Path) -> Result<(), String> {
@@ -987,33 +1006,54 @@ fn write_run_key(exe: &std::path::Path) -> Result<(), String> {
 ///
 /// Migrates a legacy `HKCU\...\Run` value to a per-user Task Scheduler logon task when
 /// possible so startup happens earlier than Explorer's startup queue.
-pub fn startup_enabled() -> bool {
-    let task_exists = startup_task_exists();
-    let run_exists = run_key_exists();
-    if task_exists {
-        if run_exists && let Err(err) = remove_run_entries() {
-            eprintln!("runecall: could not remove legacy startup Run entry: {err}");
+pub fn startup_enabled() -> Result<bool, String> {
+    match startup_task_status() {
+        Ok(StartupTaskStatus::Enabled) => {
+            if run_key_exists()
+                && let Err(err) = remove_run_entries()
+            {
+                eprintln!("runecall: could not remove legacy startup Run entry: {err}");
+            }
+            Ok(true)
         }
-        return true;
+        Ok(StartupTaskStatus::Absent | StartupTaskStatus::Disabled) => startup_enabled_from_run(),
+        Err(err) => {
+            startup_enabled_after_task_error(run_key_exists(), run_key_disabled_by_windows(), err)
+        }
     }
-    if !run_exists || run_key_disabled_by_windows() {
-        return false;
+}
+
+fn startup_enabled_after_task_error(
+    run_exists: bool,
+    run_disabled: bool,
+    err: TaskServiceError,
+) -> Result<bool, String> {
+    if run_exists && !run_disabled {
+        Ok(true)
+    } else {
+        Err(err.into_string())
+    }
+}
+
+fn startup_enabled_from_run() -> Result<bool, String> {
+    if !run_key_exists() || run_key_disabled_by_windows() {
+        return Ok(false);
     }
     let Some(run_exe) = run_key_exe_path() else {
-        return true;
+        return Ok(true);
     };
     match register_startup_task(&run_exe) {
         Ok(()) => {
             if let Err(err) = remove_run_entries() {
                 eprintln!("runecall: could not remove legacy startup Run entry: {err}");
             }
-            true
+            Ok(true)
         }
         Err(err) => {
             eprintln!(
                 "runecall: keeping legacy startup Run entry because Task Scheduler registration failed: {err}"
             );
-            true
+            Ok(true)
         }
     }
 }
@@ -1034,22 +1074,34 @@ pub fn set_startup_enabled(enabled: bool) -> Result<(), String> {
                 }
                 Ok(())
             }
-            Err(task_err) => {
-                if startup_task_exists()
-                    && let Err(delete_err) = delete_startup_task()
-                {
-                    return Err(format!(
-                        "Could not create startup task ({task_err}) and could not remove the old task ({})",
-                        delete_err.message()
-                    ));
+            Err(task_err) => match startup_task_status() {
+                Ok(StartupTaskStatus::Absent) => {
+                    remove_reg_value(STARTUP_APPROVED_RUN_SUBKEY, RUN_VALUE_NAME)?;
+                    write_run_key(&exe).map_err(|run_err| {
+                        format!(
+                            "Could not create startup task ({task_err}) and Run entry fallback failed ({run_err})"
+                        )
+                    })
                 }
-                remove_reg_value(STARTUP_APPROVED_RUN_SUBKEY, RUN_VALUE_NAME)?;
-                write_run_key(&exe).map_err(|run_err| {
-                    format!(
-                        "Could not create startup task ({task_err}) and Run entry fallback failed ({run_err})"
-                    )
-                })
-            }
+                Ok(StartupTaskStatus::Enabled | StartupTaskStatus::Disabled) => {
+                    if let Err(delete_err) = delete_startup_task() {
+                        return Err(format!(
+                            "Could not create startup task ({task_err}) and could not remove the old task ({})",
+                            delete_err.message()
+                        ));
+                    }
+                    remove_reg_value(STARTUP_APPROVED_RUN_SUBKEY, RUN_VALUE_NAME)?;
+                    write_run_key(&exe).map_err(|run_err| {
+                        format!(
+                            "Could not create startup task ({task_err}) and Run entry fallback failed ({run_err})"
+                        )
+                    })
+                }
+                Err(query_err) => Err(format!(
+                    "Could not create startup task ({task_err}) and could not verify whether an old task exists ({})",
+                    query_err.message()
+                )),
+            },
         }
     } else {
         let had_run = run_key_exists();
@@ -1141,6 +1193,54 @@ mod tests {
             6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
         ]));
         assert!(!startup_approved_disabled(&[]));
+    }
+
+    #[test]
+    fn startup_task_status_reads_enabled_flag() {
+        assert_eq!(
+            startup_task_status_from_enabled(true),
+            StartupTaskStatus::Enabled
+        );
+        assert_eq!(
+            startup_task_status_from_enabled(false),
+            StartupTaskStatus::Disabled
+        );
+    }
+
+    #[test]
+    fn task_query_error_preserves_active_run_fallback() {
+        assert_eq!(
+            startup_enabled_after_task_error(
+                true,
+                false,
+                TaskServiceError::Unavailable("unavailable".into())
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            startup_enabled_after_task_error(
+                true,
+                false,
+                TaskServiceError::Operation("access denied".into())
+            ),
+            Ok(true)
+        );
+        assert!(
+            startup_enabled_after_task_error(
+                false,
+                false,
+                TaskServiceError::Unavailable("unavailable".into())
+            )
+            .is_err()
+        );
+        assert!(
+            startup_enabled_after_task_error(
+                true,
+                true,
+                TaskServiceError::Unavailable("unavailable".into())
+            )
+            .is_err()
+        );
     }
 
     #[test]

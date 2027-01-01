@@ -29,8 +29,21 @@ impl AppState {
                 }));
             }
             Err(err) => {
-                self.startup_enabled = self.host.startup_enabled();
+                if let Ok(enabled) = self.host.startup_enabled() {
+                    self.startup_enabled = enabled;
+                }
                 self.settings_ui.notice = Some(Notice::error(err));
+            }
+        }
+    }
+
+    pub(super) fn refresh_startup_enabled_from_host(&mut self) {
+        match self.host.startup_enabled() {
+            Ok(enabled) => self.startup_enabled = enabled,
+            Err(err) => {
+                self.settings_ui.notice = Some(Notice::error(format!(
+                    "Could not read startup setting: {err}"
+                )));
             }
         }
     }

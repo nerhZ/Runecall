@@ -915,7 +915,7 @@ pub trait UiHost {
     /// Live-update or clear a global shortcut (`""` disables `Clipboard`).
     fn set_hotkey(&self, target: HotkeyTarget, chord: &str) -> Result<(), HotkeyError>;
     /// Whether Runecall is configured to start automatically at sign-in.
-    fn startup_enabled(&self) -> bool;
+    fn startup_enabled(&self) -> Result<bool, String>;
     /// Enable or disable auto-start at sign-in.
     fn set_startup_enabled(&self, enabled: bool) -> Result<(), String>;
     /// Whether the desktop shell is ready for deferred background startup work.
