@@ -32,6 +32,24 @@ fn typing_filters_and_enter_launches_selected_app() {
 }
 
 #[test]
+fn typing_keeps_brand_dot_node_stable() {
+    let (mut rt, _host) = runtime();
+    paste(&mut rt, "a");
+    assert!(rt.find("brand-dot").is_some());
+    assert!(rt.find("brand-dot-0").is_none());
+    assert!(rt.find("brand-dot-1").is_none());
+    paste(&mut rt, "b");
+    assert!(rt.find("brand-dot").is_some());
+    assert!(rt.find("brand-dot-0").is_none());
+    assert!(rt.find("brand-dot-1").is_none());
+    let dot_opacity = rt.presented("brand-dot").expect("brand dot").1;
+    assert!(
+        dot_opacity > 0.9,
+        "brand dot should not restart its entry fade on every character, got opacity {dot_opacity}"
+    );
+}
+
+#[test]
 fn typing_reuses_search_snapshot_until_state_changes() {
     let (mut rt, _host) = runtime();
     rt.update(|s, _| {

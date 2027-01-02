@@ -63,9 +63,9 @@ pub(super) fn plugin_header(
     let has_status_bar = plugin.status_bar.is_some();
     let show_plugin_prefix = !plugin.plugin_name.trim().is_empty()
         && !plugin.plugin_name.eq_ignore_ascii_case(view_title);
-    let mut title_col = col().min_w(0.0).gap(1.0);
+    let mut title_col = col().key("plugin-title").min_w(0.0).gap(1.0);
     if has_status_bar {
-        title_col = title_col.min_w(92.0).shrink_by(1.0);
+        title_col = title_col.min_w(92.0).shrink_by(20.0);
     } else {
         title_col = title_col.grow(1.0);
     }
@@ -104,7 +104,9 @@ pub(super) fn plugin_header(
             title_col.child(title_row).child(
                 text(subtitle)
                     .font(theme::style(10.0, 480.0))
-                    .color(theme::muted()),
+                    .color(theme::muted())
+                    .min_w(0.0)
+                    .truncate(),
             ),
         );
     let show_header_loading = (plugin.loading || entry.is_some_and(|e| e.auto_loading))
@@ -113,7 +115,16 @@ pub(super) fn plugin_header(
         header = header.child(loading_pill(s, "Loading", gpu_spinner));
     }
     if let Some(bar) = &plugin.status_bar {
-        header = header.child(plugin_status_bar_widget(s, plugin, bar, gpu_spinner));
+        let (status_bar, min_width) = plugin_status_bar_widget(s, plugin, bar, gpu_spinner);
+        header = header.child(
+            row()
+                .key("plugin-status-bar-slot")
+                .grow(1.0)
+                .shrink_by(1.0)
+                .min_w(min_width)
+                .clip_x()
+                .child(status_bar),
+        );
     }
     if show_header_loading && plugin.status_bar.is_none() {
         header = header.child(loading_pill(s, "Loading", gpu_spinner));
@@ -121,6 +132,7 @@ pub(super) fn plugin_header(
     let entry_count = plugin.stack.len();
     if entry_count > 1 {
         let stack_pill = row()
+            .key("plugin-stack-pill")
             .h(24.0)
             .px(9.0)
             .gap(5.0)
@@ -215,12 +227,26 @@ pub(super) fn status_bar_action_group(action: &Action) -> u8 {
     }
 }
 
+const STATUS_INFO_MIN_WIDTH: f32 = 160.0;
+const STATUS_PROGRESS_WIDTH: f32 = 68.0;
+
+fn status_bar_text_width(text: &str, size: f32, weight: f32) -> f32 {
+    rune::text::measure(text, &[], theme::style(size, weight), None).0
+}
+
+fn status_bar_actions_width(actions: &El) -> f32 {
+    let mut measure = |text: &str, spans: &[rune::Span], style: rune::TextStyle| {
+        rune::text::measure(text, spans, style, None).0
+    };
+    rune::el::layout::intrinsic_width_with(actions, &mut measure)
+}
+
 pub(super) fn plugin_status_bar_widget(
     s: &AppState,
     plugin: &PluginViewState,
     bar: &StatusBar,
     gpu_spinner: bool,
-) -> El {
+) -> (El, f32) {
     let mut container = row()
         .key("plugin-status-bar")
         .h(46.0)
@@ -241,8 +267,8 @@ pub(super) fn plugin_status_bar_widget(
                 theme::border_faint()
             },
         )
-        .grow(1.0)
-        .min_w(0.0);
+        .w_full()
+        .clip_x();
     if bar.icon.is_some() {
         container = container.child(
             plugin_icon_el(
@@ -285,15 +311,34 @@ pub(super) fn plugin_status_bar_widget(
     if let Some(badge) = &bar.badge {
         top_row = top_row.child(accessory_el(badge).key("status-badge"));
     }
-    let mut info = col()
-        .key("status-info")
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(3.0)
-        .child(top_row);
     let effective_progress = plugin.effective_status_progress();
     let effective_time = plugin.effective_status_time_label();
-    if bar.subtitle.is_some() || effective_progress.is_some() || effective_time.is_some() {
+    let has_subtitle = bar
+        .subtitle
+        .as_deref()
+        .is_some_and(|subtitle| !subtitle.trim().is_empty());
+    let mut bottom_children = usize::from(has_subtitle);
+    let mut bottom_min_width = 0.0;
+    if let Some(time_label) = effective_time.as_deref() {
+        bottom_children += 1;
+        bottom_min_width += status_bar_text_width(time_label, 10.0, 540.0);
+    }
+    if effective_progress.is_some() {
+        bottom_children += 1;
+        bottom_min_width += STATUS_PROGRESS_WIDTH;
+    }
+    if bottom_children > 1 {
+        bottom_min_width += 7.0 * (bottom_children - 1) as f32;
+    }
+    let info_min_width = STATUS_INFO_MIN_WIDTH.max(bottom_min_width);
+    let mut info = col()
+        .key("status-info")
+        .min_w(info_min_width)
+        .shrink_by(1.0)
+        .clip_x()
+        .gap(3.0)
+        .child(top_row);
+    if has_subtitle || effective_progress.is_some() || effective_time.is_some() {
         let mut bottom_row = row().gap(7.0).center_y().min_w(0.0);
         if let Some(subtitle) = &bar.subtitle
             && !subtitle.trim().is_empty()
@@ -329,13 +374,15 @@ pub(super) fn plugin_status_bar_widget(
             bottom_row = bottom_row.child(
                 row()
                     .key("status-progress")
-                    .w(68.0)
+                    .w(STATUS_PROGRESS_WIDTH)
+                    .min_w(0.0)
                     .h(3.0)
                     .radius(1.5)
                     .fill(theme::veil(0.09))
-                    .shrink_by(0.0)
+                    .shrink_by(1.0)
+                    .clip_x()
                     .child(
-                        el().w(68.0 * progress)
+                        el().w(STATUS_PROGRESS_WIDTH * progress)
                             .h(3.0)
                             .radius(1.5)
                             .fill(fill_color)
@@ -347,14 +394,14 @@ pub(super) fn plugin_status_bar_widget(
     }
     container = container.child(info);
     if !bar.actions.is_empty() {
-        let actions: Vec<&Action> = bar.actions.iter().take(8).collect();
+        let actions: Vec<&Action> = bar.actions.iter().collect();
         let shared_alt_prefix = actions.len() >= 2
             && actions.iter().all(|a| {
                 a.shortcut
                     .as_deref()
                     .is_some_and(|sc| sc.trim().starts_with("Alt+"))
             });
-        if shared_alt_prefix {
+        let actions_el = if shared_alt_prefix {
             let mut tray = row()
                 .key("status-actions")
                 .h(32.0)
@@ -463,7 +510,7 @@ pub(super) fn plugin_status_bar_widget(
                 }
                 tray = tray.child(button);
             }
-            container = container.child(tray);
+            tray
         } else {
             let mut actions_row = row()
                 .key("status-actions")
@@ -551,10 +598,19 @@ pub(super) fn plugin_status_bar_widget(
                 }
                 actions_row = actions_row.child(button);
             }
-            container = container.child(actions_row);
+            actions_row
+        };
+        let mut min_width = 20.0 + 2.0 + info_min_width + status_bar_actions_width(&actions_el);
+        if bar.icon.is_some() {
+            min_width += 32.0 + 27.0;
+        } else {
+            min_width += 18.0;
         }
+        container = container.child(el().grow(1.0).min_w(0.0).shrink_by(1.0));
+        container = container.child(actions_el);
+        return (container, min_width);
     }
-    container
+    (container, 0.0)
 }
 
 pub(super) fn loading_pill(s: &AppState, label: &str, gpu_spinner: bool) -> El {

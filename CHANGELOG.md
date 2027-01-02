@@ -1,5 +1,10 @@
 # Runecall Changelog
 
+## Unreleased
+
+- Plugin status bar header: render every action sent by a plugin instead of dropping actions after the eighth (so Spotify's Shuffle and Repeat both appear), reserve enough width for the status bar so long playlist and album titles truncate before the progress/time info can collide with the action tray, and keep the status bar controls inside the header beside the depth pill.
+- Typing polish: keep the brand dot node stable while typing so it scales once instead of replaying its pulse animation on every typed character.
+
 ## 0.20.1
 
 - Windows startup reliability: startup-state queries now propagate Task Scheduler failures instead of reporting "no task" while still reporting an active `HKCU\...\Run` fallback as enabled, Settings keeps the previous toggle state and shows an error when startup state cannot be read or re-synced, enabling startup no longer writes a `Run` fallback while an existing task cannot be ruled out, and a Runecall task disabled in Task Scheduler is treated as inactive rather than enabled.

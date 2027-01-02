@@ -1724,3 +1724,126 @@ fn reopened_replace_and_pop_to_root_reset_retained_stack() {
     );
     assert!(rt.state.search.query.focused);
 }
+
+#[test]
+fn plugin_status_bar_renders_nine_actions_without_header_collision() {
+    use runecall_plugin_proto::ui::{
+        Action, ActionKind, IconRef, IconSource, ListView, NavDirective, RenderFrame,
+        StatusActivity, StatusBar, StatusBarUpdate, View,
+    };
+
+    let (mut rt, _host) = runtime();
+    open_demo_plugin(&mut rt);
+
+    let action = |id: &str, title: &str, icon: &str, shortcut: &str| Action {
+        id: id.into(),
+        title: title.into(),
+        icon: Some(IconRef {
+            source: IconSource::Named(icon.into()),
+            tint: None,
+            rounded: false,
+        }),
+        shortcut: Some(shortcut.into()),
+        kind: ActionKind::Callback {
+            payload: serde_json::json!({}),
+        },
+        ..Action::default()
+    };
+    let bar = StatusBar {
+        icon: Some(IconRef {
+            source: IconSource::Named("music".into()),
+            tint: None,
+            rounded: true,
+        }),
+        title: "Chillout Lounge".into(),
+        subtitle: Some("Tsundere Twintails".into()),
+        badge: None,
+        progress: Some(0.6),
+        progress_per_sec: None,
+        elapsed_secs: Some(43),
+        total_secs: Some(71),
+        activity: Some(StatusActivity::Equalizer { active: true }),
+        actions: vec![
+            action("toggle", "Pause", "pause", "Alt+1"),
+            action("prev", "Previous", "skip-back", "Alt+2"),
+            action("next", "Next", "skip-forward", "Alt+3"),
+            action("rewind", "-15s", "rewind-15", "Alt+Left"),
+            action("forward", "+15s", "forward-15", "Alt+Right"),
+            action("vol-down", "Vol -", "volume-down", "Alt+-"),
+            action("vol-up", "Vol +", "volume-up", "Alt+="),
+            action("shuffle", "Shuffle Off", "shuffle", "Alt+H"),
+            action("repeat", "Repeat Off", "repeat-off", "Alt+R"),
+        ],
+    };
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Replace,
+            view: Some(View::List(ListView {
+                id: "home".into(),
+                title: "Spotify".into(),
+                ..ListView::default()
+            })),
+            status_bar: Some(StatusBarUpdate::Set(bar.clone())),
+            ..RenderFrame::default()
+        },
+    );
+    send_demo_frame(
+        &mut rt,
+        0,
+        RenderFrame {
+            nav: NavDirective::Push,
+            view: Some(View::List(ListView {
+                id: "playlist-1".into(),
+                title: "★ frutiger aero 🐋🌱".into(),
+                showing_detail: true,
+                ..ListView::default()
+            })),
+            status_bar: Some(StatusBarUpdate::Set(bar)),
+            ..RenderFrame::default()
+        },
+    );
+    rt.frame(1.0 / 60.0);
+
+    for index in 0..9 {
+        assert!(
+            rt.find(&format!("plugin-status-action-{index}")).is_some(),
+            "status action {index} should be rendered"
+        );
+    }
+    let elements = rt.elements();
+    let rect = |key: &str| {
+        elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .target
+    };
+    let header = rect("plugin-header");
+    let slot = rect("plugin-status-bar-slot");
+    let info = rect("status-info");
+    let progress = rect("status-progress");
+    let actions = rect("status-actions");
+    let stack_pill = rect("plugin-stack-pill");
+    assert!(
+        progress[0] + progress[2] <= info[0] + info[2] + 0.5,
+        "progress {progress:?} overflows info {info:?}"
+    );
+    assert!(
+        info[0] + info[2] <= actions[0],
+        "info {info:?} overlaps actions {actions:?}"
+    );
+    assert!(
+        actions[0] + actions[2] <= slot[0] + slot[2] + 0.5,
+        "actions {actions:?} overflow status bar {slot:?}"
+    );
+    assert!(
+        slot[0] + slot[2] <= stack_pill[0],
+        "status bar {slot:?} overlaps stack pill {stack_pill:?}"
+    );
+    assert!(
+        stack_pill[0] + stack_pill[2] <= header[0] + header[2] + 0.5,
+        "stack pill {stack_pill:?} overflows header {header:?}"
+    );
+}

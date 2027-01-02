@@ -148,8 +148,8 @@ fn brand_mark(s: &AppState) -> El {
             scope_icon(s.search.scope, theme::ink())
         })
         .child(
-            // Key flips on each character so the dot gives a crisp, tiny pulse as you type.
-            el().key(format!("brand-dot-{}", s.search.query.text.len() % 2))
+            // Keep the key stable while typing so the dot scales once instead of flashing per key.
+            el().key("brand-dot")
                 .pin(
                     None,
                     if s.search.scope == Scope::All {
